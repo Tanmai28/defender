@@ -1,0 +1,134 @@
+// Telemetry: what the SOC really receives from the company infrastructure, and whether every sensor is still reporting.
+import { useEffect, useState } from 'react'
+import { api } from './store.js'
+
+const STATE = { reporting: 'done', silent: 'failed', 'never seen': '' } // colors from the existing status styles
+const seconds = (s) => (s === null ? 'never' : s < 2 ? 'just now' : `${s.toLocaleString('en-US')} s ago`)
+const COMPONENTS = ['gateway', 'gateway_admin', 'portal', 'records', 'decoys', 'host_sensor', 'shipper']
+
+function useEvery(ms, load, deps) {
+  useEffect(() => {
+    let current = true
+    const run = () => load().then((r) => current && r, () => {})
+    run()
+    const timer = setInterval(run, ms)
+    return () => { current = false; clearInterval(timer) }
+  }, deps) // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+function Sensors({ overview }) {
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Sensors</h2><span className="note">Silent means no heartbeat for over 45 seconds: a blind spot.</span></div>
+      <div className="table-wrap" tabIndex={0} role="region" aria-label="Sensors">
+        <table>
+          <thead><tr><th>Sensor</th><th>State</th><th>Last heartbeat</th><th>Last event</th><th>Events</th></tr></thead>
+          <tbody>
+            {overview.sensors.map((s) => (
+              <tr key={s.component}>
+                <td>{s.title}</td>
+                <td><span className={`status ${STATE[s.state]}`}><i />{s.state}</span></td>
+                <td>{seconds(s.last_heartbeat_s)}</td>
+                <td>{seconds(s.last_seen_s)}</td>
+                <td>{s.events.toLocaleString('en-US')}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="note">
+        {overview.total.toLocaleString('en-US')} events stored. Last delivery from the shipper: {seconds(overview.last_delivery_s)}.
+        {overview.rejected ? ` ${overview.rejected.toLocaleString('en-US')} events were refused as invalid.` : ''}
+      </p>
+    </section>
+  )
+}
+
+function Kinds({ overview }) {
+  return (
+    <section className="card">
+      <div className="card-head"><h2>What happened in the last {overview.minutes} minutes</h2></div>
+      {overview.kinds.length ? (
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Event kinds">
+          <table>
+            <thead><tr><th>From</th><th>Kind</th><th>Events</th></tr></thead>
+            <tbody>{overview.kinds.map((k) => <tr key={k.component + k.kind}><td>{k.component}</td><td>{k.kind}</td><td>{k.count.toLocaleString('en-US')}</td></tr>)}</tbody>
+          </table>
+        </div>
+      ) : <p className="note">Nothing yet.</p>}
+    </section>
+  )
+}
+
+function Events() {
+  const [query, setQuery] = useState('')
+  const [component, setComponent] = useState('')
+  const [page, setPage] = useState(0)
+  const [found, setFound] = useState(null)
+  const [error, setError] = useState('')
+  useEvery(2000, () => api(`telemetry/events?q=${encodeURIComponent(query)}&component=${component}&page=${page}`)
+    .then((r) => { setFound(r); setError('') }, (e) => setError(e.message)), [query, component, page])
+  const pages = found ? Math.max(1, Math.ceil(found.total / found.page_size)) : 1
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Events</h2><span className="note">Newest first, refreshed every 2 seconds. Text in events can be written by an attacker.</span></div>
+      <div className="controls">
+        <label className="option">Search<input value={query} placeholder="An address, a user name or a path" onChange={(e) => { setQuery(e.target.value); setPage(0) }} /></label>
+        <label className="option">From
+          <select value={component} onChange={(e) => { setComponent(e.target.value); setPage(0) }}>
+            <option value="">Everything</option>
+            {COMPONENTS.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </label>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {found && (
+        <>
+          <div className="table-wrap" tabIndex={0} role="region" aria-label="Events">
+            <table>
+              <thead><tr><th>Time (UTC)</th><th>From</th><th>Kind</th><th>Client</th><th>User</th><th>Path</th><th>Status</th><th>Details</th></tr></thead>
+              <tbody>
+                {found.events.map((e) => (
+                  <tr key={e.id}>
+                    <td>{e.time.slice(11, 23)}</td><td>{e.component}</td><td>{e.kind}</td><td>{e.client_address}</td><td>{e.username}</td>
+                    <td>{e.path}</td><td>{e.status ?? ''}</td>
+                    <td><details><summary>Show</summary><pre>{JSON.stringify(e.data, null, 1)}</pre></details></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="controls">
+            <button className="quiet" disabled={!page} onClick={() => setPage(page - 1)}>Newer</button>
+            <button className="quiet" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Older</button>
+            <span className="note" role="status">{found.total ? `Page ${page + 1} of ${pages}, ${found.total.toLocaleString('en-US')} events` : 'Nothing matches.'}</span>
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
+
+export function Telemetry() {
+  const [overview, setOverview] = useState(null)
+  const [error, setError] = useState('')
+  useEvery(3000, () => api('telemetry').then((r) => { setOverview(r); setError('') }, (e) => setError(e.message)), [])
+  return (
+    <>
+      <header className="page-head">
+        <h1>Telemetry</h1>
+        <p>Real events from the company infrastructure on this computer: the gateway, the Customer Portal, the Records/Payments API, the decoy ports
+          and the host sensor. A shipper sends each log to the SOC with a token, and the SOC stores every event once.</p>
+      </header>
+      {error && <p role="alert">{error}</p>}
+      {overview && !overview.enabled && <section className="card"><p>Telemetry is off. Start the SOC with its infrastructure: <code>python run.py</code></p></section>}
+      {overview?.enabled && (
+        <>
+          <Sensors overview={overview} />
+          <Kinds overview={overview} />
+          <Events />
+        </>
+      )}
+    </>
+  )
+}

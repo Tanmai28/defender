@@ -1,0 +1,43 @@
+# The response plan for the real infrastructure. The engine is soc_app/response.py.
+#
+# A person approves this plan once, on the Response page. That explicit yes is the approval for every action the
+# plan allows, so the SOC can act at machine speed. Changing this file cancels the approval until a person approves
+# the new version. Anything the plan does not allow is asked of a person first.
+#
+# Whatever this file says, code always asks a person before: isolating or reconnecting the Records/Payments API,
+# lifting a block, and any repair of a system whose repair check has already failed three times. reconnect_host is
+# refused until the system's repair check passes.
+#
+# Targets: an address (127.0.0.66), a gateway client id (client:0123456789abcdef), a service (portal or records),
+# a Portal account (j.doe), or records-service, the password the Portal uses to call the Records/Payments API.
+
+automatic:
+  block_indicator:              # the gateway refuses every request from an address or client
+    when_severity_at_least: high
+    minutes: 60
+    never: []                   # addresses or client ids never blocked without a person, such as a partner's
+  disable_account:              # lock a Portal account and end its sessions
+    when_severity_at_least: critical
+    never: []                   # accounts never locked without a person
+  remove_persistence:           # move one uploaded or added file into quarantine, kept as evidence
+    targets: [portal]
+  clean_host:                   # put the Portal's served files back as the approved copy has them; extra files are quarantined
+    targets: [portal]
+  close_weakness:               # close a planted weak point of the Portal
+    targets: [portal]
+  reset_credentials:            # a Portal account: new password, sessions ended, unlocked. records-service: a new service password
+    targets: [accounts, records-service]
+  isolate_host:                 # the gateway answers 503 for the service, and the service refuses work
+    targets: [portal]
+  reconnect_host:
+    targets: [portal]
+
+# What the SOC does by itself, in code, as soon as an alert is raised. Each step is still checked against the plan above.
+playbook:
+  block_attacker: true          # block the addresses of the alert, if its severity is high enough
+  lock_taken_over_account: true # lock the account an alert says is being taken over, if its severity is high enough
+  defend_by_attack_type: true   # work out the attack type in code (soc_app/defense.py) and run that type's defense at once:
+                                #   password attack: lockout on; a taken-over account gets a new password
+                                #   web shell: scripts quarantined, Portal files rebuilt, upload weak points closed
+                                #   exposed secret or data theft: debug page closed, service password changed
+                                # then the real repair checks, and one more repair if a check fails

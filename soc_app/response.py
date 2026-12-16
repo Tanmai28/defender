@@ -1,0 +1,676 @@
+"""Response: the real tools that act on the company infrastructure, the response plan that limits them, and the
+playbook that contains an attack in code as soon as detection raises an alert.
+
+The tools keep the names and parameters of soc_factory/tools.py, so agents can use them later. Each call goes to
+the infrastructure's controls with the SOC's token. Whether an action runs, is asked of a person, or is refused is
+decided here, in code:
+
+- A person's explicit yes on the Response page approves the plan. Actions inside an approved plan then run at once.
+- Anything outside the plan, or while the plan is not approved, waits for a person.
+- Some actions always wait for a person (ALWAYS_ASK), and reconnect_host is refused until the repair check passes.
+
+Every action and every decision is stored in the SOC's database. No secret is ever stored or returned.
+"""
+
+import hashlib
+import http.client
+import ipaddress
+import json
+import re
+import sqlite3
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import yaml
+
+from soc_factory.tools import CATALOG, Refused
+
+from .defense import Defense, attack_type, plan_for, repair_again
+from .telemetry import Store
+
+PLAN_FILE = Path(__file__).with_name("response_plan.yaml")
+SEVERITIES = ("low", "medium", "high", "critical")
+SERVICES = ("portal", "records")
+SERVICE_ACCOUNT = "records-service"
+CLIENT = re.compile(r"client:[0-9a-f]{16}")
+ACCOUNT = re.compile(r"[\w.@-]{1,64}")
+REPAIRS = {"clean_host", "remove_persistence", "reset_credentials", "close_weakness"}
+MAX_FAILED_CHECKS = 3
+LIMIT_PER_MINUTE = 30  # block_behavior: more than a person sends, far less than a machine
+SCRIPT_SUFFIXES = {".php", ".phtml", ".jsp", ".jspx", ".asp", ".aspx", ".py", ".sh", ".ps1", ".bat", ".cmd", ".exe", ".dll", ".js", ".vbs",
+                   ".pl", ".cgi"}
+UNBLOCK = {"name": "unblock_indicator", "params": {"target": "Address or client id", "reason": "Why"}}
+RELEASE_WITHIN = 60 * 60  # seconds: approving the plan runs the SOC's own waiting requests from this recent past
+DEFENDER = "soc defense"
+
+
+class ControlError(Exception):
+    """The infrastructure did not do what was asked."""
+
+
+def stamp(moment: float | None = None) -> str:
+    return datetime.fromtimestamp(time.time() if moment is None else moment, timezone.utc).isoformat(timespec="milliseconds")
+
+
+def seconds(when: str) -> float:
+    moment = datetime.fromisoformat(when)
+    return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def indicator(target: str) -> str:
+    """The gateway's form of an address or client id, or Refused."""
+    target = target.strip()
+    if CLIENT.fullmatch(target):
+        return target
+    address = target.removeprefix("address:")
+    try:
+        return f"address:{ipaddress.ip_address(address)}"
+    except ValueError:
+        raise Refused(f"'{target[:60]}' is neither an address nor a client id (client: and 16 hex digits).") from None
+
+
+class Controls:
+    """The infrastructure's controls: the gateway's admin port, and /_control on the Portal and the Records API."""
+
+    def __init__(self, ports: dict[str, int], token: str, timeout: float = 10):
+        self.ports, self.token, self.timeout = ports, token, timeout
+
+    def call(self, where: str, action: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        port, path = (self.ports["gateway_admin"], f"/{action}") if where == "gateway" else (self.ports[where], f"/_control/{action}")
+        link = http.client.HTTPConnection("127.0.0.1", port, timeout=self.timeout)
+        try:
+            link.request("GET" if action == "status" else "POST", path, json.dumps(body or {}),
+                         {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
+            reply = link.getresponse()
+            value = json.loads(reply.read() or b"{}")
+        except (OSError, ValueError) as e:
+            raise ControlError(f"The {where} did not answer ({type(e).__name__}).") from None
+        finally:
+            link.close()
+        if reply.status != 200:
+            raise ControlError(f"The {where} refused {action}: {str(value.get('error', reply.status))[:100]}")
+        return value
+
+
+class Plan:
+    """The response plan, its approval, and what it allows."""
+
+    def __init__(self, file: Path = PLAN_FILE):
+        self.file = file
+        self.text = file.read_text(encoding="utf-8")
+        self.sha256 = hashlib.sha256(self.text.encode()).hexdigest()
+        raw = yaml.safe_load(self.text) or {}
+        self.automatic: dict[str, dict[str, Any]] = raw.get("automatic") or {}
+        self.playbook: dict[str, bool] = raw.get("playbook") or {}
+        unknown = set(self.automatic) - set(CATALOG)
+        if unknown or not all(isinstance(v, dict) for v in self.automatic.values()):
+            raise ValueError(f"The response plan names unknown tools or is not a mapping: {sorted(unknown)}")
+        for name, rule in self.automatic.items():
+            level = rule.get("when_severity_at_least")
+            if level is not None and level not in SEVERITIES:
+                raise ValueError(f"{name}: when_severity_at_least must be one of {SEVERITIES}")
+            if "minutes" in rule and not (type(rule["minutes"]) is int and 1 <= rule["minutes"] <= 1440):
+                raise ValueError(f"{name}: minutes must be 1 to 1440")
+
+    def minutes(self) -> int:
+        return self.automatic.get("block_indicator", {}).get("minutes", 60)
+
+    def outside(self, action: str, target: str, severity: str | None) -> str:
+        """Why the plan does not allow this action, or an empty string if it does."""
+        rule = self.automatic.get(action)
+        if rule is None:
+            return f"The response plan does not allow {action} without a person."
+        def same(value: str) -> str:
+            try:
+                return indicator(value) if action == "block_indicator" else value
+            except Refused:
+                return value
+        if same(target) in {same(str(n)) for n in rule.get("never", [])}:
+            return f"The response plan says never to {action} {target} without a person."
+        level = rule.get("when_severity_at_least")
+        if level and (severity not in SEVERITIES or SEVERITIES.index(severity) < SEVERITIES.index(level)):
+            return f"The response plan allows {action} only for {level} severity or above; this is {severity or 'not rated'}."
+        targets = rule.get("targets")
+        if targets is not None:
+            kind = target if target in (*SERVICES, SERVICE_ACCOUNT) else "accounts"
+            if kind not in targets:
+                return f"The response plan does not allow {action} on {target} without a person."
+        return ""
+
+
+class Responder:
+    """Runs the real tools, under the plan, and keeps the record. Also runs the playbook."""
+
+    def __init__(self, store: Store, controls: Controls, plan: Plan | None = None, detector: Any = None, every: float = 1.0):
+        self.store, self.controls, self.detector, self.every = store, controls, detector, every
+        self.plan = plan or Plan()
+        self.stopped, self.thread, self.errors = threading.Event(), None, 0
+        self.busy = threading.Lock()  # one action at a time, so two never undo each other
+        with store.lock, store.db:
+            store.db.executescript("""
+                CREATE TABLE IF NOT EXISTS response_state (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS actions (
+                    number INTEGER PRIMARY KEY, time TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL,
+                    args TEXT NOT NULL, reason TEXT, approved_by TEXT NOT NULL, outcome TEXT NOT NULL, result TEXT, campaign TEXT, alert TEXT,
+                    request TEXT, ms INTEGER);
+                CREATE INDEX IF NOT EXISTS actions_target ON actions (target, number);
+                CREATE TABLE IF NOT EXISTS requests (
+                    number INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, created TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
+                    target TEXT NOT NULL, args TEXT NOT NULL, reason TEXT, why TEXT NOT NULL, severity TEXT, campaign TEXT, alert TEXT,
+                    status TEXT NOT NULL, decided TEXT);
+            """)
+            try:  # 1: an agent waits for the answer and then acts itself; 0: the action runs when a person says yes
+                store.db.execute("ALTER TABLE requests ADD COLUMN waits INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+        self.tools: dict[str, Callable[..., Any]] = {
+            "block_indicator": self._block, "isolate_host": self._isolate, "disable_account": self._disable, "close_weakness": self._close,
+            "clean_host": self._clean, "remove_persistence": self._remove, "reset_credentials": self._reset, "verify_repair": self._verify,
+            "reconnect_host": self._reconnect, "block_behavior": self._limit, UNBLOCK["name"]: self._unblock}
+
+    # --- The plan's approval ---
+
+    def _state(self, name: str) -> str | None:
+        row = self.store.db.execute("SELECT value FROM response_state WHERE name = ?", (name,)).fetchone()
+        return row[0] if row else None
+
+    def _set_state(self, name: str, value: str) -> None:
+        self.store.db.execute("INSERT INTO response_state VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value", (name, value))
+
+    def approval(self) -> dict[str, Any] | None:
+        with self.store.lock:
+            raw = self._state("plan_approval")
+        value = json.loads(raw) if raw else None
+        return value if value and value.get("sha256") == self.plan.sha256 else None
+
+    def approve_plan(self, sha256: str) -> dict[str, Any]:
+        """A person's explicit yes to this exact version of the plan."""
+        if sha256 != self.plan.sha256:
+            raise Refused("The plan has changed since it was shown. Read it again before approving.")
+        value = {"sha256": sha256, "approved": stamp()}
+        with self.store.lock, self.store.db:
+            self._set_state("plan_approval", json.dumps(value))
+        self._record("person", "approve_response_plan", "response plan", {}, "A person approved the response plan.", "person", "done", sha256[:12])
+        self.release_waiting()
+        return value
+
+    def release_waiting(self) -> list[str]:
+        """After the plan is approved: run what the SOC itself asked for while it was not, if the plan now allows it. Requests an
+        agent waits on stay for the person; so does everything the plan or the code rules still send to a person."""
+        with self.store.lock:
+            rows = [dict(r) for r in self.store.db.execute(  # older requests may no longer fit the situation: a person decides those
+                "SELECT * FROM requests WHERE status = 'waiting' AND waits = 0 AND actor IN ('soc playbook', 'soc defense') AND created >= ? "
+                "ORDER BY number", (stamp(time.time() - RELEASE_WITHIN),))]
+        released, campaigns = [], []
+        for row in rows:
+            if self._why_ask(row["action"], row["target"], row["severity"]):
+                continue
+            with self.store.lock, self.store.db:
+                changed = self.store.db.execute("UPDATE requests SET status = 'approved', decided = ? WHERE id = ? AND status = 'waiting'",
+                                                (stamp(), row["id"])).rowcount
+            if changed:
+                self._run(row["action"], json.loads(row["args"]), row["actor"], "plan", row["campaign"], row["alert"], row["id"])
+                released.append(row["id"])
+                if row["campaign"] and row["campaign"] not in campaigns:
+                    campaigns.append(row["campaign"])
+        if self.detector and self.plan.playbook.get("defend_by_attack_type"):
+            for campaign in campaigns:  # finish each campaign's defense, and prove it
+                for alert in self.detector.alerts(campaign=campaign, size=200, oldest_first=True):
+                    self._defend(alert)
+        return released
+
+    def withdraw_plan(self) -> None:
+        with self.store.lock, self.store.db:
+            self.store.db.execute("DELETE FROM response_state WHERE name = 'plan_approval'")
+        self._record("person", "withdraw_response_plan", "response plan", {}, "A person withdrew the approval.", "person", "done", "")
+
+    # --- Asking for an action ---
+
+    def request(self, action: str, args: dict[str, str], actor: str, severity: str | None = None, campaign: str | None = None,
+                alert: str | None = None) -> dict[str, Any]:
+        """An agent or the playbook asks for an action. It runs if the approved plan allows it; otherwise it waits for a person."""
+        self._check(action, args)
+        target = args.get("target", "")
+        why = self._why_ask(action, target, severity)
+        if why:
+            return self._queue(action, args, actor, why, severity, campaign, alert)
+        return self._run(action, args, actor, "plan", campaign, alert)
+
+    def act(self, action: str, args: dict[str, str]) -> dict[str, Any]:
+        """A person runs an action from the Response page. Their explicit yes is the approval."""
+        self._check(action, args)
+        return self._run(action, args, "person", "person")
+
+    def decide(self, ident: str, yes: bool) -> dict[str, Any]:
+        with self.store.lock, self.store.db:
+            row = self.store.db.execute("SELECT * FROM requests WHERE id = ?", (ident,)).fetchone()
+            if not row or row["status"] != "waiting":
+                raise Refused("No such request is waiting.")
+            self.store.db.execute("UPDATE requests SET status = ?, decided = ? WHERE id = ?", ("approved" if yes else "denied", stamp(), ident))
+        args = json.loads(row["args"])
+        if row["waits"]:
+            return {"outcome": "approved" if yes else "denied"}  # the agent that asked is waiting, and acts or records the no itself
+        if not yes:
+            self._record(row["actor"], row["action"], row["target"], args, args.get("reason", ""), "person", "denied",
+                         "A person said no. Nothing was done.", row["campaign"], row["alert"], ident)
+            return {"outcome": "denied"}
+        return self._run(row["action"], args, row["actor"], "person", row["campaign"], row["alert"], ident)
+
+    def _check(self, action: str, args: Any) -> None:
+        if action == UNBLOCK["name"]:
+            params = UNBLOCK["params"]
+        elif action in self.tools and action in CATALOG:
+            params = CATALOG[action].params
+        else:
+            raise Refused(f"{action[:40]} is not a response tool for the real infrastructure.")
+        if not isinstance(args, dict) or set(args) != set(params) or not all(isinstance(v, str) and v.strip() for v in args.values()):
+            raise Refused(f"{action} takes exactly: {', '.join(params)}, each as text.")
+        if any(len(v) > 300 for v in args.values()):
+            raise Refused("Each value must be at most 300 characters.")
+
+    def ask_and_wait(self, action: str, args: dict[str, str], actor: str, why: str, severity: str | None, campaign: str | None,
+                     stopped: threading.Event, timeout: float = 30 * 60, every: float = 0.5) -> bool | None:
+        """An agent's request that a person must answer on the Response page. True only on an explicit yes; no answer in time is a no.
+        Returns None if the case was stopped while waiting."""
+        ident = self._queue(action, args, actor, why, severity, campaign, None, waits=True)["request"]
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            with self.store.lock:
+                status = self.store.db.execute("SELECT status FROM requests WHERE id = ?", (ident,)).fetchone()["status"]
+            if status != "waiting":
+                return status == "approved"
+            if stopped.wait(every):
+                return None
+        with self.store.lock, self.store.db:
+            self.store.db.execute("UPDATE requests SET status = 'expired', decided = ? WHERE id = ? AND status = 'waiting'", (stamp(), ident))
+        return False
+
+    def why_ask(self, action: str, target: str, severity: str | None) -> str:
+        return self._why_ask(action, target, severity)
+
+    def execute(self, action: str, args: dict[str, str], actor: str, approved_by: str, campaign: str | None = None) -> dict[str, Any]:
+        """Run an action that was already approved, by the plan or a person, for an agent. Recorded like every other."""
+        self._check(action, args)
+        return self._run(action, args, actor, approved_by, campaign)
+
+    def _why_ask(self, action: str, target: str, severity: str | None) -> str:
+        """Why a person must decide, or an empty string. Code rules first; the plan cannot loosen them."""
+        if action in ("deploy_detection_rule", "record_lesson"):
+            return "New detection rules and lessons always need a person."
+        if action in ("isolate_host", "reconnect_host") and target == "records":
+            return "Isolating or reconnecting the Records/Payments API always needs a person."
+        if action == UNBLOCK["name"]:
+            return "Lifting a block always needs a person."
+        if action in REPAIRS and self.failed_checks(self._system(action, target)) >= MAX_FAILED_CHECKS:
+            return f"The repair check of {self._system(action, target)} has failed {MAX_FAILED_CHECKS} times. A person must look first."
+        if not CATALOG[action].needs_approval:
+            return ""
+        if not self.approval():
+            return "The response plan is not approved, so every action that changes something needs a person."
+        return self.plan.outside(action, target, severity)
+
+    def _system(self, action: str, target: str) -> str:
+        """The system whose repair check counts for this repair."""
+        return "portal" if action in ("clean_host", "remove_persistence", "close_weakness") else target
+
+    def _queue(self, action: str, args: dict[str, str], actor: str, why: str, severity: str | None, campaign: str | None,
+               alert: str | None, waits: bool = False) -> dict[str, Any]:
+        with self.store.lock, self.store.db:
+            # One waiting request per action and target. A request nobody waits on differs only in its reason (each alert gives its
+            # own), so the person sees it once. One an agent waits on must match exactly, because the agent acts on that answer.
+            if waits:
+                same = self.store.db.execute("SELECT id FROM requests WHERE status = 'waiting' AND action = ? AND target = ? AND waits = 1 AND args = ?",
+                                             (action, args.get("target", ""), json.dumps(args))).fetchone()
+            else:  # the same action on the same thing; only the reason may differ
+                bare = {k: v for k, v in args.items() if k != "reason"}
+                same = next((r for r in self.store.db.execute(
+                    "SELECT id, args FROM requests WHERE status = 'waiting' AND action = ? AND target = ? AND waits = 0", (action, args.get("target", "")))
+                    if {k: v for k, v in json.loads(r["args"]).items() if k != "reason"} == bare), None)
+            if same:
+                return {"outcome": "waiting", "request": same["id"], "why": why}
+            number = self.store.db.execute("SELECT COALESCE(MAX(number), 0) FROM requests").fetchone()[0] + 1
+            ident = f"REQ-{number:05d}"
+            self.store.db.execute("""INSERT INTO requests (number, id, created, actor, action, target, args, reason, why, severity, campaign, alert,
+                                     status, waits) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)""",
+                                  (number, ident, stamp(), actor, action, args.get("target", ""), json.dumps(args), args.get("reason", ""), why,
+                                   severity, campaign, alert, int(waits)))
+        return {"outcome": "waiting", "request": ident, "why": why}
+
+    # --- Running ---
+
+    def _run(self, action: str, args: dict[str, str], actor: str, approved_by: str, campaign: str | None = None, alert: str | None = None,
+             request: str | None = None) -> dict[str, Any]:
+        started = time.perf_counter()
+        with self.busy:
+            try:
+                result, outcome = self.tools[action](**args), "done"
+            except Refused as e:
+                result, outcome = str(e), "refused"
+            except ControlError as e:
+                result, outcome = str(e), "failed"
+        text = result if isinstance(result, str) else json.dumps(result)
+        self._record(actor, action, args.get("target", ""), args, args.get("reason", ""), approved_by, outcome, text, campaign, alert, request,
+                     round(1000 * (time.perf_counter() - started)))
+        return {"outcome": outcome, "result": result}
+
+    def _record(self, actor: str, action: str, target: str, args: dict[str, str], reason: str, approved_by: str, outcome: str, result: str,
+                campaign: str | None = None, alert: str | None = None, request: str | None = None, ms: int | None = None) -> None:
+        with self.store.lock, self.store.db:
+            self.store.db.execute("""INSERT INTO actions (time, actor, action, target, args, reason, approved_by, outcome, result, campaign, alert,
+                                     request, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                  (stamp(), actor, action, target, json.dumps(args), reason[:300], approved_by, outcome, result[:1000], campaign,
+                                   alert, request, ms))
+
+    # --- The tools, for real ---
+
+    def _service(self, target: str) -> str:
+        if target not in SERVICES:
+            raise Refused(f"'{target[:60]}' is not a service. Use portal or records.")
+        return target
+
+    def _account(self, target: str) -> str:
+        users = self.controls.call("portal", "status").get("accounts")
+        if not ACCOUNT.fullmatch(target) or (users is not None and target not in users):
+            raise Refused(f"'{target[:60]}' is not a Portal account.")
+        return target
+
+    def _block(self, target: str, reason: str) -> str:
+        found = indicator(target)
+        self.controls.call("gateway", "block", {"target": found, "minutes": self.plan.minutes(), "reason": reason})
+        return f"The gateway now refuses every request from {found} for {self.plan.minutes()} minutes."
+
+    def _limit(self, target: str, behavior: str, reason: str) -> str:
+        """The gateway can limit how fast one client sends, which slows an attack at machine speed and not a person."""
+        found = indicator(target)
+        self.controls.call("gateway", "limit", {"target": found, "per_minute": LIMIT_PER_MINUTE, "reason": f"{behavior[:100]}: {reason}"})
+        return (f"The gateway now lets {found} send at most {LIMIT_PER_MINUTE} requests a minute. It can limit speed per address or client; "
+                f"it cannot recognize other kinds of behavior, so '{behavior[:100]}' is limited by speed only.")
+
+    def _unblock(self, target: str, reason: str) -> str:
+        found = indicator(target)
+        self.controls.call("gateway", "unblock", {"target": found, "reason": reason})
+        return f"The block on {found} was lifted."
+
+    def _isolate(self, target: str, reason: str) -> str:
+        service = self._service(target)
+        self.controls.call("gateway", "isolate", {"service": service, "reason": reason})
+        self.controls.call(service, "isolate", {"reason": reason})
+        return f"{service} is isolated: the gateway answers 503 for it, and it refuses work even from inside."
+
+    def _reconnect(self, target: str, reason: str) -> str:
+        service = self._service(target)
+        if not self.last_check(service):
+            raise Refused(f"{service} cannot be reconnected until verify_repair passes.")
+        self.controls.call(service, "reconnect", {"reason": reason})
+        self.controls.call("gateway", "reconnect", {"service": service, "reason": reason})
+        return f"{service} is back in service."
+
+    def _disable(self, target: str, reason: str) -> str:
+        account = self._account(target)
+        self.controls.call("portal", "lock_account", {"user": account, "reason": reason})
+        ended = self.controls.call("portal", "end_sessions", {"user": account, "reason": reason})["result"]
+        return f"{account} is locked; {ended.split(' of ')[0]} ended."
+
+    def _close(self, target: str, weakness_id: str, reason: str) -> str:
+        self._service(target)
+        if target != "portal":
+            raise Refused("Only the Portal has planted weak points.")
+        self.controls.call("portal", "close_weakness", {"id": weakness_id.strip(), "reason": reason})
+        return f"{weakness_id.strip()} is closed on the Portal."
+
+    def _clean(self, target: str, reason: str) -> Any:
+        if target != "portal":
+            raise Refused("Only the Portal's served files can be rebuilt.")
+        found = self.controls.call("portal", "rebuild", {"reason": reason})["result"]
+        return {"quarantined": found["added"], "restored": found["changed"] + found["missing"],
+                "note": "Extra files were moved to quarantine and kept as evidence."}
+
+    def _remove(self, target: str, item: str, reason: str) -> str:
+        if target != "portal":
+            raise Refused("Files can be quarantined only on the Portal.")
+        path = item.strip().replace("\\", "/")
+        moved = self.controls.call("portal", "quarantine", {"path": path, "reason": reason})["result"]
+        return f"{moved} was moved to quarantine and kept as evidence."
+
+    def _reset(self, target: str, reason: str) -> str:
+        if target in (SERVICE_ACCOUNT, "records"):
+            # The new password goes straight from the Records API to the Portal. It is never stored, logged or returned.
+            credential = self.controls.call("records", "rotate_credential", {"reason": reason})["credential"]
+            self.controls.call("portal", "set_service_credential", {"credential": credential, "reason": reason})
+            return "The Records/Payments API has a new service password, and the Portal uses it. The old one no longer works."
+        account = self._account(target)
+        self.controls.call("portal", "reset_password", {"user": account, "reason": reason})
+        self.controls.call("portal", "unlock_account", {"user": account, "reason": reason})
+        return f"{account} has a new random password, its sessions are ended and it is unlocked. The owner sets a new password through the help desk."
+
+    def _verify(self, target: str) -> dict[str, Any]:
+        """A real check of the system, and of the events since its last repair. The result is recorded."""
+        since = self._last_repair(target)
+        if target == "portal":
+            status = self.controls.call("portal", "status")
+            site = status["site"]
+            scripts = sorted(p for p in status["uploads"] if Path(p).suffix.lower() in SCRIPT_SUFFIXES)
+            problems = [*(f"site/{p} is not in the approved copy" for p in site["added"]),
+                        *(f"site/{p} differs from the approved copy" for p in site["changed"]),
+                        *(f"site/{p} is missing" for p in site["missing"]),
+                        *(f"uploads/{p} is a script and still served for download" for p in scripts)]
+            if since:
+                problems += [f"{e['data'].get('area')}/{e['data'].get('file')} was {e['kind'].split('_')[1]} again since the repair"
+                             for e in self._events_since(since, "host_sensor", ("file_created", "file_changed"))
+                             if e["data"].get("area") == "site" and not e["data"].get("approved")]
+            opened = [w["id"] for w in status["weaknesses"] if w["open"]]
+            detail = {"passed": not problems, "problems": problems, "still_open_weaknesses": opened}
+        elif target in (SERVICE_ACCOUNT, "records"):
+            portal, records = self.controls.call("portal", "status"), self.controls.call("records", "status")
+            problems = [] if since else ["The service password has not been changed since the attack."]
+            if portal["service_credential"] != records["service_credential"]:
+                problems.append("The Portal and the Records API do not hold the same service password.")
+            if since:
+                problems += [f"A client used a service password from {e['client_address']} after the change"
+                             for e in self._events_since(since, "records", ("records_read",)) if e["data"].get("via") == "gateway"][:3]
+            detail = {"passed": not problems, "problems": problems}
+        else:
+            account = self._account(target)
+            problems = [] if since else [f"{account}'s password has not been reset since the attack."]
+            if since:
+                attackers = self._attacker_addresses()
+                problems += [f"{account} signed in from {e['client_address']}, an address from an attack, after the reset"
+                             for e in self._events_since(since, "portal", ("login_success", "login_password_ok"))
+                             if e["username"] == account and e["client_address"] in attackers][:3]
+            detail = {"passed": not problems, "problems": problems}
+        with self.store.lock, self.store.db:
+            before = json.loads(self._state(f"check:{target}") or "{}")
+            failed = 0 if detail["passed"] else before.get("failed_in_a_row", 0) + 1
+            self._set_state(f"check:{target}", json.dumps({"passed": detail["passed"], "time": stamp(), "failed_in_a_row": failed}))
+        return detail
+
+    # --- What the record says ---
+
+    def _last_repair(self, target: str) -> str | None:
+        system = {"portal": ("clean_host", "remove_persistence"), SERVICE_ACCOUNT: ("reset_credentials",),
+                  "records": ("reset_credentials",)}.get(target, ("reset_credentials",))
+        targets = (SERVICE_ACCOUNT, "records") if target in (SERVICE_ACCOUNT, "records") else (target,)
+        with self.store.lock:
+            row = self.store.db.execute(f"""SELECT MAX(time) FROM actions WHERE outcome = 'done' AND action IN ({','.join('?' * len(system))})
+                                           AND target IN ({','.join('?' * len(targets))})""", (*system, *targets)).fetchone()
+        return row[0]
+
+    def _events_since(self, since: str, component: str, kinds: tuple[str, ...]) -> list[dict[str, Any]]:
+        with self.store.lock:
+            rows = [dict(r) for r in self.store.db.execute(
+                f"SELECT * FROM events WHERE component = ? AND kind IN ({','.join('?' * len(kinds))}) AND time > ? ORDER BY id DESC LIMIT 500",
+                (component, *kinds, since))]
+        for r in rows:
+            r["data"] = json.loads(r["data"])
+        return rows
+
+    def _attacker_addresses(self) -> set[str]:
+        if not self.detector:
+            return set()
+        return {s[len("address:"):] for c in self.detector.campaigns() for s in c["subjects"] if s.startswith("address:")}
+
+    def last_check(self, target: str) -> bool:
+        with self.store.lock:
+            raw = self._state(f"check:{target}")
+        return bool(raw and json.loads(raw)["passed"])
+
+    def failed_checks(self, target: str) -> int:
+        """Failed repair checks in a row, since the last one that passed."""
+        with self.store.lock:
+            raw = self._state(f"check:{target}")
+        return json.loads(raw).get("failed_in_a_row", 0) if raw else 0
+
+    # --- The playbook ---
+
+    def start(self) -> None:
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stopped.set()
+        if self.thread:
+            self.thread.join(timeout=15)
+
+    def _loop(self) -> None:
+        while not self.stopped.is_set():
+            if self.detector:
+                self.detector.raised.clear()
+            try:
+                self.react()
+            except Exception:  # noqa: BLE001  the playbook must keep running; the next round tries again from the same alert
+                self.errors += 1
+            if self.detector:
+                self.detector.raised.wait(self.every)  # wakes as soon as detection stores an alert
+            else:
+                self.stopped.wait(self.every)
+
+    def react(self) -> int:
+        """Contain what new alerts show, as the playbook and the plan allow. Returns how many alerts were read."""
+        if not self.detector:
+            return 0
+        with self.store.lock:
+            last = int(self._state("last_alert") or 0)
+        alerts = self.detector.alerts(after=last, size=200, oldest_first=True)
+        blocked, locked = None, None
+        for a in alerts:
+            reason = f"{a['id']} {a['rule']} {a['name']} ({a['severity']})"
+            for subject in a["subjects"]:
+                kind, _, value = subject.partition(":")
+                if kind == "address" and self.plan.playbook.get("block_attacker"):
+                    if blocked is None:
+                        blocked = set(self.controls.call("gateway", "status")["blocks"])
+                    if f"address:{value}" not in blocked:
+                        done = self.request("block_indicator", {"target": value, "reason": reason}, "soc playbook", a["severity"], a["campaign"], a["id"])
+                        if done["outcome"] == "done":
+                            blocked.add(f"address:{value}")
+                elif kind == "user" and self.plan.playbook.get("lock_taken_over_account"):
+                    if locked is None:
+                        locked = set(self.controls.call("portal", "status")["locked"])
+                    if value not in locked and not self._reset_after(a["campaign"], value, a.get("last_time") or ""):
+                        done = self.request("disable_account", {"target": value, "reason": reason}, "soc playbook", a["severity"], a["campaign"], a["id"])
+                        if done["outcome"] == "done":
+                            locked.add(value)
+            if self.plan.playbook.get("defend_by_attack_type"):
+                try:
+                    self._defend(a)
+                except ControlError:  # a service did not answer: the record shows what ran; the next alerts carry on
+                    self.errors += 1
+            with self.store.lock, self.store.db:
+                self._set_state("last_alert", str(a["number"]))
+        return len(alerts)
+
+    def _defend(self, alert: dict[str, Any]) -> Defense:
+        """The defense for the alert's attack type: each step checked against the plan, then the real repair checks. A failed check
+        brings one more repair and check; after MAX_FAILED_CHECKS failures in a row, _why_ask sends the repair to a person."""
+        portal = self.controls.call("portal", "status")
+        defense = plan_for(alert, portal)
+        campaign, severity, ident = alert.get("campaign"), alert.get("severity"), alert.get("id")
+        waiting = False
+        for step in defense.steps:
+            if step.action == "reset_credentials" and self._done_in(campaign, step.action, step.args["target"]):
+                continue  # once per campaign: a second new password would only interrupt the owner again
+            outcome = self.request(step.action, step.args, DEFENDER, severity, campaign, ident)["outcome"]
+            waiting = waiting or outcome == "waiting"
+        if waiting:  # nothing to prove until a person lets the steps run
+            return defense
+        for target in defense.prove:
+            if self._done_in(campaign, "reset_credentials", target) or target == "portal":
+                self._prove(target, campaign, ident, severity, f"{defense.type.title}: {ident}" if defense.type else str(ident))
+        return defense
+
+    def _prove(self, target: str, campaign: str | None, alert: str | None, severity: str | None, reason: str) -> bool:
+        for _ in range(2):  # check; if it fails, repair once more and check again
+            result = self.request("verify_repair", {"target": target}, DEFENDER, severity, campaign, alert).get("result")
+            if isinstance(result, dict) and result.get("passed"):
+                return True
+            if not isinstance(result, dict):  # refused or failed: nothing to repair against
+                return False
+            again = repair_again(target, self.controls.call("portal", "status"), f"repair check failed: {reason}")
+            if any(self.request(s.action, s.args, DEFENDER, severity, campaign, alert)["outcome"] != "done" for s in again):
+                return False  # waits for a person, or failed: the record shows which
+        return False
+
+    def _reset_after(self, campaign: str | None, account: str, when: str) -> bool:
+        """Whether the account got a new password, in this campaign, after the alert's last event: then the alert is older than the
+        repair, and locking the account again would only lock out its owner."""
+        with self.store.lock:
+            row = self.store.db.execute("SELECT MAX(time) FROM actions WHERE campaign IS ? AND action = 'reset_credentials' AND target = ? "
+                                        "AND outcome = 'done'", (campaign, account)).fetchone()
+        return bool(row[0]) and seconds(row[0]) > seconds(when) if when else bool(row[0])
+
+    def _done_in(self, campaign: str | None, action: str, target: str) -> bool:
+        with self.store.lock:
+            return self.store.db.execute("SELECT 1 FROM actions WHERE campaign IS ? AND action = ? AND target = ? AND outcome = 'done' LIMIT 1",
+                                         (campaign, action, target)).fetchone() is not None
+
+    def attack_types(self, size: int = 20) -> list[dict[str, Any]]:
+        """Each recent campaign's attack types, worked out from its alerts in code, with the defense for each."""
+        if not self.detector:
+            return []
+        out = []
+        for c in self.detector.campaigns()[:size]:
+            seen: dict[str, Any] = {}
+            for a in self.detector.alerts(campaign=c["id"], size=500, oldest_first=True):
+                if (t := attack_type(a)) and t.id not in seen:
+                    seen[t.id] = {"id": t.id, "title": t.title, "defense": t.defense, "first_alert": a["id"]}
+            out.append({"campaign": c["id"], "status": c["status"], "types": list(seen.values())})
+        return out
+
+    # --- Reading ---
+
+    def unresolved(self) -> list[str]:
+        """What is still contained or unproven, from the systems themselves."""
+        gateway, portal = self.controls.call("gateway", "status"), self.controls.call("portal", "status")
+        records = self.controls.call("records", "status")
+        return [*(f"{s} is isolated" for s in sorted(set(gateway["isolated"]) | ({"portal"} if portal["isolated"] else set())
+                                                    | ({"records"} if records["isolated"] else set()))),
+                *(f"{a} is locked" for a in portal["locked"])]
+
+    def overview(self) -> dict[str, Any]:
+        with self.store.lock:
+            actions = [dict(r) for r in self.store.db.execute("SELECT * FROM actions ORDER BY number DESC LIMIT 200")]
+            waiting = [dict(r) for r in self.store.db.execute("SELECT * FROM requests WHERE status = 'waiting' ORDER BY number")]
+            decided = [dict(r) for r in self.store.db.execute("SELECT * FROM requests WHERE status != 'waiting' ORDER BY number DESC LIMIT 50")]
+        for r in [*actions, *waiting, *decided]:
+            r["args"] = json.loads(r["args"])
+        state: dict[str, Any] = {}
+        try:
+            gateway, portal = self.controls.call("gateway", "status"), self.controls.call("portal", "status")
+            records = self.controls.call("records", "status")
+            state = {"blocks": gateway["blocks"], "limits": gateway["limits"], "isolated": sorted(set(gateway["isolated"])
+                     | ({"portal"} if portal["isolated"] else set()) | ({"records"} if records["isolated"] else set())),
+                     "locked": portal["locked"], "weaknesses": portal["weaknesses"], "site": portal["site"],
+                     "uploads": sorted(portal["uploads"]), "service_password_matches": portal["service_credential"] == records["service_credential"]}
+        except ControlError as e:
+            state = {"error": str(e)}
+        checks = {t: {"passed": self.last_check(t), "failed_in_a_row": self.failed_checks(t)} for t in ("portal", SERVICE_ACCOUNT)}
+        return {"plan": {"text": self.plan.text, "sha256": self.plan.sha256, "approval": self.approval()}, "waiting": waiting,
+                "decided": decided, "actions": actions, "state": state, "checks": checks, "errors": self.errors,
+                "attack_types": self.attack_types(),
+                "running": bool(self.thread and self.thread.is_alive()),
+                "tools": {n: {"params": list(CATALOG[n].params) if n in CATALOG else list(UNBLOCK["params"]),
+                              "description": CATALOG[n].description if n in CATALOG else "Lift a block at the gateway. Always needs a person."}
+                          for n in self.tools}}

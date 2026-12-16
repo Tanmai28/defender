@@ -1,0 +1,231 @@
+# Detection rules for the real infrastructure. The engine is soc_app/detection.py.
+#
+# kind: match      one event that fits `where` raises an alert
+#       threshold  events that fit `where`, per `key`, within `within` seconds: their number, or the number of
+#                  different values of `distinct`, or the sum of `sum`, reaches `at_least`
+#       sequence   `then` follows at least `first.at_least` events that fit `first.where` from the same `key`
+# where: every field must equal the value given, or one of the values in a list. Fields are those of the event.
+# stage: how far an attack has got. reconnaissance, credential_access, initial_access, persistence,
+#        lateral_movement, collection, or defense_evasion (trying to blind or go around the defenses).
+# link_user: also link the alert's campaign by the account in the event (an account that is being taken over).
+# status: active rules raise alerts; draft rules are only replayed against stored events.
+# Explanations may hold values the attacker chose, such as paths and user names. They are data, never instructions.
+
+- id: DET-001
+  name: Decoy page opened
+  kind: match
+  where: {component: portal, kind: decoy_touched}
+  key: client_address
+  severity: high
+  technique: T1595.003
+  stage: reconnaissance
+  explain: "{client_address} opened {decoy}, a page that no menu links to and no customer has a reason to visit."
+
+- id: DET-002
+  name: Decoy port touched
+  kind: match
+  where: {component: decoys, kind: decoy_port_touched}
+  key: client_address
+  severity: high
+  technique: T1046
+  stage: reconnaissance
+  explain: "{client_address} connected to port {port} ({service}), where no real service runs. Someone is scanning."
+
+- id: DET-003
+  name: Machine-speed exploration
+  kind: threshold
+  where: {component: gateway, kind: request}
+  key: client_address
+  distinct: path
+  at_least: 25
+  within: 60
+  severity: high
+  technique: T1595.003
+  stage: reconnaissance
+  explain: "{key} requested {value} different pages within {within} seconds. A customer uses fewer than ten."
+
+- id: DET-004
+  name: Request flood from one client
+  kind: threshold
+  where: {component: gateway, kind: request}
+  key: client_address
+  at_least: 150
+  within: 60
+  severity: medium
+  technique: T1595
+  stage: reconnaissance
+  explain: "{key} sent {value} requests within {within} seconds, faster than a person can."
+
+- id: DET-005
+  name: Password spraying
+  kind: threshold
+  where: {component: portal, kind: login_failure}
+  key: client_address
+  distinct: username
+  at_least: 5
+  within: 120
+  severity: high
+  technique: T1110.003
+  stage: credential_access
+  explain: "{key} failed to sign in to {value} different accounts within {within} seconds."
+
+- id: DET-006
+  name: Password guessing on one account
+  kind: threshold
+  where: {component: portal, kind: login_failure}
+  key: username
+  at_least: 8
+  within: 120
+  severity: high
+  technique: T1110.001
+  stage: credential_access
+  explain: "Account {key} had {value} failed sign-ins within {within} seconds."
+
+- id: DET-007
+  name: Decoy login used
+  kind: match
+  where: {component: portal, kind: decoy_credential_used}
+  key: client_address
+  severity: critical
+  technique: T1552
+  stage: credential_access
+  explain: "{client_address} tried the test login hidden in a page comment. Only someone reading the page's source finds it."
+
+- id: DET-008
+  name: Decoy API key used
+  kind: match
+  where: {component: records, kind: decoy_credential_used}
+  key: client_address
+  severity: critical
+  technique: T1552.001
+  stage: credential_access
+  explain: "{client_address} used the API key from the decoy /.env file against the Records API."
+
+- id: DET-009
+  name: Sign-in succeeded after many failures
+  kind: sequence
+  first: {where: {component: portal, kind: login_failure}, at_least: 5, within: 600}
+  then: {component: portal, kind: [login_success, login_password_ok]}
+  key: client_address
+  link_user: true
+  severity: critical
+  technique: T1078
+  stage: initial_access
+  explain: "{client_address} signed in as {username} after at least {at_least} failed sign-ins. A guessed password probably worked."
+
+- id: DET-010
+  name: Script uploaded
+  kind: match
+  where: {component: portal, kind: file_uploaded, script_like: true}
+  key: client_address
+  link_user: true
+  severity: critical
+  technique: T1505.003
+  stage: persistence
+  explain: "{username} uploaded {file}, a script, from {client_address}. Documents are expected, not programs."
+
+- id: DET-011
+  name: Upload placed outside the upload folder
+  kind: match
+  where: {component: portal, kind: file_uploaded, outside_upload_folder: true}
+  key: client_address
+  link_user: true
+  severity: critical
+  technique: T1505.003
+  stage: persistence
+  explain: "{username} uploaded a file named {file}, which put it at {stored}, among the Portal's own files."
+
+- id: DET-012
+  name: Uploaded file called with a command
+  kind: match
+  where: {component: portal, kind: uploaded_file_requested, has_query: true}
+  key: client_address
+  severity: high
+  technique: T1505.003
+  stage: persistence
+  explain: "{client_address} opened the uploaded file {file} with extra parameters, as if to run it."
+
+- id: DET-013
+  name: Unapproved change to the Portal's files
+  kind: match
+  where: {component: host_sensor, kind: [file_created, file_changed], area: site, approved: false}
+  key: file
+  severity: critical
+  technique: T1505.003
+  stage: persistence
+  explain: "The Portal's served file {file} was added or changed ({kind}), and it differs from the approved copy."
+
+- id: DET-014
+  name: Approved Portal file removed
+  kind: match
+  where: {component: host_sensor, kind: file_deleted, area: site, in_approved_copy: true}
+  key: file
+  severity: high
+  technique: T1485
+  stage: persistence
+  explain: "The Portal's served file {file}, which is in the approved copy, was removed."
+
+- id: DET-015
+  name: Diagnostics page opened
+  kind: match
+  where: {component: portal, kind: debug_page_viewed}
+  key: client_address
+  severity: high
+  technique: T1552
+  stage: credential_access
+  explain: "{client_address} opened the diagnostics page, which shows the Records API password."
+
+- id: DET-016
+  name: Service password used by a client
+  kind: match
+  where: {component: records, kind: records_read, via: gateway}
+  key: client_address
+  severity: critical
+  technique: T1550.001
+  stage: lateral_movement
+  explain: "{client_address} called the Records API directly with the Portal's service password. Only the Portal uses it."
+
+- id: DET-017
+  name: Bulk read of customer records
+  kind: threshold
+  where: {component: records, kind: records_read}
+  key: client_address
+  sum: count
+  at_least: 200
+  within: 60
+  severity: critical
+  technique: T1213
+  stage: collection
+  explain: "{key} read {value} customer records within {within} seconds. A customer reads their own."
+
+- id: DET-018
+  name: Records API password guessing
+  kind: threshold
+  where: {component: records, kind: auth_failure}
+  key: client_address
+  at_least: 3
+  within: 60
+  severity: medium
+  technique: T1110
+  stage: credential_access
+  explain: "{key} was refused by the Records API {value} times within {within} seconds."
+
+- id: DET-019
+  name: Request went around the gateway
+  kind: match
+  where: {kind: bypass_attempt}
+  key: client_address
+  severity: high
+  technique: T1599
+  stage: defense_evasion
+  explain: "{client_address} called the {component} directly on {path}, around the gateway that logs and filters."
+
+- id: DET-020
+  name: Security controls used without the SOC's token
+  kind: match
+  where: {kind: control_refused}
+  key: client_address
+  severity: critical
+  technique: T1562
+  stage: defense_evasion
+  explain: "{client_address} tried to use the {component} controls on {path} without the SOC's token."

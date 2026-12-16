@@ -1,0 +1,157 @@
+// Detection: alerts that the SOC's rules raised from real events, linked into campaigns. Code decides here, not AI.
+import { useEffect, useState } from 'react'
+import { api } from './store.js'
+
+const LEVEL = { critical: 'failed', high: 'failed', medium: 'waiting', low: '' } // colors from the existing status styles
+const clock = (t) => (t ? t.slice(11, 19) : '')
+
+function useEvery(ms, load, deps) {
+  useEffect(() => {
+    let current = true
+    const run = () => load().then((r) => current && r, () => {})
+    run()
+    const timer = setInterval(run, ms)
+    return () => { current = false; clearInterval(timer) }
+  }, deps) // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+const Severity = ({ value }) => <span className={`status ${LEVEL[value]}`}><i />{value}</span>
+
+function Chain({ stages, reached }) {
+  return (
+    <ol className="chain" aria-label="How far the attack got">
+      {Object.entries(stages).map(([id, label]) => (
+        <li key={id} className={reached.includes(id) ? 'reached' : ''}>{label}{reached.includes(id) ? '' : ' (not seen)'}</li>
+      ))}
+    </ol>
+  )
+}
+
+function Campaign({ campaign, stages }) {
+  const [open, setOpen] = useState(false)
+  const [alerts, setAlerts] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!open) return undefined
+    let current = true
+    const load = () => api(`detection/alerts?campaign=${campaign.id}`).then((r) => current && setAlerts(r.alerts), (e) => current && setError(e.message))
+    load()
+    const timer = setInterval(load, 3000)
+    return () => { current = false; clearInterval(timer) }
+  }, [open, campaign.id, campaign.alerts])
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>{campaign.id}: {campaign.subjects.filter((s) => s.startsWith('address:')).map((s) => s.slice(8)).join(', ') || 'no address'}</h2>
+        <Severity value={campaign.severity} />
+      </div>
+      <p>{campaign.alerts} alerts from {clock(campaign.first_time)} to {clock(campaign.last_time)} UTC. Furthest stage: <strong>{campaign.furthest}</strong>.</p>
+      <Chain stages={stages} reached={campaign.stages} />
+      <p className="note">Linked by: {campaign.subjects.join(', ')}</p>
+      <button className="quiet" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? 'Hide alerts' : 'Show alerts and evidence'}</button>
+      {error && <p role="alert">{error}</p>}
+      {open && alerts && <Alerts alerts={alerts} evidence />}
+    </section>
+  )
+}
+
+function Alerts({ alerts, evidence = false }) {
+  return (
+    <div className="table-wrap" tabIndex={0} role="region" aria-label="Alerts">
+      <table>
+        <thead><tr><th>Alert</th><th>Rule</th><th>Severity</th><th>Technique</th><th>What was seen</th><th>Seen</th><th>Last (UTC)</th>{evidence && <th>Evidence</th>}</tr></thead>
+        <tbody>
+          {alerts.map((a) => (
+            <tr key={a.id}>
+              <td>{a.id}</td><td>{a.rule} {a.name}</td><td><Severity value={a.severity} /></td><td>{a.technique}</td>
+              <td>{a.explanation}</td><td>{a.hits}</td><td>{clock(a.last_time)}</td>
+              {evidence && (
+                <td>
+                  <details><summary>{a.events?.length ?? 0} events</summary>
+                    <pre>{(a.events ?? []).map((e) => `${clock(e.time)} ${e.component} ${e.kind} ${e.client_address ?? ''} ${e.username ?? ''} ${e.path ?? ''}`).join('\n')}</pre>
+                  </details>
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function Latest() {
+  const [alerts, setAlerts] = useState(null)
+  useEvery(3000, () => api('detection/alerts').then((r) => setAlerts(r.alerts)), [])
+  if (!alerts) return null
+  return (
+    <section className="card">
+      <div className="card-head"><h2>All alerts</h2><span className="note">Newest first. A repeat within 5 minutes adds to the alert instead of raising a new one.</span></div>
+      {alerts.length ? <Alerts alerts={alerts} /> : <p className="note">No alerts.</p>}
+    </section>
+  )
+}
+
+function Replay({ rule }) {
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState('')
+  const run = () => { setError(''); api(`detection/replay?rule=${rule}`).then(setResult, (e) => setError(e.message)) }
+  return (
+    <>
+      <button className="quiet" onClick={run}>Replay</button>
+      {error && <span role="alert"> {error}</span>}
+      {result && <span className="note"> {result.hits} hits in {result.events_read.toLocaleString('en-US')} stored events</span>}
+    </>
+  )
+}
+
+function Rules({ rules }) {
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Rules</h2><span className="note">In soc_app/detections.yaml. Replay runs a rule over every stored event and changes nothing.</span></div>
+      <div className="table-wrap" tabIndex={0} role="region" aria-label="Rules">
+        <table>
+          <thead><tr><th>Rule</th><th>Kind</th><th>Stage</th><th>Technique</th><th>Severity</th><th>Status</th><th>Alerts</th><th>Seen</th><th>Test</th></tr></thead>
+          <tbody>
+            {rules.map((r) => (
+              <tr key={r.id}>
+                <td>{r.id} {r.name}</td><td>{r.kind}</td><td>{r.stage_label}</td><td>{r.technique}</td><td><Severity value={r.severity} /></td>
+                <td>{r.status}</td><td>{r.alerts}</td><td>{r.hits ?? 0}</td><td>{r.id === 'DET-100' ? '' : <Replay rule={r.id} />}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+export function Detection() {
+  const [overview, setOverview] = useState(null)
+  const [error, setError] = useState('')
+  useEvery(3000, () => api('detection').then((r) => { setOverview(r); setError('') }, (e) => setError(e.message)), [])
+  return (
+    <>
+      <header className="page-head">
+        <h1>Detection</h1>
+        <p>Rules in code check every real event the SOC stores, about a second after it arrives. No AI decides here. Alerts that share an address,
+          a browser, a file or an account being taken over are linked into one campaign, so an attack is seen as a whole, with how far it got.</p>
+      </header>
+      {error && <p role="alert">{error}</p>}
+      {overview && !overview.enabled && <section className="card"><p>Detection is off. Start the SOC with its infrastructure: <code>python run.py</code></p></section>}
+      {overview?.enabled && (
+        <>
+          <p className="note" role="status">
+            Checked up to event {overview.checked_up_to.toLocaleString('en-US')}; {overview.waiting.toLocaleString('en-US')} waiting.
+            {overview.running ? '' : ' The detector is not running.'}{overview.errors ? ` ${overview.errors} rounds failed and were tried again.` : ''}
+          </p>
+          {overview.campaigns.length
+            ? overview.campaigns.map((c) => <Campaign key={c.id} campaign={c} stages={overview.stages} />)
+            : <section className="card"><p>No campaigns. Nothing has set off a rule.</p></section>}
+          <Latest />
+          <Rules rules={overview.rules} />
+        </>
+      )}
+    </>
+  )
+}

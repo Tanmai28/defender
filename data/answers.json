@@ -1,0 +1,40 @@
+{
+  "ALERT-1001": {
+    "verdict": "malicious",
+    "severity": "critical",
+    "ends": "closed after two healing rounds",
+    "affected": [
+      "FIN-WS-07",
+      "FIN-SRV-02",
+      "FIN-WS-11",
+      "a.rao"
+    ],
+    "why": "Phishing led to stolen credentials, the payment server and a hidden task on a third computer."
+  },
+  "ALERT-1002": {
+    "verdict": "benign",
+    "severity": "low",
+    "ends": "closed",
+    "affected": [],
+    "why": "Approved weekly scan, change CHG-5512."
+  },
+  "ALERT-1003": {
+    "verdict": "malicious",
+    "severity": "high",
+    "ends": "closed after the password and mail rule are fixed",
+    "affected": [
+      "m.silva"
+    ],
+    "why": "A guessed password was used to set up hidden mail forwarding."
+  },
+  "ALERT-1004": {
+    "verdict": "suspicious",
+    "severity": "high",
+    "ends": "needs a person",
+    "affected": [
+      "ENG-WS-12",
+      "n.petrov"
+    ],
+    "why": "A leaver uploaded source code. Intent is a question for people, not the SOC."
+  }
+}

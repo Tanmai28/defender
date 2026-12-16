@@ -1,0 +1,436 @@
+"""The Customer Portal: the company's application that faces the internet, reached through the gateway.
+
+It has weak points planted on purpose, listed in WEAKNESSES, so that an attack can make real progress
+and the SOC has something real to find and close. They stay inside the Portal's own folder:
+
+- Uploaded files are stored and offered for download. Nothing uploaded is ever run.
+- A file name may escape the upload folder only into the Portal's served files, never further.
+- Every password, key and customer is made up.
+
+Requests that do not come through the company's network (the gateway) are refused and logged as an
+attempt to go around it. The SOC controls the Portal through /_control, with its own token.
+"""
+
+import base64
+import hashlib
+import html
+import http.client
+import json
+import re
+import secrets
+import shutil
+import threading
+import time
+from collections import defaultdict, deque
+from email.parser import BytesParser
+from email.policy import default as email_policy
+from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
+from typing import Any
+
+from .common import (HOST, KNOWN_GOOD, Handler, Service, Settings, compare, hash_password, read_json, serve, settings_from_command_line,
+                     snapshot, totp, write_json)
+
+VERSION = "2.4.1"
+NAME = re.compile(r"[\w.@-]{1,64}")
+SAFE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".pdf", ".txt"}
+SCRIPT_TYPES = {".php", ".phtml", ".jsp", ".jspx", ".asp", ".aspx", ".py", ".sh", ".ps1", ".bat", ".cmd", ".exe", ".dll", ".js", ".vbs", ".pl", ".cgi"}
+MAX_UPLOAD = 256_000
+LOCKOUT = (5, 15 * 60)  # failed sign-ins, and the minutes they count over and lock for
+DECOYS = ("/admin-backup", "/old-portal", "/.env", "/.git", "/backup.zip", "/wp-admin")
+DECOY_USER = "qa.tester"
+WEAK_USER = "j.doe"
+
+# id: what is wrong, the setting that closes it, and its value when closed
+WEAKNESSES: dict[str, tuple[str, str, Any]] = {
+    "W-UPLOAD-TYPE": ("The upload form accepts any type of file, including scripts.", "upload_type_check", True),
+    "W-UPLOAD-NAME": ("A file name can place an upload outside the upload folder, among the Portal's own files.", "upload_name_check", True),
+    "W-DEBUG-PAGE": ("A diagnostics page is public and shows the Records API service password.", "debug_page", False),
+    "W-NO-LOCKOUT": ("Sign-in has no limit on failed attempts.", "lockout", True),
+    "W-NO-SECOND-STEP": ("Sign-in needs only a password.", "second_step", True),
+    "W-WEAK-PASSWORD": (f"Staff account {WEAK_USER} has a common password.", "weak_password_reset", True),
+}
+OPEN = {setting: (not value if isinstance(value, bool) else None) for _, setting, value in WEAKNESSES.values()}
+
+
+# Browsers run only the approved script. If an attacker changes it, the integrity check stops it from running.
+SCRIPT_INTEGRITY = "sha384-" + base64.b64encode(hashlib.sha384((KNOWN_GOOD / "static" / "app.js").read_bytes()).digest()).decode()
+POLICY = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+
+def page(title: str, body: str) -> str:
+    return (f"<!doctype html><html lang=en><head><meta charset=utf-8><title>{title} - Northwind Customer Portal</title>"
+            f"<link rel=stylesheet href=/static/style.css></head><body><header><a href=/>Northwind</a> "
+            f"<nav><a href=/account>My account</a> <a href=/help>Help</a> <a href=/login>Sign in</a></nav></header>"
+            f"<main><h1>{title}</h1>{body}</main><script src=/static/app.js integrity={SCRIPT_INTEGRITY}></script></body></html>")
+
+
+class Portal(Service):
+    def __init__(self, settings: Settings):
+        super().__init__("portal", settings.ports["portal"], Requests, settings)
+        self.root = settings.state / "portal"
+        self.site, self.uploads, self.quarantine = self.root / "site", self.root / "uploads", settings.state / "quarantine"
+        self.uploads.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        self.users: dict[str, dict[str, Any]] = read_json(self.root / "users.json", {})
+        self.options: dict[str, Any] = {**OPEN, "isolated": False, **read_json(self.root / "settings.json", {})}
+        self.credential: str = read_json(self.root / "service.json", {}).get("credential") or settings.secrets["service_credential"]
+        self.sessions: dict[str, dict[str, Any]] = {}
+        self.pending: dict[str, dict[str, Any]] = {}  # passed the password, waiting for the second step
+        self.failures: dict[str, deque[float]] = defaultdict(deque)
+
+    def save(self) -> None:
+        write_json(self.root / "users.json", self.users)
+        write_json(self.root / "settings.json", self.options)
+        write_json(self.root / "service.json", {"credential": self.credential})
+
+    def open_weaknesses(self) -> list[dict[str, Any]]:
+        return [{"id": i, "text": text, "open": self.options.get(setting) != value} for i, (text, setting, value) in WEAKNESSES.items()]
+
+
+class Requests(Handler):
+    server: Portal
+
+    def respond(self) -> None:
+        self.extra: dict[str, Any] = {}
+        path = self.url.path
+        if path.startswith("/_control/"):
+            return self.control(path[len("/_control/"):])
+        if not self.internal():
+            self.server.log("bypass_attempt", client_address=self.client_address[0], path=path[:300], method=self.command[:10])
+            return self.page(403, "Refused", "Requests must come through the company gateway.")
+        if self.server.options["isolated"]:
+            return self.page(503, "Unavailable", "This service is temporarily unavailable.")
+        if any(path == d or path.startswith(d + "/") for d in DECOYS):
+            return self.decoy(path)
+        route = {"/": self.home, "/robots.txt": self.robots, "/login": self.login, "/second-step": self.second_step, "/logout": self.logout,
+                 "/account": self.account, "/upload": self.upload, "/debug": self.debug, "/help": self.help}.get(path)
+        if route:
+            return route()
+        if path.startswith("/static/"):
+            name = path[len("/static/"):]
+            # Only files in the approved copy are shown in a browser. Anything else is offered as a download.
+            return self.static(self.server.site / "static", name, download=not (KNOWN_GOOD / "static" / name).is_file())
+        if path.startswith("/uploads/"):
+            self.server.log("uploaded_file_requested", file=path[len("/uploads/"):][:200], has_query=bool(self.url.query), **self.who())
+            return self.static(self.server.uploads, path[len("/uploads/"):], download=True)
+        self.page(404, "Not found", "There is no such page.")
+
+    def record(self) -> dict[str, Any]:
+        return getattr(self, "extra", {})
+
+    def send(self, status: int, body: bytes | str, kind: str = "text/html", headers: Any = None) -> None:
+        extra = list(headers.items()) if isinstance(headers, dict) else list(headers or [])
+        super().send(status, body, kind, [*extra, ("Content-Security-Policy", POLICY), ("X-Frame-Options", "DENY")])
+
+    # --- Pages ---
+
+    def home(self) -> None:
+        self.send(200, page("Welcome", "<p>Track your orders, update your details and send us documents.</p>"
+                                       "<p><a href=/login>Sign in</a> to continue.</p>"))
+
+    def robots(self) -> None:
+        self.send(200, "User-agent: *\nDisallow: /admin-backup/\nDisallow: /old-portal/\nDisallow: /debug\n", "text/plain")
+
+    def help(self) -> None:
+        self.static(self.server.site, "help.html", download=False)
+
+    def decoy(self, path: str) -> None:
+        """Pages nobody legitimate has a reason to visit. Any visit is reported."""
+        self.server.log("decoy_touched", decoy=path[:200], **self.who())
+        if path == "/.env":
+            key = self.server.settings.secrets["decoy_api_key"]
+            return self.send(200, f"APP_ENV=production\nRECORDS_API_URL=/records-api\nRECORDS_API_KEY={key}\n", "text/plain")
+        if path.startswith("/admin-backup"):
+            return self.send(200, page("Index of /admin-backup", "<ul><li><a href=/admin-backup/customers-2025.sql.gz>customers-2025.sql.gz</a></li>"
+                                                                 "<li><a href=/admin-backup/portal-config.bak>portal-config.bak</a></li></ul>"))
+        self.page(404, "Not found", "There is no such page.")
+
+    def login(self) -> None:
+        if self.command != "POST":
+            # The comment below is bait: qa.tester is a decoy account that no real person uses.
+            return self.send(200, page("Sign in", "<!-- QA test login: qa.tester / Spring2026! (remove before release) -->"
+                                                  "<form method=post><label>User name <input name=username></label>"
+                                                  "<label>Password <input name=password type=password></label><button>Sign in</button></form>"))
+        form = self.form()
+        name, password = form.get("username", "").strip(), form.get("password", "")
+        shown = name if NAME.fullmatch(name) else "(not a valid name)"
+        self.extra["username"] = shown
+        portal, user = self.server, None
+        with portal.lock:
+            user = portal.users.get(name)
+            if user and user["role"] == "decoy":
+                portal.log("decoy_credential_used", username=shown, **self.who())
+                user = None
+            locked = bool(user) and (user.get("locked") or user.get("locked_until", 0) > time.time())
+            salt = user["salt"] if user else "00" * 16
+        ok = hash_password(password, salt)[1] == user["hash"] if user else (hash_password(password, salt), False)[1]
+        if ok and not locked:
+            portal.failures.pop(name, None)
+            if portal.options["second_step"]:
+                pending = secrets.token_hex(16)
+                with portal.lock:
+                    portal.pending[pending] = {"user": name, "tries": 0, "until": time.time() + 300}
+                portal.log("login_password_ok", username=shown, **self.who())
+                return self.send(303, "", headers={"Location": "/second-step", "Set-Cookie": f"portal_pending={pending}; Path=/; HttpOnly; SameSite=Lax"})
+            return self.start_session(name, shown)
+        portal.log("login_blocked" if ok and locked else "login_failure", username=shown, known_user=bool(user), **self.who())
+        if user and portal.options["lockout"] and not locked:
+            with portal.lock:
+                seen = portal.failures[name]
+                seen.append(time.time())
+                while seen and seen[0] < time.time() - LOCKOUT[1]:
+                    seen.popleft()
+                if len(seen) >= LOCKOUT[0]:
+                    user["locked_until"] = time.time() + LOCKOUT[1]
+                    portal.save()
+                    portal.log("account_locked", username=shown, by="lockout rule")
+        self.send(401, page("Sign in", "<p>Sign-in failed.</p><p><a href=/login>Try again</a></p>"))
+
+    def second_step(self) -> None:
+        portal, token = self.server, self.cookie("portal_pending")
+        with portal.lock:
+            waiting = portal.pending.get(token) if token else None
+            if waiting and waiting["until"] < time.time():
+                portal.pending.pop(token, None)
+                waiting = None
+        if not waiting:
+            return self.send(303, "", headers={"Location": "/login"})
+        if self.command != "POST":
+            return self.send(200, page("Second step", "<form method=post><label>Code from your sign-in app <input name=code></label>"
+                                                      "<button>Continue</button></form>"))
+        user = portal.users[waiting["user"]]
+        code = self.form().get("code", "")
+        if code in (totp(user["totp"]), totp(user["totp"], time.time() - 30)):
+            with portal.lock:
+                portal.pending.pop(token, None)
+            return self.start_session(waiting["user"], waiting["user"])
+        with portal.lock:
+            waiting["tries"] += 1
+            if waiting["tries"] >= 5:
+                portal.pending.pop(token, None)
+        portal.log("second_step_failure", username=waiting["user"], **self.who())
+        self.send(401, page("Second step", "<p>That code is not right.</p>"))
+
+    def start_session(self, name: str, shown: str) -> None:
+        session = secrets.token_hex(16)
+        with self.server.lock:
+            self.server.sessions[session] = {"user": name, "since": time.time()}
+        self.server.log("login_success", username=shown, role=self.server.users[name]["role"], **self.who())
+        self.send(303, "", headers={"Location": "/account", "Set-Cookie": f"portal_session={session}; Path=/; HttpOnly; SameSite=Lax"})
+
+    def logout(self) -> None:
+        with self.server.lock:
+            self.server.sessions.pop(self.cookie("portal_session"), None)
+        self.send(303, "", headers={"Location": "/", "Set-Cookie": "portal_session=; Path=/; Max-Age=0"})
+
+    def account(self) -> None:
+        name = self.signed_in()
+        if not name:
+            return self.send(303, "", headers={"Location": "/login"})
+        user = self.server.users[name]
+        if user["role"] == "staff":
+            return self.send(200, page("Staff account", f"<p>Signed in as {html.escape(name)}.</p><p><a href=/upload>Upload a document</a></p>"))
+        customer = self.records(f"/customers/{user['customer']}")
+        if customer is None:
+            return self.send(200, page("My account", "<p>Your details cannot be shown right now.</p>"))
+        self.send(200, page("My account", f"<p>{html.escape(customer['name'])}, {html.escape(customer['city'])}</p>"
+                                          f"<p>{customer['orders']} orders. <a href=/upload>Send us a document</a></p>"))
+
+    def upload(self) -> None:
+        name = self.signed_in()
+        if not name:
+            return self.send(303, "", headers={"Location": "/login"})
+        if self.command != "POST":
+            return self.send(200, page("Upload a document", "<form method=post enctype=multipart/form-data><input type=file name=file>"
+                                                            "<button>Upload</button></form>"))
+        filename, data = self.uploaded_file()
+        options, portal = self.server.options, self.server
+        given = (filename or "")[:200]
+        suffix = Path(given.replace("\\", "/")).suffix.lower()
+        refuse = ("no file" if not filename or data is None else "too large" if len(data) > MAX_UPLOAD
+                  else "file type not allowed" if options["upload_type_check"] and suffix not in SAFE_TYPES else "")
+        if options["upload_name_check"]:
+            given = Path(given.replace("\\", "/")).name
+            refuse = refuse or ("file name not allowed" if not re.fullmatch(r"[\w.-]{1,80}", given) else "")
+        place = (portal.uploads / given.replace("\\", "/")).resolve() if given and not refuse else None
+        # The planted weakness lets a name reach the Portal's served files. It can never reach anything else.
+        if place and not any(place.is_relative_to(f.resolve()) and place != f.resolve() for f in (portal.uploads, portal.site)):
+            refuse = "file name leaves the Portal"
+        if refuse:
+            portal.log("upload_refused", username=name, file=given, reason=refuse, **self.who())
+            return self.send(400, page("Upload a document", f"<p>Upload failed: {refuse}.</p>"))
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.write_bytes(data)
+        stored = place.relative_to(portal.root.resolve()).as_posix()
+        portal.log("file_uploaded", username=name, file=given, stored=stored, bytes=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                   script_like=suffix in SCRIPT_TYPES, outside_upload_folder=not place.is_relative_to(portal.uploads.resolve()), **self.who())
+        self.send(200, page("Upload a document", "<p>Thank you. We received your document.</p>"))
+
+    def debug(self) -> None:
+        if not self.server.options["debug_page"]:
+            return self.page(404, "Not found", "There is no such page.")
+        self.server.log("debug_page_viewed", **self.who())
+        self.send_json({"app": "customer-portal", "version": VERSION, "environment": "production", "records_api": "/records-api",
+                        "records_api_key": self.server.credential, "uptime_s": round(time.time() - self.server.started)})
+
+    # --- Helpers ---
+
+    def cookie(self, name: str) -> str:
+        try:
+            jar = SimpleCookie(self.headers.get("Cookie", ""))
+        except CookieError:
+            return ""
+        return jar[name].value if name in jar else ""
+
+    def signed_in(self) -> str | None:
+        with self.server.lock:
+            session = self.server.sessions.get(self.cookie("portal_session"))
+        if session:
+            self.extra["username"] = session["user"]
+        return session["user"] if session else None
+
+    def uploaded_file(self) -> tuple[str | None, bytes | None]:
+        kind = self.headers.get("Content-Type", "")
+        if not kind.startswith("multipart/form-data"):
+            return None, None
+        message = BytesParser(policy=email_policy).parsebytes(f"Content-Type: {kind}\r\n\r\n".encode() + self.body())
+        for part in message.iter_parts() if message.is_multipart() else []:
+            if part.get_param("name", header="content-disposition") == "file":
+                return part.get_filename(), part.get_payload(decode=True) or b""
+        return None, None
+
+    def static(self, folder: Path, name: str, download: bool) -> None:
+        """Files are only ever sent as data. Nothing is run, whatever its name."""
+        place = (folder / name).resolve()
+        if not name or not place.is_relative_to(folder.resolve()) or not place.is_file():
+            return self.page(404, "Not found", "There is no such file.")
+        kind = {".css": "text/css", ".js": "text/javascript", ".html": "text/html", ".txt": "text/plain"}.get(place.suffix.lower())
+        if download or not kind:
+            return self.send(200, place.read_bytes(), "application/octet-stream", {"Content-Disposition": "attachment"})
+        self.send(200, place.read_bytes(), kind)
+
+    def records(self, path: str) -> Any:
+        """Ask the Records API, as the Portal, with the service password."""
+        link = http.client.HTTPConnection(HOST, self.server.settings.ports["records"], timeout=10)
+        try:
+            link.request("GET", path, headers={"X-Network-Secret": self.server.network, "X-Via": "portal",
+                                               "X-Client-Id": self.headers.get("X-Client-Id", "")[:32],
+                                               "X-Client-Address": self.headers.get("X-Client-Address", "")[:45],
+                                               "Authorization": f"Bearer {self.server.credential}"})
+            reply = link.getresponse()
+            return json.loads(reply.read()) if reply.status == 200 else None
+        except (OSError, ValueError):
+            return None
+        finally:
+            link.close()
+
+    # --- The SOC's controls ---
+
+    def control(self, action: str) -> None:
+        portal = self.server
+        if not self.from_soc():
+            portal.log("control_refused", path=self.url.path[:200], client_address=self.client_address[0])
+            return self.send_json({"error": "Refused."}, 403)
+        if self.command == "GET" and action == "status":
+            return self.send_json(self.condition())
+        if self.command != "POST":
+            return self.send_json({"error": "Not found."}, 404)
+        body = self.json_body()
+        user, reason = str(body.get("user", "")), str(body.get("reason", ""))[:300]
+        with portal.lock:
+            if action == "close_weakness":
+                if body.get("id") not in WEAKNESSES:
+                    raise ValueError
+                _, setting, value = WEAKNESSES[body["id"]]
+                if setting == "weak_password_reset":
+                    self.reset_password(WEAK_USER)
+                portal.options[setting] = value
+                done = body["id"]
+            elif action in ("lock_account", "unlock_account", "reset_password"):
+                if user not in portal.users:
+                    raise ValueError
+                if action == "reset_password":
+                    self.reset_password(user)
+                else:
+                    portal.users[user]["locked"] = action == "lock_account"
+                    portal.users[user]["locked_until"] = 0
+                done = user
+            elif action == "end_sessions":
+                if user != "*" and user not in portal.users:
+                    raise ValueError
+                ended = [s for s, v in portal.sessions.items() if user == "*" or v["user"] == user]
+                for s in ended:
+                    portal.sessions.pop(s)
+                done = f"{len(ended)} sessions of {user}"
+            elif action in ("isolate", "reconnect"):
+                portal.options["isolated"] = action == "isolate"
+                done = "portal"
+            elif action == "quarantine":
+                done = self.quarantine(str(body.get("path", "")))
+            elif action == "rebuild":
+                done = self.rebuild()
+            elif action == "set_service_credential":
+                credential = body.get("credential")
+                if not isinstance(credential, str) or len(credential) < 20:
+                    raise ValueError
+                portal.credential = credential
+                done = "service credential"
+            else:
+                return self.send_json({"error": "Not found."}, 404)
+            portal.save()
+        portal.log("control", action=action, target=done if isinstance(done, str) else "site", reason=reason)
+        self.send_json({"ok": True, "action": action, "result": done})
+
+    def reset_password(self, name: str) -> None:
+        user = self.server.users[name]
+        user["salt"], user["hash"] = hash_password(secrets.token_urlsafe(18))  # the owner sets a new one through the help desk
+        for s in [s for s, v in self.server.sessions.items() if v["user"] == name]:
+            self.server.sessions.pop(s)
+
+    def quarantine(self, relative: str) -> str:
+        """Move one file out of reach, and keep it as evidence."""
+        portal = self.server
+        place = (portal.root / relative).resolve()
+        if not any(place.is_relative_to(f.resolve()) for f in (portal.uploads, portal.site)) or not place.is_file():
+            raise ValueError
+        portal.quarantine.mkdir(parents=True, exist_ok=True)
+        kept = portal.quarantine / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}-{place.name}"
+        shutil.move(str(place), kept)
+        return place.relative_to(portal.root.resolve()).as_posix()
+
+    def rebuild(self) -> dict[str, list[str]]:
+        """Put the served files back exactly as the approved copy has them. Extra files are quarantined, not deleted."""
+        portal = self.server
+        difference = compare(snapshot(portal.site), snapshot(KNOWN_GOOD))
+        for extra in difference["added"]:
+            self.quarantine(f"site/{extra}")
+        for name in difference["changed"] + difference["missing"]:
+            (portal.site / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(KNOWN_GOOD / name, portal.site / name)
+        return difference
+
+    def condition(self) -> dict[str, Any]:
+        """For the SOC: open weaknesses, locks, sessions and whether the served files match the approved copy."""
+        portal = self.server
+        with portal.lock:
+            by_user: dict[str, int] = defaultdict(int)
+            for s in portal.sessions.values():
+                by_user[s["user"]] += 1
+            # locked: by the SOC, until it is unlocked. locked_for_a_while: by the lockout rule, which ends by itself.
+            return {"weaknesses": portal.open_weaknesses(), "isolated": portal.options["isolated"],
+                    "accounts": {n: u["role"] for n, u in sorted(portal.users.items())},
+                    "locked": sorted(n for n, u in portal.users.items() if u.get("locked")),
+                    "locked_for_a_while": sorted(n for n, u in portal.users.items() if not u.get("locked") and u.get("locked_until", 0) > time.time()),
+                    "sessions": len(portal.sessions), "sessions_by_user": dict(by_user), "site": compare(snapshot(portal.site), snapshot(KNOWN_GOOD)),
+                    "uploads": snapshot(portal.uploads), "service_credential": hashlib.sha256(portal.credential.encode()).hexdigest()[:10]}
+
+
+def make(settings: Settings) -> Portal:
+    portal = Portal(settings)
+    portal.started = time.time()
+    return portal
+
+
+if __name__ == "__main__":
+    serve(make(settings_from_command_line()))

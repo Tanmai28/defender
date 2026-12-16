@@ -1,0 +1,116 @@
+"""Start the Agentic SOC application and the company infrastructure it protects:  python run.py
+
+Options: --port 8000, --no-browser, --build (after changing the React code in web/src),
+--no-infra (the SOC only), --reset-infra (undo every change an attack or a repair made).
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import webbrowser
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+WEB = ROOT / "web"
+
+
+def use_project_python() -> None:
+    """Continue with the project's own Python, so any `python` on the PATH can start the application."""
+    python = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if python.exists() and Path(sys.prefix).resolve() != (ROOT / ".venv").resolve():
+        try:
+            raise SystemExit(subprocess.call([str(python), str(ROOT / "run.py"), *sys.argv[1:]]))
+        except KeyboardInterrupt:
+            raise SystemExit(0)
+
+
+def build() -> None:
+    npm = shutil.which("npm")
+    if not npm:
+        raise SystemExit("Building the React code needs Node.js, from https://nodejs.org")
+    env = {**os.environ}
+    if "--use-system-ca" not in env.get("NODE_OPTIONS", ""):  # trust what Windows trusts, such as a company proxy
+        env["NODE_OPTIONS"] = f"{env.get('NODE_OPTIONS', '')} --use-system-ca".strip()
+    if not (WEB / "node_modules").exists():
+        print("Installing the React packages...")
+        if subprocess.call([npm, "ci", "--ignore-scripts", "--no-fund", "--no-audit"], cwd=WEB, env=env):
+            raise SystemExit("Installing the React packages failed. The reason is above.")
+    print("Building the React code...")
+    if subprocess.call([npm, "run", "build"], cwd=WEB, env=env):
+        raise SystemExit("Building the React code failed. The reason is above.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Start the Agentic SOC application.")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--no-browser", action="store_true", help="don't open the browser")
+    parser.add_argument("--build", action="store_true", help="build the React code first")
+    parser.add_argument("--no-infra", action="store_true", help="start the SOC without the company infrastructure")
+    parser.add_argument("--reset-infra", action="store_true", help="put the infrastructure back as it was before any attack")
+    args = parser.parse_args()
+    use_project_python()
+
+    if args.build or not (WEB / "dist" / "index.html").exists():
+        build()
+    try:
+        from infra.setup import default_settings, prepare
+        from soc_app.server import App, Server
+        from soc_app.detection import Detector
+        from soc_app.real import CaseDesk
+        from soc_app.response import Controls, Responder
+        from soc_app.telemetry import Collector, Store, Telemetry
+    except ModuleNotFoundError as e:
+        raise SystemExit(f"Missing Python package '{e.name}'. Run: python -m pip install -r requirements.txt")
+    settings = default_settings()
+    if not args.no_infra:
+        prepare(settings, reset=args.reset_infra)  # before the SOC starts, which needs the collector's token
+    app = App()
+    try:
+        server = Server(args.port, app)
+    except OSError:
+        raise SystemExit(f"Port {args.port} is in use. Try: python run.py --port {args.port + 1}")
+    if settings.secrets_file.exists():
+        try:
+            collector = Collector(settings.ports["collector"], Store(ROOT / "runs" / "soc.db"), settings.secrets["ingest"],
+                                  refused=lambda address, reason: server.record("collector_refused", address, reason=reason))
+        except OSError:
+            raise SystemExit(f"Port {settings.ports['collector']} for the log collector is in use, perhaps by an earlier start.")
+        detector = Detector(collector.store)
+        controls = Controls(settings.ports, settings.secrets["control"])
+        responder = Responder(collector.store, controls, detector=detector)
+        desk = CaseDesk(collector.store, detector, responder, app.start_real_case)
+        app.real_case_parts = {"store": collector.store, "detector": detector, "responder": responder, "folder": ROOT / "runs" / "real_cases",
+                               "finished": desk.finished}
+        app.telemetry = Telemetry(collector.store, collector, detector, responder, desk)
+        app.telemetry.start()
+
+    infra = None
+    if not args.no_infra:
+        # It holds a pipe from this program, so it also stops if this program is ended by force.
+        infra = subprocess.Popen([sys.executable, "-m", "infra", "--with-parent"], cwd=ROOT, stdin=subprocess.PIPE)
+    url = server.signin_link
+    print(f"\n  Agentic SOC is running at http://127.0.0.1:{server.server_port}\n"
+          f"  Sign in with this link (new at every start, keep it private):\n  {url}\n  Press Ctrl+C to stop.\n", flush=True)
+    if not args.no_browser:
+        threading.Timer(0.5, webbrowser.open, [url]).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("Stopped.")
+    finally:
+        server.server_close()
+        if app.telemetry:
+            app.telemetry.stop()
+        if infra and infra.poll() is None:
+            infra.stdin.close()  # the launcher stops its parts and then itself
+            try:
+                infra.wait(10)
+            except subprocess.TimeoutExpired:
+                infra.kill()
+
+
+if __name__ == "__main__":
+    main()
