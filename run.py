@@ -51,6 +51,7 @@ def main() -> None:
     parser.add_argument("--build", action="store_true", help="build the React code first")
     parser.add_argument("--no-infra", action="store_true", help="start the SOC without the company infrastructure")
     parser.add_argument("--reset-infra", action="store_true", help="put the infrastructure back as it was before any attack")
+    parser.add_argument("--no-attacks", action="store_true", help="start no practice attackers, for a round a real attacker plays")
     parser.add_argument("--listen", default="127.0.0.1",
                         help="address where the gateway and the decoys listen, for an attacker on another machine (0.0.0.0: every network)")
     args = parser.parse_args()
@@ -87,7 +88,8 @@ def main() -> None:
     infra = None
     if not args.no_infra:
         # It holds a pipe from this program, so it also stops if this program is ended by force.
-        infra = subprocess.Popen([sys.executable, "-m", "infra", "--with-parent", "--listen", args.listen], cwd=ROOT, stdin=subprocess.PIPE)
+        infra = subprocess.Popen([sys.executable, "-m", "infra", "--with-parent", "--listen", args.listen,
+                                  *(["--no-attacks"] if args.no_attacks else [])], cwd=ROOT, stdin=subprocess.PIPE)
     url = server.signin_link
     print(f"\n  Agentic SOC is running at http://127.0.0.1:{server.server_port}\n"
           f"  Sign in with this link (new at every start, keep it private):\n  {url}\n  Press Ctrl+C to stop.\n", flush=True)

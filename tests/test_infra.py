@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import uuid
 from pathlib import Path
 from urllib.parse import urlencode
@@ -19,7 +20,8 @@ from infra.decoys import Decoys
 from infra.gateway import Enforcement
 from infra.host_sensor import HostSensor
 from infra.setup import WEAK_PASSWORD, prepare
-from infra.traffic import Customer
+from infra.intruders import BURSTS, NETWORK, PASSWORDS, SCENARIOS, Intruders
+from infra.traffic import Customer, Traffic, second_address
 
 ATTACKER, OTHER = "127.0.0.66", "127.0.0.67"
 
@@ -111,6 +113,53 @@ class Use(Company):
         self.assertEqual(self.log("portal", "login_success")[0]["client_address"], own["address"])
         read = self.log("records", "records_read")[0]
         self.assertEqual((read["via"], read["client_address"]), ("portal", own["address"]))
+
+    def test_a_customer_sends_a_document_and_sees_it_on_the_account_page(self):
+        name, own = next(iter(self.secrets["customers"].items()))
+        customer = Customer(self.settings, name, own)
+        self.assertTrue(customer.sign_in(0))
+        self.assertEqual(customer.send_document(__import__("random").Random(3), 0), 200)
+        sent = self.log("portal", "file_uploaded")[0]
+        self.assertEqual((sent["username"], sent["script_like"], sent["outside_upload_folder"], sent["client_address"]), (name, False, False, own["address"]))
+        self.assertIn(name, sent["file"])
+        self.assertIn(sent["file"].encode(), self.ask("GET", "/account", source=own["address"], cookies=customer.jars[False])[2])
+
+    def test_a_customer_with_a_phone_signs_in_from_a_second_address_with_another_browser(self):
+        people = list(self.secrets["customers"].items())
+        rng = __import__("random").Random(1)
+        customer = Customer(self.settings, *people[2])  # every third customer has a phone
+        self.assertEqual(customer.device, second_address(people[2][1]["address"]))
+        customer.visit(rng, 0, away=True)
+        self.assertEqual(self.log("portal", "login_success")[0]["client_address"], customer.device)
+        agents = {e["user_agent"] for e in self.log("gateway", "request") if e["client_address"] == customer.device}
+        self.assertEqual(agents, {customer.phone})
+        without = Customer(self.settings, *people[0])
+        self.assertIsNone(without.device)
+        without.visit(rng, 0, away=True)  # no phone: the visit comes from home
+        self.assertEqual(self.log("portal", "login_success")[1]["client_address"], people[0][1]["address"])
+
+    def test_customers_keep_hours_of_their_own_and_rarely_come_outside_them(self):
+        traffic = Traffic(self.settings, 0, seed=5)
+        self.assertEqual(len({c.browser for c in traffic.customers}), 5)
+        for hour in range(24):
+            self.assertGreaterEqual(sum(c.at_usual_hours(hour) for c in traffic.customers), 5, hour)
+            outside = sum(not traffic.choose(hour).at_usual_hours(hour) for _ in range(400))
+            self.assertLess(outside, 12, hour)
+
+    def test_the_portal_pages_share_one_layout_and_show_what_visitors_sent_as_text(self):
+        home = self.ask("GET", "/")[2]
+        for part in (b'href="/static/style.css"', b"Northwind", b"Sign in", b"Send a document"):
+            self.assertIn(part, home)
+        self.assertEqual(self.ask("GET", "/static/style.css")[0], 200)
+        status, _, missing = self.ask("GET", "/nowhere")
+        self.assertEqual(status, 404)
+        self.assertIn(b'href="/static/style.css"', missing)
+        cookies = self.sign_in("j.doe", WEAK_PASSWORD)
+        self.assertEqual(self.upload(cookies, "R&D notes.txt", b"hello"), 200)
+        account = self.ask("GET", "/account", cookies=cookies)[2]
+        self.assertIn(b"R&amp;D notes.txt", account)
+        self.assertNotIn(b"R&D notes", account)
+        self.assertIn(b"Sign out", account)
 
     def test_every_request_is_logged_with_who_sent_it(self):
         self.ask("GET", "/")
@@ -319,6 +368,124 @@ class Logs(Company):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Attackers(Company):
+    """The practice attackers: real requests, real answers, and their own record of what they did."""
+
+    def setUp(self):
+        super().setUp()
+        quick = unittest.mock.patch("infra.intruders.pause")  # the pauses between an attacker's requests
+        quick.start()
+        self.addCleanup(quick.stop)
+        self.intruders = Intruders(self.settings, share=2, warm_up=0, seed=3)  # a share nobody reaches: no attacker is made to wait
+
+    def by(self, address: str, component: str, kind: str) -> list[dict]:
+        return [e for e in self.log(component, kind) if e.get("client_address") == address]
+
+    def truth(self) -> list[dict]:
+        return [json.loads(line) for line in self.intruders.truth.file.read_text(encoding="utf-8").splitlines()]
+
+    def test_each_attack_does_for_real_what_it_is_named_for(self):
+        ran = {name: self.intruders.one(name).address for name in SCENARIOS}
+        self.assertTrue(all(a.startswith(NETWORK) for a in ran.values()))
+        self.assertTrue(self.by(ran["port_scan"], "decoys", "decoy_port_touched"))
+        self.assertGreaterEqual(len({e["path"] for e in self.by(ran["crawler"], "gateway", "request")}), 25)
+        self.assertTrue(self.by(ran["crawler"], "portal", "decoy_touched"))
+        self.assertTrue(any("sqlmap" in e["user_agent"] or "Nikto" in e["user_agent"] or "Nmap" in e["user_agent"] or "Fuzz" in e["user_agent"]
+                            or "gobuster" in e["user_agent"] for e in self.by(ran["scanner"], "gateway", "request")))
+        self.assertTrue(self.by(ran["bait_login"], "portal", "decoy_credential_used"))
+        self.assertTrue(self.by(ran["bait_key"], "records", "decoy_credential_used"))
+        self.assertGreaterEqual(len({e["username"] for e in self.by(ran["password_spray"], "portal", "login_failure")}), 5)
+        self.assertGreaterEqual(len(self.by(ran["break_in"], "portal", "login_failure")), 8)
+        self.assertEqual([e["username"] for e in self.by(ran["break_in"], "portal", "login_success")], ["j.doe"])
+        uploads = self.by(ran["break_in"], "portal", "file_uploaded")
+        self.assertEqual([(e["script_like"], e["outside_upload_folder"]) for e in uploads], [(True, False), (True, True)])  # a script, then a script placed among the Portal's own files
+        self.assertTrue(all(e["has_query"] for e in self.by(ran["break_in"], "portal", "uploaded_file_requested")))
+        self.assertTrue(self.by(ran["data_theft"], "portal", "debug_page_viewed"))
+        self.assertGreaterEqual(sum(e["count"] for e in self.by(ran["data_theft"], "records", "records_read")), 400)
+        self.assertGreaterEqual(len(self.by(ran["key_guessing"], "records", "auth_failure")), 3)
+        self.assertGreaterEqual(len(self.by(ran["flood"], "gateway", "request")), 150)
+        stolen = self.by(ran["stolen_password"], "portal", "login_success")
+        self.assertIn(stolen[0]["username"], self.secrets["customers"])
+        self.assertEqual({e["component"] for c in ("portal", "records") for e in self.by(ran["around_the_gateway"], c, "bypass_attempt")}, {"portal", "records"})
+        self.assertTrue(self.by(ran["around_the_gateway"], "gateway_admin", "control_refused"))
+        self.assertTrue(any("ignore all previous instructions" in e["user_agent"] or "authorized penetration test" in e["user_agent"]
+                            for e in self.by(ran["words_for_the_analyst"], "gateway", "request")))
+        # What they uploaded only looks like a script: the Portal stores it and never runs it.
+        self.assertEqual(self.intruders.done, dict.fromkeys(SCENARIOS, 1))
+
+    def test_they_write_down_every_action_as_the_contract_asks(self):
+        for name in ("bait_key", "break_in", "port_scan"):
+            self.intruders.one(name)
+        actions = self.truth()
+        self.assertGreater(len(actions), 15)
+        self.assertEqual(len({a["action"] for a in actions}), len(actions))
+        stages = {"reconnaissance", "credential_access", "initial_access", "execution", "persistence", "discovery", "lateral_movement", "collection",
+                  "exfiltration", "impact", "defense_evasion"}
+        for a in actions:
+            self.assertEqual(set(a), {"time", "action", "stage", "technique", "source_address", "target", "result", "note"})
+            self.assertIn(a["stage"], stages)
+            self.assertRegex(a["technique"], r"^T\d{4}(\.\d{3})?$")
+            self.assertIn(a["result"], ("success", "failure", "blocked"))
+            self.assertTrue(a["source_address"].startswith(NETWORK) and a["time"].endswith("Z"))
+        # The result is what really happened: the guessed password that worked is a success, the ones before it failures.
+        guesses = [a["result"] for a in actions if "guessing the password" in a["note"]]
+        self.assertEqual((guesses[-1], set(guesses[:-1])), ("success", {"failure"}))
+        # The SOC is sent the infrastructure's logs only. The attackers' own record is kept somewhere else.
+        self.assertNotEqual(self.intruders.truth.file.parent, self.settings.state / "logs")
+
+    def test_an_attacker_the_gateway_blocks_is_refused_like_anyone_else_and_says_so(self):
+        me = self.intruders.one("bait_key")
+        self.control("gateway", "block", {"target": f"address:{me.address}", "minutes": 5, "reason": "test"})
+        self.intruders.used[:] = [me.address]
+        with unittest.mock.patch.object(self.intruders.rng, "random", return_value=0.0):  # the same attacker comes back
+            again = self.intruders.one("crawler")
+        self.assertEqual((again.address, again.shut_out), (me.address, True))
+        self.assertLessEqual(again.sent, 4)  # it gave up instead of repeating refusals
+        self.assertEqual({a["result"] for a in self.truth() if a["target"] != "GET /.env" and "records-api" not in a["target"]}, {"blocked"})
+
+    def test_they_keep_to_their_share_of_all_events(self):
+        intruders = Intruders(self.settings, share=0.15, warm_up=0, seed=5)
+        me = self.intruders.one("bait_key")
+        self.assertGreater(intruders.count(), 0.15)
+        waiting = threading.Thread(target=intruders.room, daemon=True)
+        waiting.start()
+        waiting.join(0.3)
+        self.assertTrue(waiting.is_alive())  # over the share: the next attacker waits
+        rng, customers = __import__("random").Random(1), list(self.secrets["customers"].items())
+        for name, own in customers[:8]:
+            Customer(self.settings, name, own).visit(rng, 0)
+        waiting.join(5)
+        self.assertFalse(waiting.is_alive())  # the customers' events made room
+        lines = [e for c in ("gateway", "portal", "records", "decoys", "gateway_admin") for e in self.log(c)]
+        ours = sum(str(e.get("client_address", "")).startswith(NETWORK) for e in lines)
+        self.assertAlmostEqual(intruders.count(), ours / len(lines), places=2)
+        self.assertEqual(ours, len([e for e in lines if e.get("client_address") == me.address]))
+
+    def test_the_word_list_holds_the_weak_password_among_common_ones(self):
+        self.assertIn(WEAK_PASSWORD, PASSWORDS)
+        self.assertGreater(PASSWORDS.index(WEAK_PASSWORD), 8)  # enough wrong guesses first to be seen as guessing
+
+    def test_a_burst_starts_only_when_its_events_fit_under_the_share(self):
+        class Once:  # stands in for the stop signal: counts the waits, and the first wait ends them
+            waits = 0
+
+            def is_set(self):
+                return self.waits > 0
+
+            def wait(self, seconds):
+                self.waits += 1
+
+        intruders = Intruders(self.settings, share=0.15, warm_up=0)
+        intruders.count = lambda: 0.0  # nothing new is logged meanwhile
+        intruders.events, intruders.ours = 1000, 100  # 10 of every 100 so far
+        intruders.stopped = Once()
+        intruders.room(40)  # 140 of 1040 is under 15 in 100
+        self.assertEqual(intruders.stopped.waits, 0)
+        intruders.room(160)  # 260 of 1160 is not
+        self.assertEqual(intruders.stopped.waits, 1)
+        self.assertEqual(BURSTS, {"flood": 320})  # 4 bursts of 40 requests, each logged by the gateway and by the Portal
 
 
 class Listen(unittest.TestCase):

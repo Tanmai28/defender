@@ -1,6 +1,7 @@
 """Start the company's infrastructure, each part as its own process:  python -m infra
 
 Options: --reset puts the company back as it was before any attack. --no-traffic starts no customers.
+--no-attacks starts no practice attackers (infra/intruders.py), for a round a real attacker plays.
 --listen ADDRESS lets the gateway and the decoy ports listen on that address (0.0.0.0 for every network), for an attacker
 on another machine. Everything else stays on this computer.
 Press Ctrl+C to stop everything.
@@ -29,6 +30,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="infra", description=__doc__)
     parser.add_argument("--reset", action="store_true", help="undo every change an attack or a repair made")
     parser.add_argument("--no-traffic", action="store_true", help="start no normal customers")
+    parser.add_argument("--no-attacks", action="store_true", help="start no practice attackers")
     parser.add_argument("--with-parent", action="store_true", help="stop when the program that started this one stops")
     parser.add_argument("--listen", default=HOST, help="address for the gateway and the decoys (default: this computer only)")
     args = parser.parse_args()
@@ -47,7 +49,7 @@ def main() -> int:
         print(f"These ports are in use, perhaps by an earlier start: {', '.join(busy)}")
         return 1
     prepare(settings, reset=args.reset)
-    parts = [*PARTS, *([] if args.no_traffic else ["traffic"])]
+    parts = [*PARTS, *([] if args.no_traffic else ["traffic"]), *([] if args.no_attacks else ["intruders"])]
     # Each part holds a pipe from this launcher, so it stops by itself if the launcher is ended by force.
     running = {name: subprocess.Popen([sys.executable, "-m", f"infra.{name}", "--state", str(settings.state), "--with-parent"], cwd=ROOT,
                                       stdin=subprocess.PIPE) for name in parts}
@@ -56,6 +58,9 @@ def main() -> int:
         time.sleep(0.2)
     print(f"  Company infrastructure is running. The Customer Portal is at http://{HOST}:{settings.ports['gateway']}\n"
           f"  Logs: {settings.state / 'logs'}", flush=True)
+    if not args.no_attacks:
+        print("  Practice attackers are on: about 15 of every 100 events are real attacks, from addresses that begin with 127.66.\n"
+              "  Start with --no-attacks for a round a real attacker plays.", flush=True)
     if listen != HOST:
         print(f"  The gateway (port {settings.ports['gateway']}) and the decoy ports also listen on {listen}, for the attacker.\n"
               "  The Portal, the Records API, the gateway's admin port and the SOC stay on this computer only.", flush=True)

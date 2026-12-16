@@ -3,7 +3,8 @@
 From the stored events, the SOC learns what is normal for every Portal account and every client address: where an
 account signs in from, how fast a client sends, what it does. It then scores what is unusual: an account signing in
 from a new address, one address signing in to several accounts, an account in two places at once, guessing at the
-second sign-in step, a first upload, a client far faster than customers are.
+second sign-in step, a first upload, a client far faster than customers are, a sign-in at an hour the account never
+keeps (once a full day of its sign-ins is known).
 
 Each unusual thing adds points to the risk of the account or address. The risk fades slowly (it halves every two
 hours), so an attacker who goes slowly still adds up. When an account looks taken over, the SOC does the force check:
@@ -33,12 +34,17 @@ from .verify import TOOL_AGENT
 HALF_LIFE = 2 * 3600      # seconds in which a risk halves
 ASK_FROM = 35             # points of one unusual thing on an account from which the owner is asked
 ANSWER_WITHIN = 30 * 60   # seconds; after that a check counts as not answered
+HOURS_AFTER = 24 * 3600   # seconds of an account's history before its hours are judged: every hour of the day has had its turn
+HOURS_SIGN_INS = 20       # sign-ins before its hours are judged
+HOURS_SHARE = 0.02        # an hour is unusual when it and the hours beside it hold less than this share of the sign-ins
+HOURS_AGAIN = 6 * 3600    # seconds before the same account is told about again for an unusual hour
 ALERT_POINTS = {"low": 5, "medium": 12, "high": 25, "critical": 40}
 TITLES = {
     "new_address": "Sign-in from a new address", "many_accounts": "One address, several accounts", "two_places": "One account in two places",
     "tool_agent": "Signed in with a program, not a browser", "guessed": "Sign-in after failures from a new address",
     "rare_action": "First time this account does this", "volume": "Far faster than customers", "rare_page": "Opened a page customers never open",
     "second_step": "Guessing at the second sign-in step", "alert": "A detection rule fired",
+    "odd_hour": "Sign-in at an hour this account never keeps",
 }
 
 
@@ -67,9 +73,30 @@ class User:
     failures: int = 0
     addresses: Counter = field(default_factory=Counter)
     actions: Counter = field(default_factory=Counter)
+    hours: Counter = field(default_factory=Counter)     # sign-ins by hour of the day, UTC
+    began: float = 0                                    # when it first signed in
+    told_hour: float = 0
+    told_places: dict = field(default_factory=dict)     # address -> when it was last reported as a second place
     recent: deque = field(default_factory=deque)        # (time, address) of its sign-ins in the last ten minutes
     failed: deque = field(default_factory=deque)        # (time, address) of failed sign-ins in the last ten minutes
     second_step: deque = field(default_factory=deque)   # times of wrong second-step codes in the last ten minutes
+
+
+def usual_hours(hours: Counter) -> str:
+    """The hours of the day that hold nearly all of an account's sign-ins, as ranges: '09-17' or '21-05'."""
+    total = sum(hours.values())
+    kept = [h for h in range(24) if hours[h] >= max(1, HOURS_SHARE * total)]
+    if not kept or len(kept) == 24:
+        return "all hours" if kept else "no hours yet"
+    start = next(h for h in kept if (h - 1) % 24 not in kept)  # begin after a gap, so a night shift reads 21-05
+    order = [(start + i) % 24 for i in range(24) if (start + i) % 24 in kept]
+    runs = [[order[0], order[0]]]
+    for h in order[1:]:
+        if h == (runs[-1][1] + 1) % 24:
+            runs[-1][1] = h
+        else:
+            runs.append([h, h])
+    return ", ".join(f"{a:02d}-{(b + 1) % 24:02d}" for a, b in runs)
 
 
 class Behavior:
@@ -200,6 +227,8 @@ class Behavior:
                     self._sign_in(e, moment, name, user, address, client)
                 user.role = str(e["data"].get("role", user.role))
                 user.sign_ins += 1
+                user.hours[time.gmtime(moment).tm_hour] += 1
+                user.began = user.began or moment
                 user.addresses[address] += 1
                 client.users[name] += 1
                 for seen, limit in ((user.recent, (moment, address)), (client.recent, (moment, name))):
@@ -248,16 +277,31 @@ class Behavior:
         # Two of the account's own places (home and the office, a laptop and a phone) are not news: places the owner confirmed,
         # or where the account has signed in three times or more.
         own = set(self.trusted.get(name, [])) | {a for a, n in user.addresses.items() if n >= 3}
-        if elsewhere and not ({address} | elsewhere) <= own:
+        strange = sorted(({address} | elsewhere) - own)
+        # The place in question is the one that is not the account's own, whichever of the two signed in last. Said once in ten minutes.
+        if elsewhere and strange and moment - user.told_places.get(strange[0], 0) >= 600:
+            user.told_places[strange[0]] = moment
             self.raise_(name, "two_places", 40, f"{name} signed in from {address} while also signed in from {', '.join(sorted(elsewhere))} "
-                        "less than two minutes ago.", e, name, address)
+                        "less than two minutes ago.", e, name, strange[0])
         agents = [a for a, _ in client.agents.most_common(3)]
         if agents and all(TOOL_AGENT.search(a) for a in agents) and user.sign_ins >= 1:
             self.raise_(name, "tool_agent", 25, f"{name} signed in from {address} with a program, not a browser.", e, name, address)
+        if self.hours_known(user, moment) and moment - user.told_hour >= HOURS_AGAIN:
+            at = time.gmtime(moment)
+            near = sum(user.hours[(at.tm_hour + d) % 24] for d in (-1, 0, 1))
+            if near < HOURS_SHARE * user.sign_ins:
+                user.told_hour = moment
+                self.raise_(name, "odd_hour", 15, f"{name} signed in at {at.tm_hour:02d}:{at.tm_min:02d} UTC. Of its {user.sign_ins} earlier "
+                            f"sign-ins, {near} were within an hour of that time of day; it keeps to {usual_hours(user.hours)} UTC.", e, name, address)
         failures = [a for t, a in user.failed if t >= moment - 600 and a == address]
         if len(failures) >= 5 and address not in known:
             self.raise_(name, "guessed", 30, f"{name} signed in from {address} after {len(failures)} failed sign-ins there, an address it never used.",
                         e, name, address)
+
+    @staticmethod
+    def hours_known(user: User, now: float) -> bool:
+        """Whether enough is known to call an hour unusual for this account: a full day of history and enough sign-ins."""
+        return bool(user.began) and now - user.began >= HOURS_AFTER and user.sign_ins >= HOURS_SIGN_INS
 
     def customer_peak(self) -> int:
         """The most requests in a minute that a typical signed-in customer has sent."""
@@ -443,7 +487,8 @@ class Behavior:
                 u = self.users[name]
                 return {"type": "account", "name": name, "role": u.role, "risk": round(self.risk(name)), "first_seen": u.first, "last_seen": u.last,
                         "sign_ins": u.sign_ins, "failed_sign_ins": u.failures, "usual_addresses": dict(u.addresses.most_common(5)),
-                        "confirmed_by_owner": self.trusted.get(name, []), "actions": dict(u.actions), "unusual": recent}
+                        "confirmed_by_owner": self.trusted.get(name, []), "actions": dict(u.actions), "unusual": recent,
+                        "usual_hours": usual_hours(u.hours), "hours_known": self.hours_known(u, time.time())}
             if name in self.clients:
                 c = self.clients[name]
                 return {"type": "address", "name": name, "risk": round(self.risk(name)), "first_seen": c.first, "last_seen": c.last, "events": c.events,

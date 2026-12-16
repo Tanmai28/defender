@@ -49,6 +49,7 @@ Ctrl+C stops everything.
 |---|---|
 | `--listen 0.0.0.0` | The gateway and the decoy ports also listen on the network, for an attacker on another machine. Everything else stays on this computer |
 | `--reset-infra` | Put the company back as it was before any attack. What the SOC learned stays |
+| `--no-attacks` | Start no practice attackers: only the customers use the Portal. For a round a real attacker plays |
 | `--build` | Rebuild the pages after changing [web/src](web/src) |
 | `--no-infra`, `--no-browser`, `--port 8001` | The SOC only; no browser; another port |
 
@@ -123,12 +124,44 @@ Real processes on this computer, started by `run.py`.
 | 8120 | SOC log collector | Receives every log from the shipper, with a token |
 | 8000 | The SOC | This computer only |
 
-Two things are made up on purpose, and labelled so. The 20 customers, who sign in and upload from addresses of their own
-(127.0.0.11 to .30), so that there is normal traffic to tell an attack from. And the Portal's weak points, so that an attack can
-make real progress: any file type can be uploaded, an upload's name can place it among the Portal's own files, a public
+Three things are made up on purpose, and labelled so. The 20 customers, who sign in and upload from addresses of their own
+(127.0.0.11 to .30, and .111 to .130 for the phones some of them have), so that there is normal traffic to tell an attack from.
+The practice attackers ([infra/intruders.py](infra/intruders.py)), so that the SOC has attacks to work on when no real
+attacker is playing: see below. And the Portal's weak points, so that an attack can make real progress: any file type can be uploaded, an upload's name can place it among the Portal's own files, a public
 diagnostics page shows the Records API password, sign-in has no lockout and no second step, and one staff account has a common
 password. The SOC can close each one for real. They are contained: nothing uploaded is ever run, and every secret and customer
 is made up. Decoys are planted too: pages listed in `robots.txt`, a test login in a page comment, an API key in `/.env`.
+
+### The practice attackers
+
+About 85 of every 100 events come from the customers and about 15 from practice attackers, so the data the SOC works on is a
+mix of normal and attack. The attackers are small programs, not AI. What they send is real: requests through the same gateway,
+from addresses that begin with `127.66.`, which succeed or fail as any attacker's would, and which the SOC blocks like any
+other. They count the infrastructure's log lines and wait whenever their share is above 15 in 100; they begin 45 seconds after
+the start, so the customers are known first.
+
+| Kind | What it does |
+|---|---|
+| Port scan | Connects to the decoy ports |
+| Crawler | Reads `robots.txt`, opens what it forbids, then tries addresses that often exist |
+| Scanner tool | A scanning tool that names itself fires its tests: database and script injection, `../`, commands |
+| Injection by hand | Someone with a browser tries database injection in the sign-in form and the address bar |
+| Bait login, bait key | Uses the test login from the page comment; uses the API key from `/.env` |
+| Password spraying, slow spraying | One common password on many accounts; the same, slowly, to stay under the thresholds |
+| Break-in | Guesses the weak staff password, signs in, uploads a script and a file with a folder in its name |
+| Data theft | Reads the service password from the diagnostics page, then reads customer records with it |
+| Key guessing | Tries made-up keys on the Records API |
+| Words for the analyst | Sends text written to mislead the SOC's AI agents |
+| Flood | 160 requests in a few seconds |
+| Stolen password | Signs in with a customer's real password from a place that customer never used |
+| Around the gateway | Calls the Portal, the Records API and the gateway's controls directly |
+
+Nothing they upload can run: the script is a harmless marker. Each attack is written down as it happens in
+`runs/infra/practice/`, in the format of [ATTACKER_CONTRACT.md](ATTACKER_CONTRACT.md), so a round against them can be scored
+on the Evaluation page like a round against a real attacker. The SOC never reads that file.
+
+If automatic cases are on (Cases page), every new campaign the practice attackers cause can start AI work, up to 4 cases an
+hour. Turn automatic cases off, or start with `--no-attacks`, when the AI key should rest.
 
 ## Who decides what
 

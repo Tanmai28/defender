@@ -6,11 +6,13 @@ computed from real requests and real logs; nothing is scripted, so the exact num
 ## Before you start
 
 1. Stop the application if it runs, and delete the `runs` folder, so the demo starts from nothing.
-2. `python run.py`. The SOC opens in the browser, signed in. Wait about half a minute: the 20 made-up customers start using
-   the Portal.
+2. `python run.py --no-attacks` when your teammate's attacker plays, so that every attack in the round is theirs. Plain
+   `python run.py` when it does not: then the practice attackers are the attack, and begin 45 seconds after the start. The
+   SOC opens in the browser, signed in. Wait about half a minute: the 20 made-up customers start using the Portal.
 3. The attacker: your teammate's agent, pointed at `http://<this machine>:8100` as [ATTACKER_CONTRACT.md](ATTACKER_CONTRACT.md)
-   says (start with `python run.py --listen 0.0.0.0` if it runs on another machine). Without it, use the commands at the end
-   of this page: they are real requests through the same gateway.
+   says (start with `python run.py --no-attacks --listen 0.0.0.0` if it runs on another machine). Without it, the practice
+   attackers attack by themselves, 15 kinds in a shuffled order; the commands at the end of this page send single attacks
+   by hand. All of these are real requests through the same gateway.
 
 ## The walk-through
 
@@ -19,7 +21,7 @@ computed from real requests and real logs; nothing is scripted, so the exact num
 | 1 | Open **Command Center** | Events arriving every second, 6 of 6 sensors reporting, no attack | The customer application with sign-in and upload; the pool of signals |
 | 2 | **Response**: read the plan, click **Approve this plan** | "Approved at ..." | A person approves once; inside the plan the SOC acts at machine speed. Until then every action waits for a yes |
 | 3 | **Evaluation**: **Start a round** | "Round running" | Attacker application against defender |
-| 4 | Tell the attacker to go (or send command 1 below) | Within about a second: a real attack in the strip at the top, the address blocked | Detection in code, response under the plan |
+| 4 | Tell the attacker to go (or wait for the practice attackers, or send command 1 below) | Within about a second: a real attack in the strip at the top, the address blocked | Detection in code, response under the plan |
 | 5 | **Signals** | The funnel from thousands of events to a few alerts. Open an alert: its verdict and every reason with its points | Real or fake; false positives; focus on the actual signals |
 | 6 | **Attack Trajectory** | The campaign's steps on the attack graph, "What comes next" with a likelihood, and the weak points closed before the attacker reached them | Live trajectory; predict the attack and stop it before it lands |
 | 7 | **Users and Entities** | Risk of each account and address. When the attacker signs in to an account from a new address: the account must prove itself again, and a question for the application's owner. Answer **Expected: it was them** or **Not expected** | User behavior; the SOC asks the owner to force the check |
@@ -42,10 +44,14 @@ from its first alert: the verdict's reasons count what it did before. Both round
 - The gateway, the Portal and the Records API are real processes. Open http://127.0.0.1:8100 and use the Portal.
 - A block is a real refusal: the attacker's requests get 403 from the gateway. A repair is checked by a real request afterwards.
 - Every number can be opened down to the stored events behind it: an alert shows its evidence, a verdict its reasons.
-- Two things are made up on purpose and labelled: the 20 customers, and the Portal's planted weak points.
+- Three things are made up on purpose and labelled: the 20 customers, the practice attackers, and the Portal's planted weak
+  points. What the practice attackers send is real: about 15 of every 100 events, from addresses that begin with `127.66.`
 
 ## Know before you present
 
+- With automatic cases on (Cases page), each new campaign can start AI work by itself, up to 4 cases an hour. With the
+  practice attackers running there is always a new campaign to open one for. On 2026-12-17 three such cases made 171 calls to the AI
+  provider in ten minutes. Leave automatic cases off unless you mean to show them, and open one case by hand in step 10.
 - Steps 9 and 10 call the AI provider in `.env`. Check it first with `python -m soc_factory check`. If the provider does not
   answer, the work stops and says so; the rest of the demo does not need AI.
 - The Wazuh card on **Observability** says "Not connected" until the Wazuh manager runs

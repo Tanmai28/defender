@@ -6,6 +6,7 @@ Supervisor finds. Real requests to the real infrastructure, as in the other test
 import csv
 import http.client
 import json
+import random
 import tempfile
 import threading
 import time
@@ -18,6 +19,7 @@ from unittest import mock
 import yaml
 
 from infra.setup import WEAK_PASSWORD
+from infra.traffic import Customer
 from soc_app.activity import Activity
 from soc_app import exports
 from soc_app.arena import Arena
@@ -154,6 +156,21 @@ class Verdicts(Brain):
         self.assertEqual(self.verifier.overview()["counts"], {"real": 0, "unsure": 0, "false_alarm": 1})
         self.assertEqual(self.browse_in(name, password, home), "/account")  # the customer was never in the way
 
+    def test_a_customer_who_forgot_the_password_and_tried_many_times_is_a_false_alarm(self):
+        self.approve()
+        name, own = next(iter(self.secrets["customers"].items()))
+        customer, rng = Customer(self.settings, name, own), random.Random(4)
+        with mock.patch("soc_app.verify.ESTABLISHED_AFTER", 0):  # as after a quarter of an hour: the SOC knows this customer
+            for _ in range(2):
+                customer.visit(rng, 0)
+            customer.forgets_password(rng, 0)
+            self.think()
+        found = self.verdicts()
+        self.assertTrue({"DET-006", "DET-009"} <= set(found), set(found))
+        for v in found.values():
+            self.assertEqual(v["verdict"], "false_alarm", v["reasons"])
+        self.assertEqual((self.blocks(), self.waiting(), self.controls.call("portal", "status")["locked"]), (set(), [], []))
+
     def test_an_unclear_alert_is_held_and_acted_on_the_moment_it_is_real(self):
         self.approve()
         self.flood()
@@ -238,6 +255,21 @@ class Behaving(Brain):
         self.think()
         self.assertEqual(len(self.behavior.overview()["anomalies"]), 2)  # the confirmed address raises nothing again
         self.assertEqual(self.behavior.entity(name)["confirmed_by_owner"], [ATTACKER])
+
+    def test_a_customer_on_phone_and_laptop_at_once_is_one_question_about_the_phone(self):
+        people = list(self.secrets["customers"].items())
+        customer, rng = Customer(self.settings, *people[2]), random.Random(2)  # the third customer has a phone
+        for _ in range(3):
+            customer.visit(rng, 0)
+        customer.visit(rng, 0, away=True)  # the phone, for the first time
+        for _ in range(4):
+            customer.visit(rng, 0)  # and the laptop again, several times, within the same two minutes
+        self.think()
+        unusual = [(u["kind"], u["entity"], u["address"]) for u in self.behavior.overview()["anomalies"] if u["kind"] != "rare_action"]
+        self.assertEqual(sorted(unusual), [("new_address", customer.name, customer.device), ("two_places", customer.name, customer.device)])
+        checks = self.behavior.overview()["checks"]
+        self.assertEqual([(c["username"], c["address"]) for c in checks], [(customer.name, customer.device)])  # never about the usual address
+        self.assertEqual(self.detector.alerts(), [])
 
     def test_when_the_owner_says_it_was_not_them_the_account_and_address_are_contained(self):
         self.approve()
@@ -763,6 +795,34 @@ class Alone(unittest.TestCase):
         self.assertEqual([a for a in detector.alerts() if a["rule"] == "DET-100"], [])
         detector.check_sensors(time.time() + SILENT_AFTER + 1)  # it has listened long enough, and still heard nothing
         self.assertIn("gateway", [a["key"] for a in detector.alerts() if a["rule"] == "DET-100"])
+
+    def test_a_sign_in_at_an_hour_an_account_never_keeps_is_noticed_once_a_day_of_it_is_known(self):
+        behavior, count = Behavior(self.store), iter(range(1000))
+        midnight = (int(time.time()) // 86400 - 3) * 86400.0  # three days ago, 00:00 UTC
+
+        def sign_in(day: int, hour: float) -> list[dict]:
+            self.store.add([{"uid": f"sign-in-{next(count)}", "time": iso(midnight + day * 86400 + hour * 3600), "component": "portal",
+                             "kind": "login_success", "client_address": "127.0.0.11", "username": "customer01", "role": "customer"}])
+            while behavior.step():
+                pass
+            return [a for a in behavior.overview()["anomalies"] if a["kind"] == "odd_hour"]
+
+        for i in range(12):
+            sign_in(0, 9 + i / 6)  # the first day: twelve sign-ins between 09:00 and 11:00
+        self.assertEqual(sign_in(0, 20), [])  # late, but less than a day is known about this account: learned, not judged
+        self.assertFalse(behavior.entity("customer01")["hours_known"])
+        for i in range(12):
+            sign_in(1, 9 + i / 6)
+        found = sign_in(2, 3)  # 03:00 on the third day
+        self.assertEqual([(a["entity"], a["points"]) for a in found], [("customer01", 15)])
+        self.assertIn("03:00 UTC", found[0]["detail"])
+        self.assertIn("09-11", found[0]["detail"])
+        self.assertEqual(len(sign_in(2, 5)), 1)  # another unusual hour two hours later: the account was just told about
+        self.assertEqual(len(sign_in(2, 10)), 1)  # the usual hour again: nothing new
+        self.assertEqual(len(sign_in(2, 16)), 2)  # hours later, at another hour it never keeps: told about again
+        account = behavior.entity("customer01")
+        self.assertTrue(account["hours_known"])
+        self.assertEqual(behavior.overview()["checks"], [])  # by itself too little to ask the owner
 
     def test_every_rule_is_handed_over_as_sigma(self):
         rules = load_rules()

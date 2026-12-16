@@ -56,6 +56,7 @@ function One({ name, close }) {
           <>
             <dt>Sign-ins</dt><dd>{num(e.sign_ins)} good, {num(e.failed_sign_ins)} failed</dd>
             <dt>Usual addresses</dt><dd className="mono">{list(e.usual_addresses)}</dd>
+            <dt>Usual hours (UTC)</dt><dd>{e.usual_hours}{e.hours_known ? '' : ' so far. Unusual hours are judged after a full day of sign-ins.'}</dd>
             <dt>Confirmed by the owner</dt><dd className="mono">{e.confirmed_by_owner.join(', ') || 'none'}</dd>
             <dt>What it does</dt><dd>{list(Object.fromEntries(Object.entries(e.actions).map(([k, v]) => [words(k), v])))}</dd>
           </>

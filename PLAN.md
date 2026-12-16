@@ -1,7 +1,7 @@
 # Build plan: the Agentic SOC, live end to end
 
 Agreed with the user on 2026-12-16. Everything shown must be live: computed from the SOC's own database, traceable to the
-events behind it. What is simulated on purpose (the 20 customers, the planted weak points) is labelled so. Code decides
+events behind it. What is simulated on purpose (the 20 customers, the practice attackers, the planted weak points) is labelled so. Code decides
 blocking, scoring and safety; AI agents investigate, explain, choose the next agent, and write new agents, rules and patches.
 The defender never reads the attacker's own log; only the scorer does, after a round.
 
@@ -36,4 +36,9 @@ Response, Detection, Observability, Evaluation.
 - Windows VM tomorrow; the user provides the company LLM gateway later. Until then Claude with the user's Anthropic key (since 2026-12-17; NVIDIA's API before), used only when needed.
 - Phone notifications go to the team lead's phone; the user wires that part. The SOC raises the requests and accepts answers.
 - Nothing is pushed to any git remote. Local commits only.
+- The data is a mix (the user, 2026-12-17): about 85 of every 100 events from the customers and 15 from practice attackers
+  (`infra/intruders.py`), so that the application can be tested without the teammate's attacker. `--no-attacks` for a round
+  the teammate plays.
+- A detection rule the SOC is missing is not written by hand. The user asked on 2026-12-17 why the SOC was being changed when
+  it is agentic: finding the gap is the Supervisor's work and writing the rule is the Rule Author's, with a person's approval.
 - The simulations are deleted from the app; they remain in the baseline commit.

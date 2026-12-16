@@ -5,6 +5,78 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Stopped: the running application, because the AI agents were spending the key
+- **What:** the application started for the measurement below was stopped after 11.5 minutes. Automatic cases were on in it
+  (a person had turned them on earlier), so the first campaigns of the practice attackers opened three cases by themselves:
+  171 calls to `claude-opus-5-5`, 3.6 million input tokens (cached re-reads included) and 121 thousand output tokens, all
+  answered. The switch for automatic cases was not touched: it is a person's, and it is still on in `runs/soc.db`.
+- **Why:** the user asked for the key to be used only when needed. Nobody had asked for these cases.
+- **What it showed:** this was the first live run of the agent team. The agents used their tools and handed over through
+  Identify, Monitor and Detect; the Orchestrator chose the Investigator twice. No case reached its end: one went to a person in
+  Identify because two records disagreed about a key, two were with the Investigator when the application stopped. A case took
+  more than ten minutes and about 80 calls, while code had blocked each attacker within about a second.
+- **Files:** `AGENTS.md` (current state), `DEMO.md` (a warning about automatic cases), `README.md`.
+- **Not checked:** a case to its end, and what a case costs with a cheaper model.
+
+### Added: practice attackers, so the data is a mix of normal and attack
+- **What:**
+  - `infra/intruders.py` (new): 15 kinds of attack, each a small program that sends real requests through the gateway from
+    addresses that begin with `127.66.`: port scan, crawler, scanning tool, injection by hand, bait login, bait API key, password
+    spraying, slow spraying, break-in with uploads, data theft, key guessing, text written for the SOC's AI agents, flood, a
+    leaked customer password, and going around the gateway. They are not AI and nothing they upload can run.
+  - They hold their share at about 15 of every 100 events by counting the infrastructure's log lines and waiting while they are
+    above it. Every kind comes up once before any comes again. They start 45 seconds after the customers. A flood, which sends
+    160 requests with no pause, starts only when half of it fits under the share, so the share swings around 15 and not above it.
+  - They write down each action as it happens in `runs/infra/practice/`, in the format of `ATTACKER_CONTRACT.md`. The SOC never
+    reads it, and nothing in `soc_app/` knows these addresses.
+  - `python run.py --no-attacks` (and `python -m infra --no-attacks`) starts without them, for a round the teammate's attacker
+    plays. `ATTACKER_CONTRACT.md` asks that attacker not to use `127.66.x.y`.
+- **Why:** the user found that the stored data held nothing suspicious (5,721 events, no alert) and asked for a mix of about 85
+  normal to 15 attack events with a wide range of attacks, so that the application can be tested well.
+- **Measured live**, before the change to the flood: in 11.5 minutes 5,264 events, 4,445 from customers (84.4 in 100) and 819
+  from 14 attackers' addresses (15.6 in 100); the share was 14.6 after 6.5 minutes and 17.3 just after a flood. The attackers
+  recorded 84 actions: 20 succeeded, 54 failed, 10 were blocked. The SOC raised 13 alerts from 11 rules, every one on an attacker
+  and none on a customer, in 11 campaigns.
+- **What it showed:** three kinds raise no alert with today's rules: the scanning tool, injection by hand and the slow spray.
+- **Files:** `infra/intruders.py` (new), `infra/__main__.py`, `run.py`, `tests/test_infra.py` (6 tests: each attack does for real
+  what it is named for, the record follows the contract, a blocked attacker is refused and says so, the share is kept, a burst
+  waits for room, the word list), `README.md`, `AGENTS.md`, `DEMO.md`, `PLAN.md`, `ATTACKER_CONTRACT.md`.
+- **Checked:** the 6 tests pass. The whole suite ran once while the live application was also running: 126 tests, 125 passed; one
+  (`test_an_owners_forgotten_password_is_a_false_alarm_and_nothing_changes`) lost its connection to the test's gateway, and its
+  class passed when run again alone. After the last edits `tests.test_infra` and `tests.test_brain` ran again with the
+  application stopped: 69 tests, all passed. `python -m soc_factory validate` passes.
+- **Not checked:** the flood's new waiting on the live application (a test covers the arithmetic); a round on the Evaluation page
+  scored with the practice attackers' record; that all 15 kinds came up in the 11.5 minutes.
+
+### Tried and taken back: stopping at the gateway, and four hand-written rules
+- **What:** two things were started and removed again, so the code holds neither. A shield in the gateway that refuses a request
+  it recognises as an attack (scanner name, `../`, injection text, script upload) before it reaches the Portal; and four
+  detection rules, DET-033 to DET-036, for the kinds of attack named above as missed.
+- **Why taken back:** the user asked why the SOC was being changed by hand when it is agentic. A missing rule is the Supervisor's
+  to find and the Rule Author's to write, with a person's approval; `AGENTS.md` and `PLAN.md` now say so. Stopping at the gateway
+  changes the gateway and the SOC together and waits for the user's go.
+- **Files:** none changed in the end. `soc_app/detections.yaml`, `soc_app/verify.py`, `soc_app/defense.py`, `soc_app/predict.py`,
+  `tests/test_detection.py` and `infra/gateway.py` are as committed.
+
+### Changed: the customers behave like people, and the Portal looks like a product
+- **What:**
+  - `infra/traffic.py`: each of the 20 customers has a browser of their own and hours of their own (four overlapping shifts cover
+    the day). Some read Help, some send a document (an invoice, a delivery note, a photo). Every third one also has a phone on a
+    second address (127.0.0.111 to .130) and uses it now and then. Rarely one comes outside their hours, and rarely one has
+    forgotten the password and tries many times.
+  - `infra/portal.py`, `infra/site/help.html`, `infra/site/static/style.css`: one layout for every page, a start page, an
+    account page that lists the documents the customer sent, and Sign out when signed in. The planted weak points and decoys are
+    unchanged. What a visitor sent is still shown as text only.
+  - `soc_app/ueba.py`: a sign-in at an hour an account never keeps is noticed, once a full day and 20 sign-ins of that account
+    are known. When one account is used from two places at once, the question names the place that is not the account's own, once
+    in ten minutes. `web/src/entities.jsx` shows an account's usual hours; `web/dist` was rebuilt.
+- **Why:** the user asked on 2026-12-16 for richer customers (uploads, new devices, odd hours) so that different scenarios can
+  be shown, and for the customer application to look better than basic, without heavy detailing.
+- **Files:** `infra/traffic.py`, `infra/portal.py`, `infra/site/help.html`, `infra/site/static/style.css`, `soc_app/ueba.py`,
+  `web/src/entities.jsx`, `web/dist/`, `tests/test_infra.py` (4 tests), `tests/test_brain.py` (3 tests).
+- **Checked:** the tests pass in the run described above. On the live run no alert was raised on a customer.
+- **Not checked:** the unusual-hours check on live data, since it needs a day of an account's sign-ins.
+
 ### Checked: the Claude key and both models answer
 - **What:** `python -m soc_factory check` was run once, with the user's yes: one small piece of work for each model. The agents'
   model (`claude-opus-5-5`) called the test tool and reported its result in the required format; the Reviewer's model

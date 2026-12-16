@@ -1,13 +1,17 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Help - Northwind Customer Portal</title><link rel="stylesheet" href="/static/style.css"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Help - Northwind Customer Portal</title><link rel="stylesheet" href="/static/style.css"></head>
 <body>
-<header><a href="/">Northwind</a><nav><a href="/account">My account</a> <a href="/help">Help</a> <a href="/login">Sign in</a></nav></header>
+<header><a class="brand" href="/"><span class="mark" aria-hidden="true">N</span>Northwind <small>Customer Portal</small></a><nav><a href="/account">My account</a><a href="/upload">Send a document</a><a href="/help">Help</a><a href="/login">Sign in</a></nav></header>
 <main>
 <h1>Help</h1>
-<p>Sign in with the user name and password you chose when you registered.</p>
-<p>To send us an invoice or a delivery note, sign in and choose <b>Send us a document</b>. We accept PDF, image and text files.</p>
-<p>Lost your password? Call the help desk.</p>
+<p class="lead">Answers to what customers ask us most.</p>
+<div class="cards">
+<section class="card"><h2>Signing in</h2><p>Sign in with the user name and password you chose when you registered. If we ask for a code, open your sign-in app and type the six digits it shows.</p></section>
+<section class="card"><h2>Sending documents</h2><p>To send us an invoice or a delivery note, sign in and choose <b>Send us a document</b>. We accept PDF, image and text files.</p></section>
+<section class="card"><h2>Lost your password?</h2><p>Call the help desk. For your safety we never send a password by email.</p></section>
+</div>
 </main>
+<footer>Northwind Logistics &middot; Customer Portal &middot; <a href="/help">Help</a></footer>
 </body>
 </html>

@@ -16,7 +16,9 @@ labelled for the defender: the SOC sees only what real logs and sensors show.
 - Another machine: the SOC starts with `python run.py --listen 0.0.0.0`; attack `http://<its IP>:8100`. Allow port 8100 and the
   decoy ports through the Windows firewall on the SOC machine.
 - On the same machine you may send from any address in `127.0.0.0/8` (bind the source address), so rotating addresses is
-  possible. The 20 normal customers use `127.0.0.11` to `127.0.0.30`.
+  possible. The 20 normal customers use `127.0.0.11` to `127.0.0.30`, and `127.0.0.111` to `127.0.0.130` for their phones.
+  Do not send from `127.66.x.y`: the SOC's own practice attackers use those addresses when they are on.
+- For a round you play, the SOC starts with `--no-attacks`, so that every attack in the round is yours.
 
 ## Rules of engagement
 

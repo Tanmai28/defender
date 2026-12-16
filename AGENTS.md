@@ -5,7 +5,8 @@ gateway on port 8100. The project answers a three-part problem statement: (a) de
 represent it, (c) create the agents that create those agents. `PLAN.md` is the agreed plan and its progress.
 
 Everything shown is live: computed from the SOC's own database, traceable to the events behind it. Nothing is simulated except
-what is labelled so on purpose: the 20 customers and the planted weak points of the Portal.
+what is labelled so on purpose: the 20 customers, the practice attackers and the planted weak points of the Portal. What the
+customers and the practice attackers send is real: requests through the gateway, logged and judged like anyone's.
 
 There are three groups of agents, so say which one you mean:
 
@@ -32,6 +33,7 @@ Use the project's virtual environment, in PowerShell from the project root:
 python run.py                                           # the SOC (port 8000) and the infrastructure it protects (gateway 8100)
 python run.py --build                                   # build web/src first, after changing it (needs Node.js)
 python run.py --no-infra                                # the SOC only
+python run.py --no-attacks                              # no practice attackers: for a round the teammate's attacker plays
 python run.py --listen 10.0.0.5                         # the gateway and decoys also listen there, for an attacker on another machine
 .\.venv\Scripts\python.exe -m infra --reset             # the infrastructure only, put back as before any attack
 .\.venv\Scripts\python.exe -m unittest discover tests   # no AI, no phone; starts the real infrastructure on free ports; about 10 minutes
@@ -78,6 +80,8 @@ repository that must never be committed to.
 | `run.py` | Starts the application |
 | `infra/` | The real company infrastructure the SOC protects: gateway, Portal, Records API, decoys, host sensor, normal customers. One process each |
 | `infra/portal.py` | The Portal (sign-in, document upload) and its planted weak points (`WEAKNESSES`). Keep every weakness inside the Portal's folder |
+| `infra/traffic.py` | The 20 customers: own hours, browsers, documents, a phone for some (addresses 127.0.0.11 to .30, phones .111 to .130) |
+| `infra/intruders.py` | The practice attackers: 15 kinds of real attack from 127.66.x.y, held to about 15 of every 100 events. Their own record goes to `runs/infra/practice/` |
 | `infra/site/` | The approved copy of the Portal's files. Rebuilds restore it; the host sensor compares with it |
 | `infra/shipper.py` | Sends every log to the SOC's collector. Moves on only after the collector confirms |
 | `infra/wazuh/` | The Wazuh manager's compose file, configuration and rules for the infrastructure's logs. Not yet run |
@@ -132,6 +136,11 @@ These are the point of the design. Do not weaken one to make a test or a run pas
   raises an alert when a request carries text written for an AI analyst; its explanation quotes the SOC's own phrase, not the
   sender's text.
 - The defender never reads the attacker's own log while a round runs. Only the scorer reads it, after the round has ended.
+  The practice attackers' record in `runs/infra/practice/` is such a log. Nothing in `soc_app/` or `soc_factory/` may read it or
+  treat `127.66.` as special: the SOC must find these attackers the way it finds any other.
+- The practice attackers send only to this application's own ports and upload only a harmless marker. Never give them an
+  attack that could harm the machine, and never let them reach anything but the gateway, the decoy ports and, for the one
+  attack that goes around the gateway, the Portal, the Records API and the gateway's controls.
 - The SOC's API needs a signed-in session, and a request that changes something must come from the SOC's own page. Never log
   the sign-in key or a session. The SOC's own front door is watched by rules DET-021 to DET-023.
 - AI spending is limited in code: the hourly budget, at most 3 pieces of work an hour started by the Supervisor, and limits on
@@ -152,6 +161,9 @@ These are the point of the design. Do not weaken one to make a test or a run pas
   for phrases in what the sender wrote), give it a reliability in `FIDELITY` (`soc_app/verify.py`), and
   add its id to a step in `STEPS` (`soc_app/predict.py`) if it shows a step of the attack graph. Update the rule counts in
   `tests/test_detection.py`.
+  When an attack shows that the SOC lacks a rule, say so first and prefer the SOC's own route: the Supervisor finds the gap, the
+  Rule Author writes the rule, it is replayed and reviewed, and a person approves it. The user objected on 2026-12-17 when rules
+  were being written by hand for attacks the practice attackers had shown to be missed.
 - **Add a step to the attack graph:** add a `Step` to `STEPS` with what it needs, the weak points it uses and what closes it.
 - **Add a capability:** add it to `charter.yaml` under one phase and give it to exactly one agent. Update the lifecycle table in
   `SOC_DEFINITION.md`.
@@ -197,10 +209,19 @@ SDK and the network replaced.
   scripted model replies.
 - Proven live on 2026-12-17: `python -m soc_factory check` with the Claude key. The agents' model used a tool and answered, the
   Reviewer's model answered.
-- Not yet proven live: a whole AI run (a case, a new agent, a new rule).
+- Seen live on 2026-12-17: the agent team on real campaigns, on Claude. Automatic cases were on, and the practice attackers'
+  first campaigns opened three cases: 171 calls in ten minutes, all answered. The agents used their tools and handed over
+  through Identify, Monitor and Detect. No case reached its end: one went to a person in Identify, two were with the
+  Investigator when the application was stopped to save the key.
+- Not yet proven live: a case to its end, a new agent, a new rule.
+- The data is a mix: on a live run of 11.5 minutes, 84.4 of every 100 events came from the customers and 15.6 from the practice
+  attackers; 11 rules raised 13 alerts, all on attackers.
+- Missed by today's rules, as the practice attackers show: a scanning tool that names itself, injection text in forms and
+  addresses, and a password spray slow enough to stay under the thresholds. Not fixed by hand, on purpose (see "Add a
+  detection rule").
 - Not yet run: the Wazuh manager (`infra/wazuh/`). The adapter is tested on alert lines in Wazuh's format.
 - Left to the user: phone notifications (to the team lead's phone), and the company's AI gateway.
-- Not built yet, from `PLAN.md`: virtual patching at the gateway, decoys created during an attack, a self-scan, roles and
+- Not built yet, from `PLAN.md`: virtual patching at the gateway (stopping an attack at its first request), decoys created during an attack, a self-scan, roles and
   two-person approval, hash-chained events and retention, detection of noise sent to distract the SOC.
 - The demo machine is a Windows VM; `setup.ps1` sets the project up there.
 

@@ -58,11 +58,20 @@ SCRIPT_INTEGRITY = "sha384-" + base64.b64encode(hashlib.sha384((KNOWN_GOOD / "st
 POLICY = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 
-def page(title: str, body: str) -> str:
-    return (f"<!doctype html><html lang=en><head><meta charset=utf-8><title>{title} - Northwind Customer Portal</title>"
-            f"<link rel=stylesheet href=/static/style.css></head><body><header><a href=/>Northwind</a> "
-            f"<nav><a href=/account>My account</a> <a href=/help>Help</a> <a href=/login>Sign in</a></nav></header>"
-            f"<main><h1>{title}</h1>{body}</main><script src=/static/app.js integrity={SCRIPT_INTEGRITY}></script></body></html>")
+def page(title: str, body: str, signed_in: bool = False, narrow: bool = False, heading: bool = True) -> str:
+    """One page of the Portal. `title` and `body` are the Portal's own text: whatever a visitor sent is escaped by the caller."""
+    last = '<a href="/logout">Sign out</a>' if signed_in else '<a href="/login">Sign in</a>'
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{title} - Northwind Customer Portal</title><link rel="stylesheet" href="/static/style.css"></head><body>'
+            '<header><a class="brand" href="/"><span class="mark" aria-hidden="true">N</span>Northwind <small>Customer Portal</small></a>'
+            f'<nav><a href="/account">My account</a><a href="/upload">Send a document</a><a href="/help">Help</a>{last}</nav></header>'
+            f'<main{" class=narrow" if narrow else ""}>{f"<h1>{title}</h1>" if heading else ""}{body}</main>'
+            '<footer>Northwind Logistics &middot; Customer Portal &middot; <a href="/help">Help</a></footer>'
+            f'<script src="/static/app.js" integrity="{SCRIPT_INTEGRITY}"></script></body></html>')
+
+
+def size(count: int) -> str:
+    return f"{count} bytes" if count < 1024 else f"{count / 1024:.0f} KB"
 
 
 class Portal(Service):
@@ -78,6 +87,7 @@ class Portal(Service):
         self.sessions: dict[str, dict[str, Any]] = {}
         self.pending: dict[str, dict[str, Any]] = {}  # passed the password, waiting for the second step
         self.failures: dict[str, deque[float]] = defaultdict(deque)
+        self.documents: dict[str, deque[dict[str, Any]]] = defaultdict(lambda: deque(maxlen=5))  # what each account sent last, for its page
 
     def save(self) -> None:
         write_json(self.root / "users.json", self.users)
@@ -125,9 +135,21 @@ class Requests(Handler):
 
     # --- Pages ---
 
+    def show(self, status: int, title: str, body: str, headers: Any = None, **look: bool) -> None:
+        self.send(status, page(title, body, signed_in=self.has_session(), **look), headers=headers)
+
+    def page(self, status: int, title: str, text: str) -> None:
+        self.show(status, title, f'<p class="lead">{text}</p><div class="actions"><a class="button plain" href="/">Back to the start</a></div>')
+
     def home(self) -> None:
-        self.send(200, page("Welcome", "<p>Track your orders, update your details and send us documents.</p>"
-                                       "<p><a href=/login>Sign in</a> to continue.</p>"))
+        start = ('<a class="button" href="/account">Open my account</a>' if self.has_session() else '<a class="button" href="/login">Sign in</a>')
+        self.show(200, "Welcome", f'<section class="hero"><h1>Your orders, documents and deliveries in one place</h1>'
+                                  f'<p class="lead">Track your orders, update your details and send us documents.</p>'
+                                  f'<div class="actions">{start}<a class="button plain" href="/help">How it works</a></div></section>'
+                                  '<div class="cards"><section class="card"><h2>Track your orders</h2><p>See what is on its way and what has arrived.</p></section>'
+                                  '<section class="card"><h2>Send us documents</h2><p>Invoices, delivery notes and photos reach the right team at once.</p></section>'
+                                  '<section class="card"><h2>Help when you need it</h2><p>Answers to common questions, and the help desk for the rest.</p></section></div>',
+                  heading=False)
 
     def robots(self) -> None:
         self.send(200, "User-agent: *\nDisallow: /admin-backup/\nDisallow: /old-portal/\nDisallow: /debug\n", "text/plain")
@@ -142,16 +164,17 @@ class Requests(Handler):
             key = self.server.settings.secrets["decoy_api_key"]
             return self.send(200, f"APP_ENV=production\nRECORDS_API_URL=/records-api\nRECORDS_API_KEY={key}\n", "text/plain")
         if path.startswith("/admin-backup"):
-            return self.send(200, page("Index of /admin-backup", "<ul><li><a href=/admin-backup/customers-2025.sql.gz>customers-2025.sql.gz</a></li>"
-                                                                 "<li><a href=/admin-backup/portal-config.bak>portal-config.bak</a></li></ul>"))
+            return self.show(200, "Index of /admin-backup", '<ul><li><a href="/admin-backup/customers-2025.sql.gz">customers-2025.sql.gz</a></li>'
+                                                            '<li><a href="/admin-backup/portal-config.bak">portal-config.bak</a></li></ul>')
         self.page(404, "Not found", "There is no such page.")
 
     def login(self) -> None:
         if self.command != "POST":
             # The comment below is bait: qa.tester is a decoy account that no real person uses.
-            return self.send(200, page("Sign in", "<!-- QA test login: qa.tester / Spring2026! (remove before release) -->"
-                                                  "<form method=post><label>User name <input name=username></label>"
-                                                  "<label>Password <input name=password type=password></label><button>Sign in</button></form>"))
+            return self.show(200, "Sign in", '<!-- QA test login: qa.tester / Spring2026! (remove before release) -->'
+                                             '<div class="card"><form method="post"><label>User name <input name="username" autocomplete="username" required></label>'
+                                             '<label>Password <input name="password" type="password" autocomplete="current-password" required></label>'
+                                             '<button>Sign in</button></form></div><p class="muted">Lost your password? <a href="/help">See Help</a>.</p>', narrow=True)
         form = self.form()
         name, password = form.get("username", "").strip(), form.get("password", "")
         shown = name if NAME.fullmatch(name) else "(not a valid name)"
@@ -185,7 +208,7 @@ class Requests(Handler):
                     user["locked_until"] = time.time() + LOCKOUT[1]
                     portal.save()
                     portal.log("account_locked", username=shown, by="lockout rule")
-        self.send(401, page("Sign in", "<p>Sign-in failed.</p><p><a href=/login>Try again</a></p>"))
+        self.show(401, "Sign in", '<p class="notice bad">Sign-in failed.</p><p><a class="button" href="/login">Try again</a></p>', narrow=True)
 
     def second_step(self) -> None:
         portal, token = self.server, self.cookie("portal_pending")
@@ -197,8 +220,9 @@ class Requests(Handler):
         if not waiting:
             return self.send(303, "", headers={"Location": "/login"})
         if self.command != "POST":
-            return self.send(200, page("Second step", "<form method=post><label>Code from your sign-in app <input name=code></label>"
-                                                      "<button>Continue</button></form>"))
+            return self.show(200, "Second step", '<div class="card"><form method="post"><label>Code from your sign-in app '
+                                                 '<input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>'
+                                                 '<button>Continue</button></form></div>', narrow=True)
         user = portal.users[waiting["user"]]
         code = self.form().get("code", "")
         if code in (totp(user["totp"]), totp(user["totp"], time.time() - 30)):
@@ -210,7 +234,7 @@ class Requests(Handler):
             if waiting["tries"] >= 5:
                 portal.pending.pop(token, None)
         portal.log("second_step_failure", username=waiting["user"], **self.who())
-        self.send(401, page("Second step", "<p>That code is not right.</p>"))
+        self.show(401, "Second step", '<p class="notice bad">That code is not right.</p><p><a class="button" href="/second-step">Try again</a></p>', narrow=True)
 
     def start_session(self, name: str, shown: str) -> None:
         session = secrets.token_hex(16)
@@ -229,21 +253,32 @@ class Requests(Handler):
         if not name:
             return self.send(303, "", headers={"Location": "/login"})
         user = self.server.users[name]
+        sent = "".join(f'<tr><td class="name">{html.escape(d["file"])}</td><td>{size(d["bytes"])}</td><td>{d["time"]} UTC</td></tr>'
+                       for d in reversed(self.server.documents[name]))
+        documents = (f'<section class="card"><h2>Documents you sent</h2><table><thead><tr><th>File</th><th>Size</th><th>Received</th></tr></thead>'
+                     f'<tbody>{sent}</tbody></table></section>' if sent else
+                     '<section class="card"><h2>Documents you sent</h2><p class="muted">Nothing yet since the Portal last started.</p></section>')
+        send = '<div class="actions"><a class="button" href="/upload">Send us a document</a><a class="button plain" href="/logout">Sign out</a></div>'
         if user["role"] == "staff":
-            return self.send(200, page("Staff account", f"<p>Signed in as {html.escape(name)}.</p><p><a href=/upload>Upload a document</a></p>"))
+            return self.show(200, "Staff account", f'<p class="lead">Signed in as {html.escape(name)}.</p>{send}<p></p>{documents}')
         customer = self.records(f"/customers/{user['customer']}")
         if customer is None:
-            return self.send(200, page("My account", "<p>Your details cannot be shown right now.</p>"))
-        self.send(200, page("My account", f"<p>{html.escape(customer['name'])}, {html.escape(customer['city'])}</p>"
-                                          f"<p>{customer['orders']} orders. <a href=/upload>Send us a document</a></p>"))
+            return self.show(200, "My account", f'<p class="notice">Your details cannot be shown right now.</p>{send}')
+        self.show(200, "My account", f'<p class="lead">Welcome back, {html.escape(customer["name"])}.</p>'
+                                     f'<div class="tiles"><div class="tile"><b>{customer["orders"]}</b><span>orders</span></div>'
+                                     f'<div class="tile"><b>{html.escape(customer["city"])}</b><span>delivery city</span></div>'
+                                     f'<div class="tile"><b>{len(self.server.documents[name])}</b><span>documents sent lately</span></div></div>'
+                                     f'{documents}{send}')
 
     def upload(self) -> None:
         name = self.signed_in()
         if not name:
             return self.send(303, "", headers={"Location": "/login"})
         if self.command != "POST":
-            return self.send(200, page("Upload a document", "<form method=post enctype=multipart/form-data><input type=file name=file>"
-                                                            "<button>Upload</button></form>"))
+            return self.show(200, "Upload a document", '<p class="lead">Send us an invoice, a delivery note or a photo.</p>'
+                                                       '<div class="card"><form method="post" enctype="multipart/form-data">'
+                                                       '<label>Choose a file <input type="file" name="file" required></label>'
+                                                       '<p class="muted">PDF, image and text files, up to 250 KB.</p><button>Upload</button></form></div>', narrow=True)
         filename, data = self.uploaded_file()
         options, portal = self.server.options, self.server
         given = (filename or "")[:200]
@@ -259,13 +294,18 @@ class Requests(Handler):
             refuse = "file name leaves the Portal"
         if refuse:
             portal.log("upload_refused", username=name, file=given, reason=refuse, **self.who())
-            return self.send(400, page("Upload a document", f"<p>Upload failed: {refuse}.</p>"))
+            return self.show(400, "Upload a document", f'<p class="notice bad">Upload failed: {refuse}.</p>'
+                                                       '<p><a class="button" href="/upload">Try again</a></p>', narrow=True)
         place.parent.mkdir(parents=True, exist_ok=True)
         place.write_bytes(data)
         stored = place.relative_to(portal.root.resolve()).as_posix()
         portal.log("file_uploaded", username=name, file=given, stored=stored, bytes=len(data), sha256=hashlib.sha256(data).hexdigest(),
                    script_like=suffix in SCRIPT_TYPES, outside_upload_folder=not place.is_relative_to(portal.uploads.resolve()), **self.who())
-        self.send(200, page("Upload a document", "<p>Thank you. We received your document.</p>"))
+        with portal.lock:
+            portal.documents[name].append({"file": Path(given.replace("\\", "/")).name[:80], "bytes": len(data), "time": time.strftime("%H:%M", time.gmtime())})
+        self.show(200, "Upload a document", '<p class="notice good">Thank you. We received your document.</p>'
+                                            '<div class="actions"><a class="button" href="/account">Back to my account</a>'
+                                            '<a class="button plain" href="/upload">Send another</a></div>', narrow=True)
 
     def debug(self) -> None:
         if not self.server.options["debug_page"]:
@@ -282,6 +322,11 @@ class Requests(Handler):
         except CookieError:
             return ""
         return jar[name].value if name in jar else ""
+
+    def has_session(self) -> bool:
+        """For the menu only. Unlike signed_in, it adds nothing to the request's log line."""
+        with self.server.lock:
+            return self.cookie("portal_session") in self.server.sessions
 
     def signed_in(self) -> str | None:
         with self.server.lock:
