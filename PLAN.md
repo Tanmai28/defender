@@ -33,7 +33,7 @@ Response, Detection, Observability, Evaluation.
 
 ## Decisions
 
-- Windows VM tomorrow; the user provides the company LLM gateway later. Until then NVIDIA's API, used only when needed.
+- Windows VM tomorrow; the user provides the company LLM gateway later. Until then Claude with the user's Anthropic key (since 2026-12-17; NVIDIA's API before), used only when needed.
 - Phone notifications go to the team lead's phone; the user wires that part. The SOC raises the requests and accepts answers.
 - Nothing is pushed to any git remote. Local commits only.
 - The simulations are deleted from the app; they remain in the baseline commit.

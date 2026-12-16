@@ -140,8 +140,10 @@ is made up. Decoys are planted too: pages listed in `robots.txt`, a test login i
 
 ## AI models
 
-Any OpenAI-compatible provider. Copy [.env.example](.env.example) to `.env` and fill in the address, the key and the models.
-To change provider, for example to a company gateway, change `.env` only. Never share or commit `.env`.
+Claude, through Anthropic's own SDK, or any OpenAI-compatible provider. Copy [.env.example](.env.example) to `.env` and fill in
+the address, the key and the models. The address `https://api.anthropic.com` means Claude; now the agents run on
+`claude-opus-5-5` and the Reviewer on `claude-sonnet-5-5`. To change provider, for example to a company gateway, change `.env`
+only. Never share or commit `.env`.
 
 The SOC detects, verifies, predicts and responds without any AI call. AI is used when a case is opened for the agent team, when
 the Supervisor fills a gap, and by `python -m soc_factory check` and `build`. Automatic cases and the Supervisor are off until

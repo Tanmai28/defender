@@ -3,6 +3,39 @@
 Every change to this project, newest first. Each entry says what changed, why, which files, and how it was
 checked. Entries are never rewritten: a correction gets its own entry. No keys, topic names or account details.
 
+## 2026-12-17
+
+### Changed: the AI agents run on Claude, through Anthropic's own SDK
+- **What:**
+  - `soc_factory/llm.py` knows a second kind of provider. When `LLM_BASE_URL` is `https://api.anthropic.com`, the new class
+    `Claude` sends each request through Anthropic's SDK and Messages API; every other address is an OpenAI-compatible provider as
+    before. Nothing else in the application changed: the same conversation, the same handover to the next model, the same pacing,
+    budget and record of every call.
+  - What the Claude path does: asks for the depth of thinking the agent's `effort` names (thinking itself is always on); sends
+    Claude's own content blocks, thinking included, back unchanged with each of its turns and all tool results of a turn in one
+    message, as the API requires; streams the reply, so a long one does not meet the timeout; reads the start of a tool loop from
+    Anthropic's cache instead of paying for it again each turn; and asks Anthropic to run a request on another of its models when a
+    safety check declines it (`fallbacks`, a beta of the API), because the SOC's material is about attacks and a mistaken decline
+    must not stop a case. A decline that stays, or a reply cut off at the limit, is not taken as an answer: the case goes to the
+    next model or to a person, with the reason. The record of a call names the model that really answered.
+  - `.env`: the address is Anthropic's, the agents' model is `claude-opus-5-5`, the Reviewer's is `claude-sonnet-5-5`, and the wait
+    for a reply is 120 seconds. The key was not changed. The default limit for one reply is 32000 tokens for Claude (8000 for
+    other providers), because Claude's thinking counts against it; `LLM_MAX_TOKENS` changes it.
+  - `AGENTS.md` no longer forbids the Anthropic SDK and describes both kinds of provider; `README.md`, `.env.example` and `PLAN.md`
+    name Claude; `requirements.txt` has the package `anthropic`.
+- **Why:** the user said the key given on 2026-12-16 is a Claude key and asked for the model to be changed. A Claude key works only
+  at Anthropic, and Anthropic's own SDK is the supported way to reach it.
+- **Known weakness:** the Reviewer and the agents are now two models of one family. The rule that no model approves its own work
+  still holds, but two families would be a stronger check.
+- **Files:** `soc_factory/llm.py`, `tests/test_llm.py` (new), `requirements.txt`, `.env.example`, `AGENTS.md`, `README.md`, `PLAN.md`,
+  and `.env`, which is not in git. Installed in `.venv`: `anthropic` 2.22.0.
+- **Checked:** 7 new tests in `tests/test_llm.py`. They use the real SDK and replace only the network, so they read the requests the
+  SDK would send: the tool loop (Claude's turn back unchanged, both results in one message, one failed result marked), a rejected
+  reply corrected with the thinking still in place, a declined request and a cut-off reply going to a person, no fallback asked for
+  a model that has none, and which address selects which provider. **Not checked:** no request has been sent to Anthropic, so the
+  key, the two model names on this account and the fallback beta are unproven until `python -m soc_factory check` is run, which the
+  user decides.
+
 ## 2026-12-16
 
 ### Changed: the AI provider's key

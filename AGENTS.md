@@ -71,7 +71,7 @@ repository that must never be committed to.
 | `soc_factory/gate.py` | Policy checks on every proposed team and agent |
 | `soc_factory/soc.py` | Runs a case: agents, sub-agents, approvals, evidence, rules for closing |
 | `soc_factory/tools.py` | Tool catalog: names, parameters, `needs_approval` |
-| `soc_factory/llm.py` | The only module that calls an AI model. Any OpenAI-compatible provider, from `.env` |
+| `soc_factory/llm.py` | The only module that calls an AI model: Claude through Anthropic's SDK, or any OpenAI-compatible provider, from `.env` |
 | `soc_factory/scripted.py` | Scripted model replies, used by the tests only |
 | `soc_factory/notify.py` | Messages to a phone through ntfy |
 | `.env` | The AI provider's address, key and models. Never open, print, copy or commit it. `.env.example` explains it |
@@ -166,11 +166,22 @@ Add a test for each new policy rule or failure path. Tests use scripted model re
 
 ## AI models
 
-`soc_factory/llm.py` talks to any OpenAI-compatible provider through Chat Completions, set in `.env`: `LLM_BASE_URL`,
-`LLM_API_KEY`, `LLM_MODELS` (in order; the next carries on when one fails), `LLM_REVIEWER_MODELS` (another model family, so that
-no model approves its own work), `LLM_MAX_PER_MINUTE`, `LLM_TIMEOUT`, `LLM_MAX_PER_HOUR`. Now an NVIDIA key; the user's company
-gateway replaces it later by changing `.env` only. Claude is used to develop this project, never to run it, so do not add the
-Anthropic SDK or API.
+`soc_factory/llm.py` is set in `.env`: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODELS` (in order; the next carries on when one
+fails), `LLM_REVIEWER_MODELS` (another model, so that no model approves its own work), `LLM_MAX_PER_MINUTE`, `LLM_TIMEOUT`,
+`LLM_MAX_PER_HOUR`, `LLM_MAX_TOKENS`. It knows two kinds of provider:
+
+- **Claude**, when `LLM_BASE_URL` is `https://api.anthropic.com`: Anthropic's own SDK and Messages API (the class `Claude`). The
+  user said on 2026-12-17 that the key in `.env` is a Claude key and asked for this, which replaces the earlier rule against the Anthropic SDK. Now the
+  agents run on `claude-opus-5-5` and the Reviewer on `claude-sonnet-5-5`: two models of one family, which is weaker than two
+  families.
+- **Any OpenAI-compatible provider** through Chat Completions, for every other address. The user's company gateway can replace
+  Claude later by changing `.env` only.
+
+For Claude: thinking is always on and `effort` sets its depth, so never send `thinking`, `temperature` or a forced `tool_choice`.
+Claude's content blocks go back unchanged with each assistant turn, and earlier turns, the system prompt and the tools must
+never change inside one conversation (`_conversation`, `_own`). A request a safety check declines is run by Anthropic on another
+of its models (`fallbacks`); if that declines too, the case goes to a person. `tests/test_llm.py` checks all this with the real
+SDK and the network replaced.
 
 - Do not rely on `response_format` or strict tools: `llm.py` puts the schema in the prompt, checks the reply and asks for
   corrections.
@@ -184,8 +195,8 @@ Anthropic SDK or API.
   prediction and hardening in advance, response under the plan, the stop switch, change limit and undo, rounds and scoring, the
   Supervisor's gaps and limits, the dataset and the exports, the SOC's own front door, and the agent team on a campaign with
   scripted model replies.
-- Not yet proven live: any AI run on the current key (a case, a new agent, a new rule). NVIDIA's free tier refused or timed out
-  when it was last tried.
+- Not yet proven live: any AI run (a case, a new agent, a new rule). No request has been sent with the Claude key yet; NVIDIA's
+  free tier refused or timed out when it was last tried.
 - Not yet run: the Wazuh manager (`infra/wazuh/`). The adapter is tested on alert lines in Wazuh's format.
 - Left to the user: phone notifications (to the team lead's phone), and the company's AI gateway.
 - Not built yet, from `PLAN.md`: virtual patching at the gateway, decoys created during an attack, a self-scan, roles and
