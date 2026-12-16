@@ -195,8 +195,9 @@ SDK and the network replaced.
   prediction and hardening in advance, response under the plan, the stop switch, change limit and undo, rounds and scoring, the
   Supervisor's gaps and limits, the dataset and the exports, the SOC's own front door, and the agent team on a campaign with
   scripted model replies.
-- Not yet proven live: any AI run (a case, a new agent, a new rule). No request has been sent with the Claude key yet; NVIDIA's
-  free tier refused or timed out when it was last tried.
+- Proven live on 2026-12-17: `python -m soc_factory check` with the Claude key. The agents' model used a tool and answered, the
+  Reviewer's model answered.
+- Not yet proven live: a whole AI run (a case, a new agent, a new rule).
 - Not yet run: the Wazuh manager (`infra/wazuh/`). The adapter is tested on alert lines in Wazuh's format.
 - Left to the user: phone notifications (to the team lead's phone), and the company's AI gateway.
 - Not built yet, from `PLAN.md`: virtual patching at the gateway, decoys created during an attack, a self-scan, roles and

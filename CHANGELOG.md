@@ -5,6 +5,15 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Checked: the Claude key and both models answer
+- **What:** `python -m soc_factory check` was run once, with the user's yes: one small piece of work for each model. The agents'
+  model (`claude-opus-5-5`) called the test tool and reported its result in the required format; the Reviewer's model
+  (`claude-sonnet-5-5`) gave its review. So the key, both model names and the request the new Claude path builds, with the
+  fallback setting, are accepted by Anthropic. `AGENTS.md` says so under the current state.
+- **Why:** the change below had been checked only with the network replaced.
+- **Files:** `AGENTS.md`.
+- **Not checked:** a whole AI run (a case, a new agent, a new rule), a request that a safety check declines, and a long tool loop.
+
 ### Changed: the AI agents run on Claude, through Anthropic's own SDK
 - **What:**
   - `soc_factory/llm.py` knows a second kind of provider. When `LLM_BASE_URL` is `https://api.anthropic.com`, the new class
