@@ -1,0 +1,7 @@
+body { font-family: system-ui, sans-serif; margin: 0; color: #1d2433; background: #f6f7f9; }
+header { display: flex; justify-content: space-between; padding: 12px 24px; background: #1d3557; }
+header a { color: #fff; text-decoration: none; margin-left: 16px; }
+main { max-width: 640px; margin: 32px auto; padding: 24px; background: #fff; border: 1px solid #d9dde3; }
+label { display: block; margin: 12px 0; }
+input { display: block; margin-top: 4px; padding: 6px; width: 100%; box-sizing: border-box; }
+button { margin-top: 12px; padding: 8px 16px; }

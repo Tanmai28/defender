@@ -1,0 +1,290 @@
+# Change record
+
+Every change to this project, newest first. Each entry says what changed, why, which files, and how it was
+checked. Entries are never rewritten: a correction gets its own entry. No keys, topic names or account details.
+
+## 2026-12-16
+
+### Changed: Azure CLI signed in again
+- **What:** Azure CLI had no sign-in. A device-code sign-in (`--use-device-code`) failed for the user's personal Microsoft account
+  (AADSTS900561), so the user signed in through `SETUP-AZURE.bat` and the browser, as before. The setup's subscription is selected.
+  Nothing in Azure was changed. When Claude Code starts `SETUP-AZURE.bat`, its terminal setting `NoDefaultCurrentDirectoryInExePath`
+  stops the file from finding `azure-cli.bat`; it was started with that setting cleared. A double-click is not affected.
+- **Why:** the user asked to sign in to Azure again.
+- **Files:** none in this project.
+- **Checked:** `account show` reports the subscription as enabled, and it is the one `SETUP-AZURE.bat` selects.
+
+### Added: agents investigate and repair on the real infrastructure (phase 5 of the real SOC)
+- **What:**
+  - `soc_app/real.py`, new. `RealEnvironment` gives the existing agent team (the 14 agents and 33 sub-agents in `agents/`, same runtime,
+    same rules for closing) tools that work on the real infrastructure instead of simulated connectors. The tools that change something
+    are the response tools of phase 4, through the response plan; what is outside the plan waits on the Response page for a person, and
+    a no is recorded and makes the case wait for a person. The read tools read the stored events, the systems' status, the Portal's
+    accounts, the stored rules and the record of actions. A failed repair check sends the case back for another repair. Tools say when
+    this computer lacks something: `get_process_tree` says there is no endpoint agent, `lookup_indicator` says there is no outside threat
+    intelligence and gives only the local view.
+  - The agents can draft a detection rule (new `words` field: phrases that must appear in an event), replay it on the stored events,
+    and deploy it; and record a lesson that later cases read. Both always ask a person. Deployed rules are stored and load at start.
+  - `CaseDesk`: opens a case for a campaign, by a person or automatically. Automatic cases are off by default because they are billed;
+    when on, a campaign at or above the chosen severity opens one, at most 2 at a time and 4 an hour. A closed campaign is not opened again.
+  - Real cases run on the live Azure models only; scripted replies are used only by the tests. Each case is saved in `runs/real_cases/`.
+  - New **Cases** page: the campaigns, a button to investigate each with agents, the automatic setting, and each case followed live.
+  - `block_behavior` limits an address to 30 requests a minute at the gateway.
+  - Fixed: while the plan was not approved, the playbook queued a new request for every alert about the same address or account (10
+    requests for one attacker in a real check). Requests nobody waits on are now one per action and target.
+  - Fixed: the reason a case went to a person was read from the last audit entry, which could be a phone message.
+- **Why:** phase 5 of the plan the user approved: agents and self-healing on the real infrastructure.
+- **Files:** `soc_app/real.py`, `web/src/cases.jsx`, `tests/test_real.py` (new); `soc_app/runs.py`, `soc_app/server.py`, `soc_app/detection.py`,
+  `soc_app/response.py`, `soc_app/telemetry.py`, `soc_factory/tools.py`, `soc_factory/soc.py`, `infra/portal.py`, `infra/gateway.py`,
+  `infra/host_sensor.py`, `run.py`, `web/src/main.jsx`, `web/src/pages.jsx`, `web/src/styles.css`, `tests/test_response.py`; `README.md`, `AGENTS.md`.
+- **Checked:** 192 tests pass (new: the team contains, repairs, proves and closes an attack on the real infrastructure, including a failed
+  repair check that sends it back; a person's no makes the case wait for a person; automatic cases are off until turned on; without plan
+  approval every change waits; the cases API needs a session; many alerts about one address ask a person once). `validate` passes, `demo`
+  closes, the page builds. A separate copy of the infrastructure, every part its own process with customers running, on free ports with
+  temporary state: a full attack, then a case with scripted replies took 1.8 s; it blocked and locked, closed five weak points,
+  quarantined the uploaded script, set new passwords, failed the first Portal check on a planted file, cleaned it, passed every check,
+  deployed one rule after a person's yes, and closed. Afterwards the attacker got 403, a customer 200, the stolen password 401, and every
+  part exited cleanly. **Not checked:** no real case has run on the live models (billed), the Cases page has not been looked at in a
+  browser, and the user's running application was not touched: it needs a restart to get this code.
+
+### Added: real response under a plan a person approves (phase 4 of the real SOC)
+- **What:**
+  - `soc_app/response.py`: the response tools for the real infrastructure, with the names and parameters of `soc_factory/tools.py`
+    (block_indicator, isolate_host, disable_account, close_weakness, clean_host, remove_persistence, reset_credentials, verify_repair,
+    reconnect_host), plus unblock_indicator. Each calls the gateway's admin port or the Portal's and Records API's controls with the SOC's token.
+  - `soc_app/response_plan.yaml`: the response plan. A person approves it on the new **Response** page; the approval names the plan's exact
+    content, so a changed file needs a new approval. Inside an approved plan an action runs at once. Without approval, or outside the plan,
+    it waits for a person, who approves or denies it on the page. In code, whatever the plan says: isolating or reconnecting the
+    Records/Payments API, lifting a block, and any repair of a system whose check failed three times always wait for a person, and
+    reconnect_host is refused until the system's repair check passes. A person can also run any action from the page; that is recorded as theirs.
+  - verify_repair checks the systems for real: the Portal's served files against the approved copy, scripts left in its uploads, and files
+    changed again since the repair; for the service password, that it was changed since the attack, that the Portal and the Records API
+    agree, and that no client used one since; for an account, that its password was reset and nobody signed in from an attack's address since.
+  - A new service password goes straight from the Records API to the Portal. It is never stored, logged or returned.
+  - The playbook, in code: when an alert is stored, the SOC blocks its addresses (high severity or above) and locks an account being taken
+    over (critical), each checked against the plan, once per address or account.
+  - Every action and every decision is stored in `runs/soc.db`: who asked, who approved (the plan or a person), the outcome, how long it took
+    and which alert caused it.
+  - Faster: the shipper sends every 0.25 seconds (every 2 while the SOC is down), detection checks every 0.25 seconds, and the playbook wakes
+    as soon as an alert is stored, instead of three one-second rounds in a row.
+  - The Portal's status now lists its account names, so an action can only name a real account.
+  - API: `GET /api/response`; `POST /api/response/plan/approve`, `/plan/withdraw`, `/act`, `/requests/<id>`. Posts need the session and the page's Origin.
+- **Why:** phase 4 of the plan the user approved, and the user's decision that responses run by themselves under a plan a person approves
+  in advance, with a person still asked for the cases above.
+- **Files:** `soc_app/response.py`, `soc_app/response_plan.yaml`, `web/src/response.jsx`, `tests/test_response.py` (new); `soc_app/detection.py`,
+  `soc_app/telemetry.py`, `soc_app/server.py`, `run.py`, `infra/shipper.py`, `infra/portal.py`, `web/src/main.jsx`, `web/src/styles.css`;
+  `README.md`, `AGENTS.md`.
+- **Checked:** 186 tests pass (14 new, all against the real infrastructure: a person decides while the plan is not approved, and can say no;
+  an approved plan blocks the attacker and nobody else; a medium alert is not enough; a taken-over account is locked once and signed out;
+  the plan's never list; a changed plan cancels the approval; actions that always need a person; bad requests; a system returns only after its
+  repair is proven; three failed checks bring in a person; a new service password shuts the attacker out and is never kept; an account is
+  proven safe only after a reset; the page needs a session and the page's Origin). `validate` passes, the page builds. `demo` was not run:
+  `soc_factory/` was not changed.
+  A real check on a separate copy (every part its own process, normal customers, temporary state, other ports; the user's running
+  application was not contacted), with the plan approved there. First run, with one-second rounds: the scripted attack took 1.3 seconds and
+  finished before the block, which came 0.83 seconds after the first alert. That led to the faster rounds above. Second run: the block came
+  0.33 seconds after the attack began, while it was still looking around. Every later request (sign-ins, upload, diagnostics page, Records
+  API) was refused, a customer address still got 200, and customers signed in 20 times after the block.
+- **Not done yet:** agents do not yet investigate, repair or verify on the real infrastructure (phase 5); the repair tools are used by a
+  person or by tests for now. Requests waiting for a person send no phone message yet. A block lasts 60 minutes, so an attacker that comes
+  back later is blocked again only when it sets off a high alert. An attacker that changes address for every request would need blocks of
+  behavior, not addresses, which the gateway cannot do yet. The Response page was checked through its API, not looked at in a browser.
+
+### Added: detection in code, alerts and campaigns (phase 3 of the real SOC)
+- **What:**
+  - `soc_app/detections.yaml`: 20 rules, DET-001 to DET-020, each with a MITRE ATT&CK technique and an attack stage. They cover decoy pages, ports,
+    the decoy login and the decoy API key; machine-speed exploration (25 different pages a minute) and request floods; password spraying and
+    guessing; a sign-in that succeeds after five failures; script uploads, uploads among the Portal's own files, an uploaded file called with
+    parameters; unapproved changes to and removals of the Portal's files (from the host sensor); the diagnostics page; the Portal's service
+    password used by a client; bulk reads of customer records (200 a minute); Records API password guessing; requests around the gateway; and
+    the security controls used without the SOC's token. Three kinds: one matching event, a threshold within a time window (count, different
+    values, or a sum), and a sequence. A rule may be a draft: then it is only replayed, never raises alerts.
+  - `soc_app/detection.py`: the engine. It reads every stored event once, in order, about a second after it arrives, and remembers where it
+    stopped, so a restart neither repeats alerts nor forgets the last ten minutes of an attack under way. A repeat within 5 minutes adds to the
+    alert instead of raising a new one. Each alert keeps up to 20 events as evidence. Alerts that share an address, a gateway client id, a file,
+    or an account being taken over are linked into one campaign, which shows how far the attack got; campaigns found to be one attack are
+    joined. A sensor that goes silent is an alert too (DET-100). Rules are checked when loaded: unknown fields, kinds, stages or values are refused.
+    `true` never matches `1`. Text from events is shown only as data, shortened to 80 characters.
+  - The host sensor now also reports whether a removed file is in the approved copy. A refused use of the gateway's controls now logs the address.
+  - API, all needing the session: `/api/detection` (rules, campaigns, progress), `/api/detection/alerts` (with evidence for one campaign),
+    `/api/detection/replay?rule=` (what a rule would have raised on every stored event; changes nothing).
+  - A **Detection** page under "Real SOC": campaigns with their stages, alerts with evidence, all alerts, and the rules with a Replay button.
+  - `run.py` starts the detector with the collector.
+- **Why:** phase 3 of the plan the user approved: the SOC must see an ARTEX-type attack early. Code decides here, not AI, because an attack at
+  machine speed needs an answer in a second, and the rules must not be talked out of anything.
+- **Files:** `soc_app/detection.py`, `soc_app/detections.yaml`, `web/src/detection.jsx`, `tests/test_detection.py` (new); `soc_app/telemetry.py`,
+  `soc_app/server.py`, `run.py`, `infra/host_sensor.py`, `infra/gateway.py`, `web/src/main.jsx`, `web/src/styles.css`; `README.md`, `AGENTS.md`.
+- **Checked:** 172 tests pass (15 new, with real requests through the real infrastructure, shipper and collector: a whole attack from looking
+  around to taking data becomes one campaign with 12 rules and six stages; 60 ordinary customer visits raise nothing; repeats stay one alert;
+  spraying is told apart from guessing one password; going around the gateway and its controls; two attackers are two campaigns; a silent
+  sensor raises one alert; a restart; draft rules and replay; bad rules; attacker text in explanations; the API needs a session). `validate`
+  passes, the page builds. One real check with every part of the infrastructure as its own process, including normal customers, on a separate
+  copy with temporary state and other ports, because the user's own application was running: an attack from 127.0.0.66 that took 1.6 seconds
+  raised 11 alerts in one campaign through all six stages, the bulk read alert 0.6 seconds after the last request, and no alert about any
+  customer. Every part stopped cleanly and the copy was removed. The user's running application was not contacted.
+- **Not done yet:** detection only reports; nothing is blocked or repaired yet (phase 4). Thresholds were chosen from our own simulated
+  customers, not from real users, so they prove no false alarms only against those. Customers who share an address (a company network) would
+  look like one client. A real attacker that goes slower than the windows (for example one guess every few minutes) is not caught by the
+  threshold rules; the decoys and the sequence rule still apply. The Detection page was checked through its API, not looked at in a browser.
+
+### Added: the infrastructure's logs reach the SOC, are stored, and sensor health is watched (phase 2 of the real SOC)
+- **What:**
+  - Every sensor (gateway, gateway admin, Portal, Records API, decoy ports, host sensor, shipper) reports a heartbeat every 15 seconds.
+  - `infra/shipper.py`, a log shipper: reads each log from where it stopped, sends only complete lines in batches of up to 500, with a token,
+    to the SOC's collector, and moves on only once the collector confirms. Nothing is lost while the SOC is down. Each event gets an id from
+    the log's generation, file and position, so the SOC stores it once even when it is sent again. A failure and its end are logged once each.
+  - `soc_app/telemetry.py`: the collector on port 8120, apart from the page, as a SIEM's collector is. It needs the token; a wrong one is
+    refused and written to `runs/soc_access.jsonl`. Every event is checked (known source, kind, valid time, sizes) and invalid ones are refused
+    one by one. Events are stored in SQLite, `runs/soc.db`. A sensor without a heartbeat for 45 seconds counts as silent: a blind spot.
+  - A **Telemetry** page under "Real SOC": sensor health, events by kind in the last 15 minutes, and all events, searchable, refreshed live.
+    `/api/telemetry` and `/api/telemetry/events` need the session.
+  - `run.py` prepares the infrastructure before the SOC starts, because the collector needs the token, then starts the collector.
+  - `--reset` now also clears the shipper's place and starts a new log generation. Quarantined files are kept as evidence.
+- **Why:** phase 2 of the plan the user approved. The user asked that nothing be faked.
+- **Files:** `infra/shipper.py`, `soc_app/telemetry.py`, `web/src/telemetry.jsx`, `tests/test_telemetry.py` (new); `infra/common.py`, `decoys.py`,
+  `host_sensor.py`, `setup.py`, `__main__.py`; `soc_app/server.py`; `run.py`; `web/src/main.jsx`; `README.md`, `AGENTS.md`.
+- **Checked:** 157 tests pass (10 new: delivery, sending again stores once, the SOC being down, a half-written line, a wrong token, invalid events,
+  search text that looks like SQL wildcards, silent sensors, the page needing a session). `validate` passes, the page builds. One real start of
+  `python run.py` for 40 seconds: all 10 ports opened, the check script signed in with the printed link, 299 real events were stored and none
+  refused, all six sensors were reporting, the gateway had logged 11 different customer addresses. After `run.py` was ended by force, every
+  part of the infrastructure stopped by itself. That run's state was removed afterwards.
+- **Not done yet:** nothing is detected or acted on: phases 3 to 5. The SOC does not yet ship its own front-door log into the store (phase 7).
+  Stored events are never deleted yet; about 400,000 a day with normal traffic, which SQLite handles, but a retention limit should come.
+  The Telemetry page was checked through its API, not looked at in a browser.
+
+### Added: real company infrastructure for the SOC to protect, and a sign-in for the SOC (phase 1 of the real SOC)
+- **What:** the user decided to move from simulations to a real SOC that defends real applications on this laptop against an attacker program
+  on another port, to be built later. Phase 1 builds what is protected, and closes the SOC's own front door.
+  - `infra/`: a gateway (port 8100, admin port 8110) that logs every request and really refuses blocked clients (403), rate-limited ones (429)
+    and isolated services (503); a Customer Portal (8101) and a Records/Payments API (8102) that refuse any request that went around the
+    gateway; decoy ports (2222, 2323, 5901, 6380), decoy pages, a decoy account and a decoy API key; a host sensor that watches the Portal's files
+    against an approved copy; and normal customers who sign in from their own addresses (127.0.0.11 to .30).
+  - Weak points planted on purpose (upload type, upload name, public diagnostics page, no lockout, no second sign-in step, a common password), each
+    closable for real by the SOC. They stay inside the Portal's folder: uploads are never run, a name can reach only the Portal's served files,
+    browsers run only the approved script (Content-Security-Policy and Subresource Integrity), and files outside the approved copy are downloads only.
+  - Controls for the SOC, behind a token: block, unblock, rate-limit, isolate, reconnect, lock and unlock accounts, end sessions, close weaknesses,
+    quarantine a file, rebuild from the approved copy, change the service password. Rebuild quarantines extra files instead of deleting them.
+  - The SOC now needs a sign-in: a new link at every start, printed where it started and opened in the browser. Every `/api` request needs the
+    session. Before, any program on this computer could forge Origin and Host, so it could read everything, remove created agents, change the phone
+    topic or start billed runs. `/ingest` stays open for the user's `attacker_console.py.txt`. Failed sign-ins and refused requests go to
+    `runs/soc_access.jsonl`, never with the key or a session.
+  - `run.py` starts the infrastructure with the SOC (`--no-infra`, `--reset-infra`). Each part stops by itself if the program that started it ends,
+    also when it is ended by force.
+  - The sidebar marks Live Defense, AI Agent Attack, Full Case, the synthetic data and the twelve use cases as simulations, as the user asked.
+- **Decision by the user, for later phases:** responses run autonomously under a plan a person approves in advance, with a person asked wherever the
+  guardrails require it. Not built yet; see AGENTS.md.
+- **Files:** `infra/` (new: `common.py`, `gateway.py`, `portal.py`, `records.py`, `decoys.py`, `host_sensor.py`, `traffic.py`, `setup.py`,
+  `__main__.py`, `site/`); `soc_app/server.py`; `run.py`; `web/src/main.jsx`; `tests/test_infra.py` (new), `tests/test_soc_app.py`; `README.md`, `AGENTS.md`.
+- **Checked:** 147 tests pass (23 new for the infrastructure, 4 new for sign-in), `validate` passes, the page builds. One real start of `python -m infra`:
+  all eight ports opened, three customers signed in from their own addresses and their requests were logged by the gateway, Portal and Records
+  API; closing the parent's pipe stopped every part, exit code 0, all ports free. The four decoy-port touches in that run came from the check
+  script itself. Its state folder was removed afterwards; the secrets file in `local/` was kept.
+- **Not done yet:** the SOC does not read the infrastructure's logs, detect, or act on it. That is phases 2 to 5. `ARCHITECTURE.*` is not updated
+  yet and will be once the SOC is connected. The sign-in was not tried in a browser.
+
+## 2026-12-15
+
+All work up to now was done on this day. The entries below were written at its end, from the work itself.
+
+### Added: Orchestrator agent, and Live AI on by default
+- **What:** an AI agent assigns work to the main agents, with a task and a reason. In Full Case it decides wherever an agent has more than one possible next
+  agent. In Live Defense and AI Agent Attack it assigns the assessments, and the main agent then chooses its sub-agent. Live AI starts on.
+- **Why:** the user asked for both. Before, code and the agents themselves decided who was next.
+- **Safety:** it has no tools. Code gives it the allowed choices and checks the answer. It cannot block, approve, close, skip a phase or overrule an
+  agent that asks for a person. If it fails in a case, a person takes over. Blocking in Live Defense stays in code.
+- **Cost:** every run now calls Azure unless Live AI is turned off in the sidebar. Live Defense is limited to 40 calls a session, plus those for a new agent.
+- **Improved:** guessing from an address that is already blocked now also prepares the VPN for the predicted break-in.
+- **Files:** `soc_factory/orchestrator.py` (new), `soc.py`, `__main__.py`; `soc_app/runs.py`, `live.py`, `attack.py`, `server.py`; `web/src/` (`picture`, `live`,
+  `attack`, `pages`, `repository`, `main`, `icons`, `styles`); both test files; `ARCHITECTURE.*`, `README.md`, `AGENTS.md`.
+- **Checked:** 120 offline tests; Full Case in the browser with prepared replies; two Live Defense sessions on Azure in a separate copy, with no failures, and a
+  stand-in for the phone.
+- **Not checked yet:** Full Case and AI Agent Attack with live AI.
+
+### Added: one-page architecture diagram
+- **What:** the parts of the application and how they work together, with what is AI, what is code and what needs a person.
+- **Why:** the user asked for it.
+- **Files:** `ARCHITECTURE.html`, `ARCHITECTURE.png`, `ARCHITECTURE.pdf` (new); `README.md`, `AGENTS.md`.
+- **Checked:** agents, sub-agents, tools and models against the code; the picture by eye; the PDF is one page.
+
+### Added: picture of each attack, incident records and a clearer agent repository
+- **Why:** the user asked that executives can understand the demo without an explanation.
+- **Picture:** Live Defense and AI Agent Attack draw the attacker, what it tries, the defense in front of each system and what it reached.
+- **In plain words:** a table says what each attack is, how it was noticed, what was done and the result, with MITRE ATT&CK numbers.
+- **Incident records:** every attack is saved by itself in `runs/incidents/`, as a report (`.md`) and as data (`.json`), and shown on a new page.
+- **Agents creating agents:** each step is shown as it happens. A person can now also create an agent while an attack is going on, and it helps at once.
+- **Agent repository:** main agents and sub-agents by phase, with what each is for, its tools, and what the words mean.
+- **Phone alerts:** on when the application opens, unless the user turns them off. The topic was changed to the one the user chose.
+- **Fixed before release:** on Windows, reading a record while it was being saved could stop the whole defense session. Found by a test. Reading and
+  saving now take turns, and a record that cannot be saved never stops the defense.
+- **Fixed:** on a second attack, an agent said it turned on a defense that was already on.
+- **Files:** `soc_app/incidents.py`, `web/src/picture.jsx`, `web/src/records.jsx` (new); `soc_app/live.py`, `attack.py`, `runs.py`, `server.py`; `web/src/live.jsx`,
+  `attack.jsx`, `main.jsx`, `repository.jsx`, `styles.css`; `tests/test_soc_app.py`; `README.md`, `AGENTS.md`.
+- **Checked:** tests; and in the browser on a separate copy, two Live Defense attacks with the user's script, one AI Agent Attack, and an agent created
+  during an attack. Phone messages went to a stand-in on this computer.
+- **Not checked yet:** a message to the real phone, and the new screens with live AI.
+
+### Checked and fixed: live agents on Azure
+- **Checked:** one Live Defense session with live AI, on a temporary team, from a test script and not through the browser. 7 model calls, no errors or
+  fallbacks, 59 seconds. Kimi K2.5 assessed the attack and designed a new agent in 37 seconds. Llama 3.3 reviewed it. The four agent models also used a tool correctly.
+- **Fixed:** `check` reported Llama 3.3 as failed, because it asked the Reviewer's model to use a tool, which that role never does.
+- **Fixed:** the triage agent said a scanner "failed to sign in", although nobody had tried. The facts it was given were misleading.
+- **Files:** `soc_factory/__main__.py`, `soc_app/live.py`, `tests/test_soc_factory.py`, `README.md`, `AGENTS.md`.
+- **Not checked yet:** these two fixes against Azure (offline tests only), and Full Case with live AI.
+
+### Changed: live agents use the Azure models that really exist
+- **What:** each role now has its own list of models, in `models.yaml`. Agents: Kimi K2.5, then gpt-oss-120b in two regions, then GPT-4.1 mini.
+  Reviewer: Llama 3.3. With Live AI on, agents in Live Defense also assess the attack. Blocking stays in code.
+- **Why:** the app asked for `Kimi-K2.5` on the West US 3 account, where it does not exist, so every live run would have failed.
+- **Files:** `models.yaml`, `AZURE.md` (new); `soc_factory/llm.py`, `factory.py`, `__main__.py`; `soc_app/live.py`, `attack.py`, `runs.py`, `server.py`,
+  `specialists.py`; `web/src/live.jsx`, `main.jsx`, `repository.jsx`, `running.jsx`, `styles.css`; both test files; `README.md`, `AGENTS.md`.
+- **Security:** Sweden uses the Azure CLI sign-in, held in memory only. The West US 3 key is sent only to its own account. Models see counts, never record text.
+- **In Azure:** nothing was created or changed. Seven one-line test calls were made, about 500 tokens in total.
+- **Checked:** offline tests pass, and all six deployments answered.
+- **Not checked yet:** agents doing real work on these models.
+
+### Changed: Azure CLI is signed in
+- **What:** the user signed in through the browser, and the subscription from `SETUP-AZURE.bat` was selected. Nothing in Azure was changed.
+- **Why:** to use Azure CLI from this computer.
+- **Files:** none in this project. Azure CLI keeps the sign-in in the user's Windows profile.
+- **Checked:** `account show` reports the subscription as enabled.
+- **Undo:** `azure-cli.bat logout`.
+
+### Added: Azure CLI, without admin rights
+- **What:** portable Azure CLI 2.94.1, installed with `azure-cli.bat`. Only this folder uses it; Windows itself was not changed.
+- **Why:** the normal installer needs admin rights.
+- **Files:** `Azure-CLI-Portable-Setup/.azure-cli/` (277 MB, kept out of version control by `.gitignore`).
+- **Checked:** `az version` runs. Not signed in to Azure.
+- **Undo:** delete the `.azure-cli` folder.
+
+### Added: this change record
+- **What:** `CHANGELOG.md`, and a rule in `AGENTS.md` to update it with every change.
+- **Why:** requested, as an important part of the project.
+
+### Added: Live Defense
+- **What:** the agents react to activity that `attacker_console.py.txt` sends to `/ingest`. They detect, predict, block, isolate, repair,
+  create a new agent for unknown attacks, and keep their defenses for the next attack.
+- **Why:** to show an attack that comes from outside the application.
+- **Files:** `soc_app/live.py`, `web/src/live.jsx` (new); `soc_app/server.py`, `runs.py`, `specialists.py`; `web/src/attack.jsx`, `main.jsx`, `pages.jsx`, `styles.css`.
+- **Security:** `/ingest` accepts requests from programs on this computer. Requests from other websites are still refused.
+- **Checked:** 97 tests pass. The script was run twice, unmodified: 1 of 11 hostile records stopped, then 11 of 11.
+
+### Added: AI Agent Attack, phone alerts, and agents that create agents
+- **What:** a simulated attack modeled on public reports about ARTEX, with and without defenders; alerts through ntfy; the Agent Repository.
+- **Files:** `soc_app/attack.py`, `soc_app/specialists.py`, `web/src/attack.jsx`, `repository.jsx` (new); `soc_factory/factory.py`, `models.py`; `soc_app/server.py`, `runs.py`.
+- **Security:** created agents can only read, and join only if a person approves.
+- **Checked:** 88 tests passed at that point. Alerts were tested against a stand-in server on this computer, not a real phone.
+
+### Changed: the look of the application
+- **What:** no gradients or emoji, one set of SVG icons, light and dark themes.
+- **Files:** `web/src/` (new `icons.jsx`), `web/index.html`.
+- **Fixed:** a chart whose values were all zero could not be drawn.
+
+### Added: the React application
+- **What:** `python run.py` starts it. Twelve use cases, two for each phase, and Full Case. The earlier static page was kept.
+- **Files:** `run.py`, `soc_app/`, `web/`, `tests/test_soc_app.py`.
+
+### Added: the SOC, its agents and the factory
+- **What:** the SOC definition, 14 agents with 33 sub-agents, the factory agents and their policy checks, the synthetic company, and
+  Azure models (Kimi K2.5, with gpt-oss-120b as backup).
+- **Files:** `SOC_DEFINITION.md`, `charter.yaml`, `agents/`, `soc_factory/`, `data/`, `ui/`, `tests/test_soc_factory.py`.
+- **Not checked:** nothing has been run on the live Azure models yet.

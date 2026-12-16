@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""
+ImmunoSOC - Simulated Attacker Console
+======================================
+
+This is a DEMO tool. It does NOT perform real attacks.
+It sends synthetic "suspicious activity" records (the kind of telemetry a real
+attack would leave behind in logs) to your teammate's defender app, so the
+defender can detect, predict, create a guard agent, and block it on stage.
+
+How it works:
+  - Each "attack" is just a batch of fake event records sent over HTTP.
+  - Your teammate's app receives them the same way a real SOC receives logs.
+  - Nothing is actually exploited; the records are labelled synthetic data.
+
+Usage:
+  python3 attacker_console.py            # interactive menu (press a number)
+  python3 attacker_console.py --auto     # run the full demo sequence in order
+
+Before running, set the two values in CONFIG below to match your teammate's app.
+"""
+
+import argparse
+import json
+import random
+import time
+import uuid
+from datetime import datetime, timezone
+from urllib import request, error
+
+# ============================================================
+# CONFIG  -->  agree on these two things with your teammate
+# ============================================================
+
+# 1) The web address where the defender app receives activity records.
+#    Ask your teammate: "What URL do I POST events to?"  Common examples:
+#      http://localhost:8000/ingest
+#      http://localhost:8000/api/events
+#      http://localhost:8000/logs
+DEFENDER_URL = "http://localhost:8000/ingest"
+
+# 2) The shape of one record. This is a reasonable default; adjust the KEYS
+#    (left side) if your teammate's app expects different field names.
+def make_event(event_type, description, severity, source_ip, target, extra=None):
+    event = {
+        "event_id": str(uuid.uuid4()),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "source_ip": source_ip,          # where the suspicious activity came from
+        "event_type": event_type,        # category the defender can recognise
+        "description": description,       # human-readable, for the demo screen
+        "severity": severity,            # "low" | "medium" | "high"
+        "target": target,                # which part of the system was touched
+        "synthetic": True,               # marks this as demo data, never real
+    }
+    if extra:
+        event.update(extra)
+    return event
+
+# ============================================================
+# Fake sources, so each run looks a little different on screen
+# ============================================================
+
+ATTACKER_IPS = ["203.0.113.7", "198.51.100.23", "203.0.113.91", "198.51.100.5"]
+# (These ranges are reserved for documentation/examples - not real machines.)
+
+def rand_ip():
+    return random.choice(ATTACKER_IPS)
+
+# ============================================================
+# The "buttons" - each returns a batch of synthetic events
+# ============================================================
+
+def knock_on_the_door():
+    """Reconnaissance: someone probing/scanning the system. An early warning sign."""
+    ip = rand_ip()
+    ports = [22, 80, 443, 3389, 8080]
+    return [
+        make_event(
+            "port_scan",
+            f"Probe on port {port} from {ip}",
+            "low",
+            ip,
+            "perimeter",
+            {"port": port},
+        )
+        for port in random.sample(ports, k=4)
+    ]
+
+def guess_passwords():
+    """Many failed logins across accounts - a classic warning sign before a breach."""
+    ip = rand_ip()
+    users = ["admin", "finance", "jdoe", "backup", "root"]
+    return [
+        make_event(
+            "failed_login",
+            f"Failed login for user '{user}' from {ip}",
+            "medium",
+            ip,
+            "login_page",
+            {"username": user, "result": "denied"},
+        )
+        for user in users
+    ]
+
+def predicted_attack_arrives():
+    """The attack the defender already predicted and prepared a guard for."""
+    ip = rand_ip()
+    return [
+        make_event(
+            "exploit_attempt",
+            f"Exploit attempt against VPN login from {ip} (predicted earlier)",
+            "high",
+            ip,
+            "vpn_login",
+            {"signature": "PREDICTED-THREAT-X", "stage": "delivery"},
+        )
+    ]
+
+def new_unknown_attack():
+    """A threat the defender has NO guard for yet - forces it to create one live."""
+    ip = rand_ip()
+    novel_id = f"NOVEL-{random.randint(1000, 9999)}"
+    return [
+        make_event(
+            "unknown_anomaly",
+            f"Unrecognised activity pattern {novel_id} from {ip}",
+            "high",
+            ip,
+            "internal_app",
+            {"signature": novel_id, "stage": "unknown", "known_guard": False},
+        )
+    ]
+
+def quiet_traffic():
+    """Normal, harmless background activity - so the demo isn't 100% attacks."""
+    return [
+        make_event(
+            "normal_activity",
+            "Routine user login",
+            "low",
+            "10.0.0.15",
+            "login_page",
+            {"result": "success"},
+        )
+    ]
+
+# ============================================================
+# Sending
+# ============================================================
+
+def send_events(events):
+    """POST a batch of synthetic events to the defender app."""
+    payload = json.dumps({"events": events}).encode("utf-8")
+    req = request.Request(
+        DEFENDER_URL,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with request.urlopen(req, timeout=5) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            print(f"  -> sent {len(events)} event(s) | defender replied: {resp.status} {body[:120]}")
+    except error.URLError as e:
+        print(f"  !! could not reach {DEFENDER_URL}  ({e})")
+        print("     Is your teammate's app running on localhost:8000?")
+        print("     Is the URL/endpoint in CONFIG correct?")
+
+# ============================================================
+# Menu + auto sequence
+# ============================================================
+
+BUTTONS = {
+    "1": ("Knock on the door (recon / scanning)", knock_on_the_door),
+    "2": ("Guess passwords (failed logins)", guess_passwords),
+    "3": ("Predicted attack arrives", predicted_attack_arrives),
+    "4": ("New unknown attack", new_unknown_attack),
+    "5": ("Send quiet / normal traffic", quiet_traffic),
+}
+
+def interactive():
+    print("=" * 55)
+    print(" ImmunoSOC - Simulated Attacker Console  (DEMO ONLY)")
+    print(" Target:", DEFENDER_URL)
+    print("=" * 55)
+    while True:
+        print("\nChoose an action:")
+        for key, (label, _) in BUTTONS.items():
+            print(f"  {key}. {label}")
+        print("  q. Quit")
+        choice = input("> ").strip().lower()
+        if choice == "q":
+            print("Bye.")
+            return
+        if choice in BUTTONS:
+            label, fn = BUTTONS[choice]
+            print(f"\n[{label}]")
+            send_events(fn())
+        else:
+            print("  (unknown choice)")
+
+def auto_sequence():
+    """The full demo story, in order, with pauses so the screen can keep up."""
+    story = [
+        ("Normal day - quiet traffic", quiet_traffic, 1),
+        ("Knock on the door - recon begins (warning sign)", knock_on_the_door, 2),
+        ("Guess passwords - pressure builds (warning sign)", guess_passwords, 2),
+        ("--> defender should now PREDICT and PREPARE a guard", None, 3),
+        ("Predicted attack arrives - guard is waiting", predicted_attack_arrives, 2),
+        ("New unknown attack - defender must create a guard live", new_unknown_attack, 2),
+    ]
+    print("Running full demo sequence against", DEFENDER_URL, "\n")
+    for label, fn, pause in story:
+        print(f"[{label}]")
+        if fn:
+            send_events(fn())
+        time.sleep(pause)
+    print("\nDemo sequence complete.")
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="ImmunoSOC simulated attacker console (demo only)")
+    parser.add_argument("--auto", action="store_true", help="run the full demo sequence automatically")
+    parser.add_argument("--url", help="override the defender URL")
+    args = parser.parse_args()
+    if args.url:
+        DEFENDER_URL = args.url
+    if args.auto:
+        auto_sequence()
+    else:
+        interactive()

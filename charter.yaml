@@ -1,0 +1,109 @@
+# Machine-readable SOC definition: the factory's only input.
+mission: >
+  Know what matters, watch it continuously, detect and stop attacks, heal the damage until a
+  check proves it, and manage and improve the whole operation after every case.
+
+# The lifecycle, in order. `next` lists the phases a case may move to; staying inside a phase is
+# always allowed. No phase can be skipped, except that Detect may send a benign case to Manage.
+phases:
+  - id: identify
+    title: Identify
+    outcome: The SOC knows every asset and account involved, how much it matters and where it is weak.
+    next: [monitor]
+  - id: monitor
+    title: Monitor
+    outcome: Every system is watched all the time, blind spots are known, and unusual signals are raised.
+    next: [detect]
+  - id: detect
+    title: Detect
+    outcome: Real attacks are told apart from noise, and their cause and spread are established.
+    next: [protect, manage]
+  - id: protect
+    title: Protect
+    outcome: The attack is stopped from spreading, and everything it has not reached is shielded.
+    next: [detect, heal]
+  - id: heal
+    title: Self-heal
+    outcome: Damage is repaired, the repair is proven by a check, and defenses are improved.
+    next: [detect, manage]
+  - id: manage
+    title: Manage
+    outcome: The case is complete, people are informed, and lessons go back to Identify.
+    next: [detect, heal]
+
+# `tools` is the most that the agent owning a capability may give its sub-agents.
+capabilities:
+  - id: asset_context
+    phase: identify
+    outcome: The systems and accounts involved are known, with owner, purpose and importance.
+    tools: [get_asset, list_assets]
+  - id: exposure_management
+    phase: identify
+    outcome: Known weak points around those assets, and earlier lessons about them, are listed.
+    tools: [list_weaknesses, get_asset, get_lessons]
+  - id: sensor_health
+    phase: monitor
+    outcome: Blind spots, where an attack would not be seen, are known.
+    tools: [check_sensors, list_assets]
+  - id: signal_monitoring
+    phase: monitor
+    outcome: Signals around the alert are gathered from every source and compared with normal behavior.
+    tools: [search_logs, get_baseline]
+  - id: triage
+    phase: detect
+    outcome: The alert is judged benign, suspicious or malicious, with a severity.
+    tools: [search_logs, get_asset]
+  - id: investigation
+    phase: detect
+    outcome: The timeline, root cause and every affected host and account are established.
+    tools: [search_logs, get_asset, get_process_tree, list_persistence]
+  - id: threat_hunting
+    phase: detect
+    outcome: Indicators are explained, and related activity that raised no alert is found or ruled out.
+    tools: [lookup_indicator, search_logs, find_persistence, get_process_tree]
+  - id: containment
+    phase: protect
+    outcome: Compromised hosts, accounts and attacker addresses can do no more harm.
+    tools: [get_asset, isolate_host, disable_account, block_indicator]
+  - id: hardening
+    phase: protect
+    outcome: The weak points and behavior this attack uses are closed wherever it has not reached.
+    tools: [list_weaknesses, close_weakness, block_behavior]
+  - id: recovery
+    phase: heal
+    outcome: Malware, persistence and stolen credentials are removed from everything affected.
+    tools: [list_persistence, clean_host, remove_persistence, reset_credentials]
+  - id: verification
+    phase: heal
+    outcome: Each repair is proven by a check before the system returns to service.
+    tools: [verify_repair, search_logs, reconnect_host]
+  - id: improvement
+    phase: heal
+    outcome: A tested detection exists for the earliest attack step that raised no alert.
+    tools: [list_detections, search_logs, draft_detection_rule, replay_rule, deploy_detection_rule]
+  - id: reporting
+    phase: manage
+    outcome: Leaders get a clear account, performance is measured, and lessons are recorded.
+    tools: [get_soc_metrics, read_evidence, record_lesson]
+  - id: case_management
+    phase: manage
+    outcome: The case is checked for completeness and closed.
+    tools: [read_evidence, get_asset, search_logs]
+
+# No single agent may own both capabilities in a pair.
+separation_of_duties:
+  - [triage, containment]
+  - [investigation, containment]
+  - [recovery, verification]        # whoever repairs a system cannot also declare it healed
+  - [containment, case_management]
+  - [recovery, case_management]
+
+# Cases enter at the agent owning `entry`; only the owner of `closing` may close a case.
+entry: asset_context
+closing: case_management
+
+severity:
+  critical: Active compromise of a critical asset or spreading attack. Respond within 15 minutes.
+  high: Confirmed compromise of one host or account. Respond within 1 hour.
+  medium: Suspicious activity, not confirmed. Respond within 4 hours.
+  low: Minor policy violation or benign activity worth recording. Respond within 1 day.

@@ -1,0 +1,208 @@
+// Response: real actions on the company infrastructure, the plan a person approves, what waits for a person, and the record.
+import { useEffect, useState } from 'react'
+import { api } from './store.js'
+
+const OUTCOME = { done: 'done', failed: 'failed', refused: 'failed', denied: 'waiting' } // colors from the existing status styles
+const clock = (t) => (t ? t.slice(11, 19) : '')
+
+function useEvery(ms, load) {
+  useEffect(() => {
+    let current = true
+    const run = () => load().then((r) => current && r, () => {})
+    run()
+    const timer = setInterval(run, ms)
+    return () => { current = false; clearInterval(timer) }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+const shown = (r) => { try { return JSON.stringify(JSON.parse(r), null, 1) } catch { return r } }
+
+function Plan({ plan, act }) {
+  const approved = plan.approval
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>Response plan</h2>
+        <span className={`status ${approved ? 'done' : 'waiting'}`}><i />{approved ? `Approved at ${clock(approved.approved)} UTC` : 'Not approved'}</span>
+      </div>
+      <p>{approved
+        ? 'The SOC takes the actions this plan allows by itself, at once. Everything else waits for a person below.'
+        : 'Until a person approves this plan, every action that changes something waits for a person below.'}</p>
+      <details><summary>Read the plan (soc_app/response_plan.yaml)</summary><pre>{plan.text}</pre></details>
+      <div className="controls">
+        {approved
+          ? <button className="quiet" onClick={() => act('response/plan/withdraw', {}, 'Withdraw the approval? Every action will then wait for a person.')}>Withdraw approval</button>
+          : <button onClick={() => act('response/plan/approve', { sha256: plan.sha256 },
+              'Approve this response plan? The SOC will then block, lock, quarantine, rebuild and reset by itself, within the plan, without asking each time.')}>Approve this plan</button>}
+      </div>
+    </section>
+  )
+}
+
+function AttackTypes({ campaigns }) {
+  const seen = campaigns.filter((c) => c.types.length)
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Attack types and the defense for each</h2><span className="note">Worked out in code from the rules that fired. No AI.</span></div>
+      {seen.length ? (
+        <div className="types">
+          {seen.map((c) => (
+            <div key={c.campaign} className="type-row">
+              <span className="mono">{c.campaign} <small>{c.status}</small></span>
+              <ol>
+                {c.types.map((t) => (
+                  <li key={t.id} className={`type ${t.id}`}>
+                    <b>{t.title}</b>
+                    <small>first seen in {t.first_alert}</small>
+                    <p>{t.defense}</p>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ))}
+        </div>
+      ) : <p className="note">No attack yet. When one starts, its type and the defense the SOC runs by itself appear here.</p>}
+    </section>
+  )
+}
+
+function Waiting({ waiting, act }) {
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Waiting for a person</h2><span className="note">Only an explicit yes here makes these happen.</span></div>
+      {waiting.length ? (
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Waiting for a person">
+          <table>
+            <thead><tr><th>Request</th><th>Asked by</th><th>Action</th><th>Target</th><th>Reason</th><th>Why a person</th><th>Decide</th></tr></thead>
+            <tbody>
+              {waiting.map((w) => (
+                <tr key={w.id}>
+                  <td>{w.id} {clock(w.created)}</td><td>{w.actor}</td><td>{w.action}</td><td>{w.target}</td><td>{w.reason}</td><td>{w.why}</td>
+                  <td>
+                    <button onClick={() => act(`response/requests/${w.id}`, { approve: true }, `Approve ${w.action} on ${w.target}?`)}>Approve</button>{' '}
+                    <button className="quiet" onClick={() => act(`response/requests/${w.id}`, { approve: false })}>Deny</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <p className="note">Nothing is waiting.</p>}
+    </section>
+  )
+}
+
+function State({ state, checks, act }) {
+  if (state.error) return <section className="card"><p role="alert">{state.error}</p></section>
+  const blocks = Object.entries(state.blocks)
+  const open = state.weaknesses.filter((w) => w.open)
+  const drift = [...state.site.added, ...state.site.changed, ...state.site.missing]
+  return (
+    <section className="card">
+      <div className="card-head"><h2>The infrastructure now</h2><span className="note">Read from the systems themselves.</span></div>
+      <ul className="now">
+        <li><b>Blocked at the gateway:</b>{' '}
+          {blocks.length ? blocks.map(([t, b]) => (
+            <span key={t}>{t} {b.until ? `until ${new Date(b.until * 1000).toLocaleTimeString()}` : 'with no end'}{' '}
+              <button className="quiet" onClick={() => act('response/act', { action: 'unblock_indicator', args: { target: t, reason: 'Lifted by a person on the Response page' } },
+                `Lift the block on ${t}?`)}>Lift</button>{' '}
+            </span>)) : 'nothing'}
+        </li>
+        <li><b>Isolated:</b> {state.isolated.join(', ') || 'nothing'}</li>
+        <li><b>Locked accounts:</b> {state.locked.join(', ') || 'none'}</li>
+        <li><b>Portal files:</b> {drift.length ? `differ from the approved copy: ${drift.join(', ')}` : 'match the approved copy'}</li>
+        <li><b>Uploads:</b> {state.uploads.join(', ') || 'none'}</li>
+        <li><b>Service password:</b> {state.service_password_matches ? 'the Portal and the Records API agree' : 'the Portal and the Records API disagree'}</li>
+        <li><b>Open weak points:</b> {open.map((w) => w.id).join(', ') || 'none'}</li>
+        <li><b>Last repair checks:</b> {Object.entries(checks).map(([t, c]) => `${t} ${c.passed ? 'passed' : 'not passed'}${c.failed_in_a_row ? `, failed ${c.failed_in_a_row} in a row` : ''}`).join('; ')}</li>
+      </ul>
+    </section>
+  )
+}
+
+function Run({ tools, act }) {
+  const [name, setName] = useState('block_indicator')
+  const [values, setValues] = useState({})
+  const tool = tools[name]
+  const ready = tool.params.every((p) => values[p]?.trim())
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Run an action yourself</h2><span className="note">Your yes is the approval. The record shows it was you.</span></div>
+      <div className="controls">
+        <label className="option">Action
+          <select value={name} onChange={(e) => { setName(e.target.value); setValues({}) }}>
+            {Object.keys(tools).map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </label>
+        {tool.params.map((p) => (
+          <label className="option" key={p}>{p}<input value={values[p] ?? ''} onChange={(e) => setValues({ ...values, [p]: e.target.value })} /></label>
+        ))}
+        <button disabled={!ready} onClick={() => act('response/act', { action: name, args: values }, `Run ${name} on ${values.target}?`)}>Run</button>
+      </div>
+      <p className="note">{tool.description} Targets: an address, portal or records, a Portal account, or records-service.</p>
+    </section>
+  )
+}
+
+function Record({ actions }) {
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Every action</h2><span className="note">Newest first. Who asked, who approved, and what happened.</span></div>
+      {actions.length ? (
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Every action">
+          <table>
+            <thead><tr><th>Time (UTC)</th><th>Asked by</th><th>Action</th><th>Target</th><th>Approved by</th><th>Outcome</th><th>Took</th><th>Alert</th><th>Result</th></tr></thead>
+            <tbody>
+              {actions.map((a) => (
+                <tr key={a.number}>
+                  <td>{clock(a.time)}</td><td>{a.actor}</td><td>{a.action}</td><td>{a.target}</td><td>{a.approved_by}</td>
+                  <td><span className={`status ${OUTCOME[a.outcome] ?? ''}`}><i />{a.outcome}</span></td>
+                  <td>{a.ms == null ? '' : `${a.ms} ms`}</td><td>{a.alert ?? ''}</td>
+                  <td><details><summary>{a.reason || 'Show'}</summary><pre>{shown(a.result)}</pre></details></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <p className="note">No action yet.</p>}
+    </section>
+  )
+}
+
+export function Response() {
+  const [overview, setOverview] = useState(null)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const load = () => api('response').then((r) => { setOverview(r); setError('') }, (e) => setError(e.message))
+  useEvery(2000, load)
+  const act = (path, body, question) => {
+    if (question && !window.confirm(question)) return
+    api(path, body).then((r) => { setMessage(r.outcome ? `${r.outcome}: ${typeof r.result === 'string' ? r.result : r.why ?? 'see the record below'}` : 'Done.'); load() },
+      (e) => setMessage(e.message))
+  }
+  return (
+    <>
+      <header className="page-head">
+        <h1>Response</h1>
+        <p>Real actions on the company infrastructure: blocks at the gateway, locked accounts, quarantined files, rebuilt pages, new passwords.
+          When detection raises an alert, the SOC works out the attack type and runs that type's defense by itself, in code, within the plan a
+          person approved, then proves the repair with real checks. Code also decides what must still wait for a person. No AI acts here;
+          agents work cases on the Cases page.</p>
+      </header>
+      {error && <p role="alert">{error}</p>}
+      {message && <p role="status" className="note">{message}</p>}
+      {overview && !overview.enabled && <section className="card"><p>Response is off. Start the SOC with its infrastructure: <code>python run.py</code></p></section>}
+      {overview?.enabled && (
+        <>
+          {!overview.running && <p className="note">The playbook is not running.</p>}
+          <Plan plan={overview.plan} act={act} />
+          <AttackTypes campaigns={overview.attack_types ?? []} />
+          <Waiting waiting={overview.waiting} act={act} />
+          <State state={overview.state} checks={overview.checks} act={act} />
+          <Run tools={overview.tools} act={act} />
+          <Record actions={overview.actions} />
+        </>
+      )}
+    </>
+  )
+}

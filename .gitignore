@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+# Holds the ntfy topic name, which works like a password
+local/
+runs/
+web/node_modules/
+Azure-CLI-Portable-Setup/.azure-cli/
+# Azure key. Never commit, print or copy its contents
+Api_key.txt
+# Account details: Azure resource names, tenant and subscription, and the enterprise gateway's address. Kept on this computer only.
+models.yaml
+AZURE.md
+Azure-CLI-Portable-Setup/
+Azure-CLI-Portable-Setup.zip
+tests/test_soc_factory.py
+
+# LLM provider settings and key. Never commit.
+.env
