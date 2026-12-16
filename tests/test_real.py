@@ -12,7 +12,7 @@ from pathlib import Path
 
 from infra.host_sensor import HostSensor
 from infra.setup import WEAK_PASSWORD
-from soc_factory.demo import Script, scripted
+from soc_factory.scripted import Script, scripted
 from soc_app.real import CaseDesk
 from soc_app.runs import Company as SocCompany
 from soc_app.server import App, Server

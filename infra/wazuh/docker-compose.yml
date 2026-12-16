@@ -1,0 +1,29 @@
+# A Wazuh manager by itself: no indexer and no dashboard, so it fits on a small machine. It reads the infrastructure's logs,
+# applies Wazuh's rules and the ones in local_rules.xml, and writes its alerts to runs/wazuh/logs/alerts/alerts.json. The SOC
+# follows that file (soc_app/wazuh.py) and shows on the Observability page whether it found it.
+#
+#   docker compose -f infra/wazuh/docker-compose.yml up -d      start
+#   docker compose -f infra/wazuh/docker-compose.yml down       stop
+#
+# The image and the place of ossec.conf are those of Wazuh's own single-node deployment, version 4.9.2
+# (github.com/wazuh/wazuh-docker). This file has not been run yet: Docker was not running where it was written.
+services:
+  wazuh.manager:
+    image: wazuh/wazuh-manager:4.9.2
+    hostname: wazuh.manager
+    restart: unless-stopped
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 655360
+        hard: 655360
+    ports:
+      - "127.0.0.1:1514:1514"   # Wazuh agents, such as one on this Windows machine
+      - "127.0.0.1:1515:1515"   # agent enrolment
+    volumes:
+      - ../../runs/infra/logs:/defender-logs:ro
+      - ../../runs/wazuh/logs:/var/ossec/logs
+      - ./ossec.conf:/wazuh-config-mount/etc/ossec.conf:ro
+      - ./local_rules.xml:/wazuh-config-mount/etc/rules/local_rules.xml:ro

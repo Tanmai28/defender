@@ -169,7 +169,7 @@ class Drafts(Detecting):
 class Checking(unittest.TestCase):
     def test_the_rules_file_is_valid(self):
         rules = load_rules()
-        self.assertEqual(len(rules), 20)
+        self.assertEqual(len(rules), 31)
         self.assertTrue(all(r.status == "active" for r in rules))
 
     def test_bad_rules_are_refused(self):
@@ -218,7 +218,7 @@ class Page(unittest.TestCase):
                 self.assertEqual(get(path)[0], 401, path)
             cookie = f"soc_session={server.new_session()}"
             status, overview = get("/api/detection", cookie)
-            self.assertEqual((status, overview["enabled"], len(overview["rules"])), (200, True, 21))
+            self.assertEqual((status, overview["enabled"], len(overview["rules"])), (200, True, 32))
             self.assertEqual(get("/api/detection/alerts?campaign=x'--", cookie)[0], 400)
             self.assertEqual(get("/api/detection/replay?rule=DET-999", cookie)[0], 400)
             self.assertEqual(get("/api/detection/replay?rule=DET-001", cookie)[1]["hits"], 0)

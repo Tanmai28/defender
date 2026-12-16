@@ -18,11 +18,13 @@ sub_agents:
   - name: weakness_finder
     title: Weakness Finder
     mission: Lists the open weak points on systems and accounts.
-    tools: [list_weaknesses, get_asset]
+    tools: [list_weaknesses, get_asset, get_attack_paths]
     effort: low
     instructions: |
       Check every host and account you are given for open weak points. Report each with its ID and
-      what it would let an attacker do. Also name the targets that have none.
+      what it would let an attacker do. Also name the targets that have none. Then get the attack
+      paths and report which routes to the most valuable system are open now, which steps this
+      attacker has already taken, and which step is most likely next.
   - name: lesson_reviewer
     title: Lesson Reviewer
     mission: Brings back lessons from earlier cases.

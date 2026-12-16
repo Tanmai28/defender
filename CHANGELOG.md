@@ -5,6 +5,82 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-16
 
+### Added: the live SOC, end to end (phases 1 and 4 to 8 of PLAN.md, parts of 2 and 9)
+- **What:**
+  - **The simulations are gone.** The simulated use cases, Live Defense, the scripted attack, the synthetic dataset, the static page
+    and the old pages were removed. One live path remains: real requests through the gateway, real logs, rules in code, real
+    response tools, and the agent team on real campaigns. They remain in the baseline commit.
+  - **Real or fake (`soc_app/verify.py`).** Every alert gets a verdict in code: real (70 or more of 100), not clear, or false alarm
+    (35 or less), with each reason and its points. It starts from how reliable the rule is by itself and adds what the stored events
+    say: a decoy touched, other rules on the same client, several independent sensors, an established customer, the account's own
+    usual address. Only alerts rated real set off the playbook; the rest are held, judged again as evidence arrives, and released
+    the moment they are real. A person can overrule any verdict.
+  - **Users and entities (`soc_app/ueba.py`).** Profiles of every account and address from real traffic; what is unusual (a new
+    address, one address in several accounts, one account in two places, a program instead of a browser, a first-time action);
+    a risk that adds up and halves in two hours. An unusual sign-in makes the account prove itself again (new tool `force_recheck`:
+    sessions ended, second step required) and asks the application's owner. The owner's answer settles the alerts: expected, and
+    the address is learned; not expected, and the account and address are contained.
+  - **Prediction (`soc_app/predict.py`).** This infrastructure's own attack graph. For each campaign: the steps seen, the steps now
+    possible with a likelihood (graph order plus what earlier campaigns did here), and each prediction marked later against what
+    really came. A step predicted at 25% or more is closed in advance through the response plan, but only for a campaign rated real
+    and still active.
+  - **Limits on the SOC itself (`soc_app/response.py`).** A stop switch (every change waits for a person), at most 40 automatic
+    changes in ten minutes, an established customer's address is never blocked without a person, and one-click undo of a block,
+    limit, lock, re-check or isolation. A never-run repair check is no longer reported as failed.
+  - **The SOC watches itself.** Rules DET-021 to DET-023: guessing the sign-in key, requests from another website or program,
+    events offered to the collector without its token. After a restart the SOC no longer calls every sensor silent
+    (`Detector.watching_since`).
+  - **Open-source SIEM (`soc_app/wazuh.py`, `infra/wazuh/`).** A Wazuh manager reads the infrastructure's logs with its own rules; the
+    adapter follows its `alerts.json` and stores each alert of level 5 or more as an event of the component `wazuh`. Rules DET-024
+    to DET-031 turn them into alerts by stage, so an attack that both see is confirmed by an independent sensor. Without Wazuh
+    nothing is stored and the Observability page says "Not connected".
+  - **Measured, not claimed (`soc_app/metrics.py`, `soc_app/arena.py`).** The funnel from events to actions, time to detect (from the
+    event's own time), contain and repair, customers served against attack traffic refused, deadlines for people, coverage by ATT&CK
+    technique. Rounds: start, end, then upload the attacker's own log, which is read only after the round and only by the scorer:
+    caught, stage right, missed, precision, how far the attacker got.
+  - **Agents that create agents (`soc_app/supervisor.py`, `soc_app/activity.py`).** The Supervisor finds gaps in code (an event kind
+    from an attacker that no rule watches, a kind of attack with no specialist, a rule that is mostly noise) and asks the factory to
+    fill each: the Rule Author for a rule, Architect, Builder and Reviewer for an agent. Off until a person turns it on; at most 3 an
+    hour; an hourly AI budget (`LLM_MAX_PER_HOUR`, 400). Every agent step, handover and AI call is stored for the Agents page.
+    Seven sub-agents got the new read tools (`get_verdicts`, `get_entity_risk`, `get_attack_paths`) and `force_recheck`, allowed in
+    `charter.yaml`.
+  - **What the SOC hands over (`soc_app/dataset.py`, `soc_app/exports.py`).** A labelled dataset of the real events (attack,
+    attacker activity, false alarm, not clear, normal; plus the attacker's own label after a scored round) as JSON lines or CSV;
+    the rules as Sigma, with correlations for rules that count or order events; a campaign's indicators as STIX 2.1, only when an
+    alert is rated real; and the draft of an incident report with the facts a notification asks for. All in code, no AI.
+  - **The application.** New pages on live data: Command Center, Attack Trajectory (path map, what comes next, doors closed,
+    timeline), Signals (pool, funnel, verdicts with reasons, focus queue), Users and Entities (force checks), Response (safety),
+    Cases, Agents (agent map, handovers, gaps, created agents), Business Resilience, Evaluation (rounds, dataset, coverage,
+    scorecards), Detection, Observability (sensors, SIEM).
+- **Why:** the user asked for the application to be fixed end to end, live, with nothing faked, and for every idea of the team to be
+  in it: real or fake, predict and stop, UBA with a check by the application's owner, a supervisor that creates agents when an attack
+  needs one, an open-source SIEM, a dataset, the attack trajectory, business resilience, a pool of signals, observability, a
+  dashboard and evaluation.
+- **Files:** new `soc_app/verify.py`, `ueba.py`, `predict.py`, `metrics.py`, `arena.py`, `supervisor.py`, `activity.py`, `state.py`,
+  `repository.py`, `dataset.py`, `exports.py`, `wazuh.py`, `soc_factory/scripted.py`, `infra/wazuh/` (compose file, `ossec.conf`,
+  `local_rules.xml`), `tests/test_brain.py`, `web/src/command.jsx`, `trajectory.jsx`, `signals.jsx`, `entities.jsx`, `resilience.jsx`,
+  `evaluation.jsx`, `agents.jsx`, `ui.jsx`. Changed `soc_app/detection.py`, `detections.yaml`, `response.py`, `response_plan.yaml`,
+  `real.py`, `runs.py`, `server.py`, `telemetry.py`, `soc_factory/tools.py`, `soc_factory/__main__.py`, `infra/portal.py`, `run.py`,
+  `charter.yaml`, `.env.example`, seven files in `agents/`, the other files in `web/src/`, `web/dist/`, the tests, `AGENTS.md`, `README.md`, `PLAN.md`.
+  Removed `soc_app/usecases.py`, `live.py`, `attack.py`, `incidents.py`, `specialists.py`, `data.py`, `soc_factory/demo.py`,
+  `dataset.py`, `monitor.py`, `page.py`, `app.html`, `ui/`, `data/`, `attacker_console.py.txt`, `ARCHITECTURE.*`,
+  `tests/test_soc_app.py` and the old pages in `web/src/`.
+- **Checked:** `python -m unittest discover tests`: 104 tests pass (497 seconds). `python -m soc_factory validate`: 14 agents with 33 sub-agents pass policy. The new tests
+  (`tests/test_brain.py`) start the real infrastructure on free ports and send real requests: verdicts (decoy real, a customer's
+  forgotten password a false alarm that changes nothing, an unclear alert held and released), the owner's answer both ways, the
+  forced re-check, prediction and its marking, a door closed before the attacker's second address tries it, the stop switch, undo,
+  the change limit, the customer guard, a round scored against the attacker's log, the Supervisor's gaps and limits, the SOC's own
+  front door, every page behind the sign-in, the dataset, Sigma, STIX and the report, and the Wazuh adapter on alert lines in
+  Wazuh's format. On the running application, with real requests from other loopback addresses: alerts rated real within a
+  second, a campaign with its predicted next step, requests waiting for a person, a round scored, the stop switch, a dataset
+  written (363 events: 7 attack, 16 attacker activity, 340 normal), the report and the indicators exported, and no "sensor silent"
+  alert after a restart. Every page was looked at in a headless browser.
+  **Not checked:** no AI model was called, so creating an agent or a rule with live AI, and a case worked by the agents, are not
+  yet proven on the current key. The response plan was not approved on the running application (that yes is a person's), so
+  automatic response there is proven by the tests only. The Wazuh files have not been run: Docker was not running on this laptop;
+  the image name and the place of `ossec.conf` are taken from Wazuh's own 4.9.2 deployment. Sigma and STIX output was checked for
+  structure by the tests, not with an outside validator. Phone messages are left to the user.
+
 ### Added: foundation for the live rebuild (phase 0 of PLAN.md)
 - **What:**
   - The project has its own local git repository (the only one before was the whole home folder). A baseline commit keeps the code as

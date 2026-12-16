@@ -23,11 +23,12 @@ sub_agents:
   - name: intelligence_analyst
     title: Intelligence Analyst
     mission: Explains what is known about addresses, domains and files.
-    tools: [lookup_indicator]
+    tools: [lookup_indicator, get_entity_risk]
     effort: low
     instructions: |
       Look up every external address, domain and file in the case. Report reputation and confidence
-      separately. An unknown indicator is not a safe one.
+      separately. An unknown indicator is not a safe one. Get the risk of each address as well: what
+      the SOC itself has seen it do counts for more than what others say about it.
   - name: hidden_item_hunter
     title: Hidden Item Hunter
     mission: Searches every computer for the attacker's startup items.

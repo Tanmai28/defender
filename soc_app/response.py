@@ -45,6 +45,10 @@ SCRIPT_SUFFIXES = {".php", ".phtml", ".jsp", ".jspx", ".asp", ".aspx", ".py", ".
 UNBLOCK = {"name": "unblock_indicator", "params": {"target": "Address or client id", "reason": "Why"}}
 RELEASE_WITHIN = 60 * 60  # seconds: approving the plan runs the SOC's own waiting requests from this recent past
 DEFENDER = "soc defense"
+MAX_AUTOMATIC = 40    # changes the plan may make in ten minutes; beyond that a person must look (a runaway or a provoked SOC)
+WINDOW = 600
+UNDO = {"block_indicator": "unblock", "block_behavior": "remove the limit", "disable_account": "unlock", "isolate_host": "reconnect",
+        "force_recheck": "stop requiring the second step"}
 
 
 class ControlError(Exception):
@@ -148,6 +152,7 @@ class Responder:
         self.store, self.controls, self.detector, self.every = store, controls, detector, every
         self.plan = plan or Plan()
         self.stopped, self.thread, self.errors = threading.Event(), None, 0
+        self.verifier: Any = None  # soc_app/verify.py, when it runs: only alerts it rates as real set off the playbook
         self.busy = threading.Lock()  # one action at a time, so two never undo each other
         with store.lock, store.db:
             store.db.executescript("""
@@ -169,7 +174,8 @@ class Responder:
         self.tools: dict[str, Callable[..., Any]] = {
             "block_indicator": self._block, "isolate_host": self._isolate, "disable_account": self._disable, "close_weakness": self._close,
             "clean_host": self._clean, "remove_persistence": self._remove, "reset_credentials": self._reset, "verify_repair": self._verify,
-            "reconnect_host": self._reconnect, "block_behavior": self._limit, UNBLOCK["name"]: self._unblock}
+            "reconnect_host": self._reconnect, "block_behavior": self._limit, "force_recheck": self._recheck,
+            UNBLOCK["name"]: self._unblock}
 
     # --- The plan's approval ---
 
@@ -308,6 +314,16 @@ class Responder:
             return f"The repair check of {self._system(action, target)} has failed {MAX_FAILED_CHECKS} times. A person must look first."
         if not CATALOG[action].needs_approval:
             return ""
+        if switch := self.kill_switch():
+            return f"The kill switch is on since {switch['time'][:19]}: nothing changes a system without a person."
+        if self.automatic_changes() >= MAX_AUTOMATIC:
+            return f"The plan already made {MAX_AUTOMATIC} changes in ten minutes. That is the limit, so a person must look first."
+        if action == "block_indicator" and self.verifier is not None and not target.startswith("client:"):
+            try:
+                if self.verifier.established(indicator(target).removeprefix("address:")):
+                    return "This address is an established customer. Blocking it would lock out a real user, so a person decides."
+            except Refused:
+                pass
         if not self.approval():
             return "The response plan is not approved, so every action that changes something needs a person."
         return self.plan.outside(action, target, severity)
@@ -414,6 +430,11 @@ class Responder:
         ended = self.controls.call("portal", "end_sessions", {"user": account, "reason": reason})["result"]
         return f"{account} is locked; {ended.split(' of ')[0]} ended."
 
+    def _recheck(self, target: str, reason: str) -> str:
+        account = self._account(target)
+        done = self.controls.call("portal", "force_recheck", {"user": account, "reason": reason})["result"]
+        return f"{done}. Whoever uses the account must sign in again and pass the second step, which a stolen password alone cannot."
+
     def _close(self, target: str, weakness_id: str, reason: str) -> str:
         self._service(target)
         if target != "portal":
@@ -512,10 +533,14 @@ class Responder:
             return set()
         return {s[len("address:"):] for c in self.detector.campaigns() for s in c["subjects"] if s.startswith("address:")}
 
-    def last_check(self, target: str) -> bool:
+    def check_result(self, target: str) -> bool | None:
+        """Whether the last repair check of a system passed. None: no check has ever run, which is not the same as a failed one."""
         with self.store.lock:
             raw = self._state(f"check:{target}")
-        return bool(raw and json.loads(raw)["passed"])
+        return bool(json.loads(raw)["passed"]) if raw else None
+
+    def last_check(self, target: str) -> bool:
+        return bool(self.check_result(target))
 
     def failed_checks(self, target: str) -> int:
         """Failed repair checks in a row, since the last one that passed."""
@@ -554,33 +579,109 @@ class Responder:
         with self.store.lock:
             last = int(self._state("last_alert") or 0)
         alerts = self.detector.alerts(after=last, size=200, oldest_first=True)
-        blocked, locked = None, None
         for a in alerts:
-            reason = f"{a['id']} {a['rule']} {a['name']} ({a['severity']})"
-            for subject in a["subjects"]:
-                kind, _, value = subject.partition(":")
-                if kind == "address" and self.plan.playbook.get("block_attacker"):
-                    if blocked is None:
-                        blocked = set(self.controls.call("gateway", "status")["blocks"])
-                    if f"address:{value}" not in blocked:
-                        done = self.request("block_indicator", {"target": value, "reason": reason}, "soc playbook", a["severity"], a["campaign"], a["id"])
-                        if done["outcome"] == "done":
-                            blocked.add(f"address:{value}")
-                elif kind == "user" and self.plan.playbook.get("lock_taken_over_account"):
-                    if locked is None:
-                        locked = set(self.controls.call("portal", "status")["locked"])
-                    if value not in locked and not self._reset_after(a["campaign"], value, a.get("last_time") or ""):
-                        done = self.request("disable_account", {"target": value, "reason": reason}, "soc playbook", a["severity"], a["campaign"], a["id"])
-                        if done["outcome"] == "done":
-                            locked.add(value)
-            if self.plan.playbook.get("defend_by_attack_type"):
-                try:
-                    self._defend(a)
-                except ControlError:  # a service did not answer: the record shows what ran; the next alerts carry on
-                    self.errors += 1
+            verdict = self.verifier.judge(a) if self.verifier is not None else None
+            if verdict and verdict["verdict"] != "real":
+                # Not clear enough to act on. The Verifier keeps judging it and releases it the moment it is real.
+                self.verifier.hold(a["id"])
+                why = "; ".join(r["text"] for r in verdict["reasons"][1:4]) or verdict["reasons"][0]["text"]
+                self._record("soc verifier", "hold_response", a["id"], {}, f"{a['rule']} {a['name']}", "not needed", "held",
+                             f"Rated {verdict['verdict'].replace('_', ' ')} ({verdict['confidence']} of 100), so nothing was blocked. {why}"[:1000],
+                             a["campaign"], a["id"])
+            else:
+                self._respond(a)
             with self.store.lock, self.store.db:
                 self._set_state("last_alert", str(a["number"]))
         return len(alerts)
+
+    def respond_now(self, alert: dict[str, Any], why: str) -> None:
+        """Run the playbook for an alert that was held and is now rated real."""
+        self._record("soc verifier", "release_response", alert["id"], {}, why, "not needed", "done", "The playbook runs for this alert now.",
+                     alert.get("campaign"), alert["id"])
+        try:
+            self._respond(alert)
+        except Exception:  # noqa: BLE001  recorded as an error; the alert stays visible on the Signals page
+            self.errors += 1
+
+    def _respond(self, a: dict[str, Any]) -> None:
+        blocked, locked = None, None
+        reason = f"{a['id']} {a['rule']} {a['name']} ({a['severity']})"
+        for subject in a["subjects"]:
+            kind, _, value = subject.partition(":")
+            if kind == "address" and self.plan.playbook.get("block_attacker"):
+                if blocked is None:
+                    blocked = set(self.controls.call("gateway", "status")["blocks"])
+                if f"address:{value}" not in blocked:
+                    done = self.request("block_indicator", {"target": value, "reason": reason}, "soc playbook", a["severity"], a["campaign"], a["id"])
+                    if done["outcome"] == "done":
+                        blocked.add(f"address:{value}")
+            elif kind == "user" and self.plan.playbook.get("lock_taken_over_account"):
+                if locked is None:
+                    locked = set(self.controls.call("portal", "status")["locked"])
+                if value not in locked and not self._reset_after(a["campaign"], value, a.get("last_time") or ""):
+                    done = self.request("disable_account", {"target": value, "reason": reason}, "soc playbook", a["severity"], a["campaign"], a["id"])
+                    if done["outcome"] == "done":
+                        locked.add(value)
+        if self.plan.playbook.get("defend_by_attack_type"):
+            try:
+                self._defend(a)
+            except ControlError:  # a service did not answer: the record shows what ran; the next alerts carry on
+                self.errors += 1
+
+    # --- Limits on the SOC itself ---
+
+    def kill_switch(self) -> dict[str, Any] | None:
+        with self.store.lock:
+            raw = self._state("kill_switch")
+        value = json.loads(raw) if raw else None
+        return value if value and value.get("on") else None
+
+    def set_kill_switch(self, on: bool, reason: str = "") -> dict[str, Any]:
+        """A person stops, or allows again, every automatic change. While it is on, the SOC still detects, judges and asks."""
+        value = {"on": on, "time": stamp(), "reason": reason[:200]}
+        with self.store.lock, self.store.db:
+            self._set_state("kill_switch", json.dumps(value))
+        self._record("person", "kill_switch_on" if on else "kill_switch_off", "automatic response", {}, reason[:200], "person", "done",
+                     "Every action that changes a system now waits for a person." if on else "The approved plan decides again.")
+        if not on:
+            self.release_waiting()
+        return value
+
+    def automatic_changes(self) -> int:
+        with self.store.lock:
+            return self.store.db.execute("SELECT COUNT(*) FROM actions WHERE approved_by = 'plan' AND outcome = 'done' AND time > ? "
+                                         "AND action != 'verify_repair'", (stamp(time.time() - WINDOW),)).fetchone()[0]
+
+    def undo(self, number: int) -> dict[str, Any]:
+        """A person takes back one action the SOC took. Recorded like every other action."""
+        with self.store.lock:
+            row = self.store.db.execute("SELECT * FROM actions WHERE number = ?", (number,)).fetchone()
+        if not row or row["outcome"] != "done" or row["action"] not in UNDO:
+            raise Refused("This action cannot be taken back here.")
+        action, target, reason = row["action"], row["target"], f"A person took back action {number} ({row['action']})."
+        started = time.perf_counter()
+        with self.busy:
+            try:
+                if action == "block_indicator":
+                    result = self._unblock(target, reason)
+                elif action == "block_behavior":
+                    self.controls.call("gateway", "limit", {"target": indicator(target), "per_minute": 0, "reason": reason})
+                    result = f"The speed limit on {indicator(target)} was removed."
+                elif action == "disable_account":
+                    self.controls.call("portal", "unlock_account", {"user": self._account(target), "reason": reason})
+                    result = f"{target} is unlocked. Its password is unchanged."
+                elif action == "force_recheck":
+                    result = self.controls.call("portal", "clear_recheck", {"user": self._account(target), "reason": reason})["result"]
+                else:
+                    result = self._reconnect(target, reason)
+                outcome = "done"
+            except Refused as e:
+                result, outcome = str(e), "refused"
+            except ControlError as e:
+                result, outcome = str(e), "failed"
+        self._record("person", "undo", target, {"number": str(number), "undone": action}, reason, "person", outcome, result, row["campaign"],
+                     row["alert"], None, round(1000 * (time.perf_counter() - started)))
+        return {"outcome": outcome, "result": result}
 
     def _defend(self, alert: dict[str, Any]) -> Defense:
         """The defense for the alert's attack type: each step checked against the plan, then the real repair checks. A failed check
@@ -666,8 +767,13 @@ class Responder:
                      "uploads": sorted(portal["uploads"]), "service_password_matches": portal["service_credential"] == records["service_credential"]}
         except ControlError as e:
             state = {"error": str(e)}
-        checks = {t: {"passed": self.last_check(t), "failed_in_a_row": self.failed_checks(t)} for t in ("portal", SERVICE_ACCOUNT)}
+        checks = {t: {"passed": self.check_result(t), "failed_in_a_row": self.failed_checks(t)} for t in ("portal", SERVICE_ACCOUNT)}
+        undone = {r["args"].get("number") for r in actions if r["action"] == "undo" and r["outcome"] == "done"}
+        for r in actions:
+            r["can_undo"] = UNDO.get(r["action"]) if r["outcome"] == "done" and str(r["number"]) not in undone else None
         return {"plan": {"text": self.plan.text, "sha256": self.plan.sha256, "approval": self.approval()}, "waiting": waiting,
+                "kill_switch": self.kill_switch(), "limits": {"automatic_changes": self.automatic_changes(), "max": MAX_AUTOMATIC,
+                                                              "window_minutes": WINDOW // 60},
                 "decided": decided, "actions": actions, "state": state, "checks": checks, "errors": self.errors,
                 "attack_types": self.attack_types(),
                 "running": bool(self.thread and self.thread.is_alive()),

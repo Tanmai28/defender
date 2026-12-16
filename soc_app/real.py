@@ -1,7 +1,7 @@
 """The agents' work on the real infrastructure: an environment that answers every tool from the real systems, and the
 desk that opens a case for an attack campaign.
 
-The agents and the runtime (soc_factory/soc.py) are the same as in the simulations, with the same rules: tools allowed
+The agents and the runtime (soc_factory/soc.py) keep their rules here: tools allowed
 by the charter only, evidence for every finding, approvals in code, no phase skipped, and a case that closes only when
 every repair check passes and nothing is still isolated or locked. Here, what may run without asking is decided by the
 response plan in soc_app/response.py, and a person answers everything else on the Response page.
@@ -61,9 +61,10 @@ class RealEnvironment:
     """What the runtime needs from an environment, answered by the real infrastructure, for one campaign's case."""
 
     def __init__(self, campaign: str, store: Store, detector: Detector, responder: Responder, stopped: threading.Event,
-                 note: Callable[[str], None] = lambda text: None):
+                 note: Callable[[str], None] = lambda text: None, parts: dict[str, Any] | None = None):
         self.campaign, self.store, self.detector, self.responder = campaign, store, detector, responder
         self.stopped, self.note = stopped, note
+        self.parts = parts or {}  # the SOC's other parts, when they run: verifier, behavior, predictor
         found = detector.campaign(campaign)
         if found is None:
             raise Refused(f"There is no campaign {campaign}.")
@@ -167,7 +168,25 @@ class RealEnvironment:
             rows = [dict(r) for r in self.store.db.execute("SELECT time, for, lesson FROM lessons ORDER BY number DESC LIMIT 20")]
         return rows or "No lessons recorded yet."
 
+    def _get_attack_paths(self) -> Any:
+        predictor = self.parts.get("predictor")
+        if not predictor:
+            return "The attack-path model is not running."
+        return predictor.paths_for_agents(self.campaign)
+
     # --- Monitor ---
+
+    def _get_entity_risk(self, name: str) -> Any:
+        behavior = self.parts.get("behavior")
+        if not behavior:
+            return "Behavior analytics is not running."
+        return behavior.entity(name.strip()[:80]) or "Nothing is known about this name."
+
+    def _get_verdicts(self) -> Any:
+        verifier = self.parts.get("verifier")
+        if not verifier:
+            return "The Verifier is not running."
+        return verifier.for_campaign(self.campaign) or "No verdicts yet."
 
     def _check_sensors(self) -> Any:
         return {"sensors": self.store.sensors(), "note": "Silent means no heartbeat for over 45 seconds: anything there would be missed."}

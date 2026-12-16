@@ -1,0 +1,141 @@
+// Signals: the pool of signals, how it narrows to the few that matter, and the Verifier's verdict on every alert with its reasons.
+// The verdict is worked out in code from stored events. A person can overrule it here; that is recorded.
+import { useState } from 'react'
+import { Icon } from './icons.jsx'
+import { clock, Empty, num, Off, pct, Rows, Sev, Stats, useAct, useLive, Verdict, words } from './ui.jsx'
+
+function Funnel({ f }) {
+  const steps = [
+    ['Events', f.events, 'everything the infrastructure logged'],
+    ['Signals', f.signals, 'events that are not routine traffic'],
+    ['Rule matches', f.matches, 'events that matched a detection rule'],
+    ['Alerts', f.alerts, 'matches joined into alerts'],
+    ['Real attacks', f.real, 'alerts the Verifier rated real'],
+    ['Campaigns', f.campaigns, 'alerts joined into attacks'],
+    ['Automatic actions', f.actions, 'changes the SOC made by itself'],
+  ]
+  return (
+    <ol className="funnel" aria-label="From events to action">
+      {steps.map(([label, value, note], i) => (
+        <li key={label}>
+          <small>{label}</small>
+          <b>{num(value)}</b>
+          <span>{note}</span>
+          {i > 0 && steps[i - 1][1] > 0 && <em>{value <= steps[i - 1][1] ? `${pct(100 * value / steps[i - 1][1], value / steps[i - 1][1] < 0.1 ? 2 : 0)} of the step before` : ''}</em>}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+function Alert({ a, act }) {
+  return (
+    <details className={`signal ${a.verdict ?? ''}`}>
+      <summary>
+        <span className="mono">{clock(a.last_time)}</span>
+        <span><b>{a.rule}</b> {a.name}<small>{a.key}{a.hits > 1 ? ` · ${num(a.hits)} matches` : ''}</small></span>
+        <Sev value={a.severity} />
+        <Verdict value={a.verdict} score={a.confidence} />
+        {a.held ? <span className="chip warn">response held</span> : <span />}
+      </summary>
+      <div className="signal-body">
+        <p>{a.explanation}</p>
+        <h4>Why the Verifier says so</h4>
+        {a.reasons.length ? (
+          <ul className="points">
+            {a.reasons.map((r, i) => <li key={i} className={r.points > 0 ? 'up' : r.points < 0 ? 'down' : ''}><b>{r.points > 0 ? `+${r.points}` : r.points}</b>{r.text}</li>)}
+          </ul>
+        ) : <p className="note">Not judged yet.</p>}
+        <p className="note">
+          Score {a.confidence ?? '–'} of 100. {a.first_verdict && a.first_verdict !== a.verdict ? `First rated ${words(a.first_verdict)}; changed ${a.changes} time(s) as more evidence came in. ` : ''}
+          {a.campaign && <>Part of <a className="text-link" href={`#/trajectory/${a.campaign}`}>{a.campaign}</a>. </>}
+          Technique {a.technique}.
+        </p>
+        <div className="controls">
+          <span className="note">Overrule the verdict:</span>
+          <button className="quiet" disabled={a.verdict === 'real'} onClick={() => act('signals/verdict', { alert: a.id, real: true },
+            `Rate ${a.id} as a real attack? The held response for it runs at once, within the approved plan.`)}>It is a real attack</button>
+          <button className="quiet" disabled={a.verdict === 'false_alarm'} onClick={() => act('signals/verdict', { alert: a.id, real: false },
+            `Rate ${a.id} as a false alarm? The SOC will not respond to it.`)}>It is a false alarm</button>
+        </div>
+      </div>
+    </details>
+  )
+}
+
+export function Signals() {
+  const [data, error, reload] = useLive('signals', 3000)
+  const [message, act] = useAct(reload)
+  const [tab, setTab] = useState('queue')
+  if (error) return <p role="alert">{error}</p>
+  if (!data) return <p role="status">Loading...</p>
+  if (!data.enabled) return <><header className="page-head"><h1>Signals</h1></header><Off what="The pool of signals" /></>
+  const f = data.funnel
+  const total = data.counts.real + data.counts.unsure + data.counts.false_alarm
+  const lists = { queue: data.queue, noise: data.noise, all: data.alerts }
+  return (
+    <>
+      <header className="page-head">
+        <h1><Icon name="funnel" size={26} />Signals</h1>
+        <p>Thousands of events become a few alerts, and the Verifier rates each alert: a real attack, not clear yet, or a false alarm. It
+          scores what the stored events show about the source: a known customer with a long history, or an address that scans, guesses
+          and touches decoys. The SOC responds at once only to real attacks. For an unclear one it asks the application's owner first.</p>
+      </header>
+      {message && <p role="status" className="note">{message}</p>}
+      <Stats items={[
+        ['Real attacks', num(data.counts.real), `score ${data.thresholds.real_from} or above`, data.counts.real ? 'bad' : ''],
+        ['Not clear yet', num(data.counts.unsure), 'the owner is asked; the response waits', data.counts.unsure ? 'warn' : ''],
+        ['False alarms', num(data.counts.false_alarm), `score ${data.thresholds.false_up_to} or below; no response`, 'good'],
+        ['Kept away from analysts', total ? pct(100 * data.counts.false_alarm / total) : '–', 'share of alerts rated false alarm'],
+        ['Overruled by a person', num(data.overrides.length), 'recorded below'],
+      ]} />
+      {f && (
+        <section className="card">
+          <div className="card-head"><h2>From events to action</h2><small>last {f.minutes} minutes</small></div>
+          <Funnel f={f} />
+        </section>
+      )}
+      {f && (
+        <div className="cols">
+          <section className="card">
+            <div className="card-head"><h2>The pool of signals, by source</h2><small>events, last {f.minutes} minutes</small></div>
+            {f.sources.length
+              ? <Rows rows={f.sources.map((s) => ({ label: s.component, sub: `${num(s.signals ?? 0)} signals`, value: s.events }))} />
+              : <Empty>No events in this window.</Empty>}
+          </section>
+          <section className="card">
+            <div className="card-head"><h2>The signals themselves</h2><small>not routine traffic, most frequent first</small></div>
+            {f.kinds.length
+              ? <Rows rows={f.kinds.slice(0, 12).map((k) => ({ label: words(k.kind), sub: k.component, value: k.count }))} />
+              : <Empty>Only routine traffic in this window.</Empty>}
+          </section>
+        </div>
+      )}
+      <section className="card">
+        <div className="card-head">
+          <h2>Alerts and their verdicts</h2>
+          <small>{data.running ? 'the Verifier is running' : 'the Verifier is not running'}{data.errors ? ` · ${data.errors} errors` : ''}</small>
+        </div>
+        <div className="tabs">
+          <button aria-current={tab === 'queue' ? 'true' : undefined} onClick={() => setTab('queue')}>Focus on these ({data.queue.length})</button>
+          <button aria-current={tab === 'noise' ? 'true' : undefined} onClick={() => setTab('noise')}>False alarms ({data.noise.length})</button>
+          <button aria-current={tab === 'all' ? 'true' : undefined} onClick={() => setTab('all')}>All, newest first ({data.alerts.length})</button>
+        </div>
+        {lists[tab].length
+          ? <div className="signal-list">{lists[tab].map((a) => <Alert key={a.id} a={a} act={act} />)}</div>
+          : <Empty>{tab === 'queue' ? 'Nothing needs attention: no alert is rated real or unclear.' : tab === 'noise' ? 'No alert has been rated a false alarm.' : 'No rule has fired.'}</Empty>}
+      </section>
+      {data.overrides.length > 0 && (
+        <section className="card">
+          <div className="card-head"><h2>Verdicts a person overruled</h2></div>
+          <div className="table-wrap" tabIndex={0} role="region" aria-label="Overruled verdicts">
+            <table>
+              <thead><tr><th>Time (UTC)</th><th>Alert</th><th>Said</th><th>By</th><th>Note</th></tr></thead>
+              <tbody>{data.overrides.map((o) => <tr key={o.alert}><td className="short">{clock(o.time)}</td><td className="short">{o.alert}</td><td>{words(o.said)}</td><td>{o.by}</td><td>{o.note}</td></tr>)}</tbody>
+            </table>
+          </div>
+        </section>
+      )}
+    </>
+  )
+}

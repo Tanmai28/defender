@@ -61,12 +61,12 @@ def main() -> None:
     try:
         from infra.setup import default_settings, prepare
         from soc_app.server import App, Server
-        from soc_app.detection import Detector
-        from soc_app.real import CaseDesk
-        from soc_app.response import Controls, Responder
-        from soc_app.telemetry import Collector, Store, Telemetry
+        from soc_app.response import Controls
+        from soc_app.telemetry import Collector, Store
+        from soc_factory.llm import load_env
     except ModuleNotFoundError as e:
         raise SystemExit(f"Missing Python package '{e.name}'. Run: python -m pip install -r requirements.txt")
+    load_env()  # the AI provider's address, key and models, from .env
     settings = default_settings()
     if not args.no_infra:
         prepare(settings, reset=args.reset_infra)  # before the SOC starts, which needs the collector's token
@@ -81,13 +81,7 @@ def main() -> None:
                                   refused=lambda address, reason: server.record("collector_refused", address, reason=reason))
         except OSError:
             raise SystemExit(f"Port {settings.ports['collector']} for the log collector is in use, perhaps by an earlier start.")
-        detector = Detector(collector.store)
-        controls = Controls(settings.ports, settings.secrets["control"])
-        responder = Responder(collector.store, controls, detector=detector)
-        desk = CaseDesk(collector.store, detector, responder, app.start_real_case)
-        app.real_case_parts = {"store": collector.store, "detector": detector, "responder": responder, "folder": ROOT / "runs" / "real_cases",
-                               "finished": desk.finished}
-        app.telemetry = Telemetry(collector.store, collector, detector, responder, desk)
+        app.attach(collector.store, collector, Controls(settings.ports, settings.secrets["control"]), ROOT / "runs" / "real_cases")
         app.telemetry.start()
 
     infra = None

@@ -34,8 +34,10 @@ sub_agents:
   - name: identity_watcher
     title: Identity Watcher
     mission: Watches sign-ins, email and account changes.
-    tools: [search_logs, get_baseline]
+    tools: [search_logs, get_baseline, get_entity_risk]
     effort: low
     instructions: |
       Search for the account together with auth, then with email. Report first-time logons,
-      unusual places, failed attempts and new mail rules, with their times.
+      unusual places, failed attempts and new mail rules, with their times. Get the risk of the
+      account and of each address it signed in from, and report what was unusual and whether the
+      application's owner has confirmed any of it.

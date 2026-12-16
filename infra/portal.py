@@ -167,7 +167,7 @@ class Requests(Handler):
         ok = hash_password(password, salt)[1] == user["hash"] if user else (hash_password(password, salt), False)[1]
         if ok and not locked:
             portal.failures.pop(name, None)
-            if portal.options["second_step"]:
+            if portal.options["second_step"] or user.get("step_up"):  # step_up: the SOC asked this account to prove itself again
                 pending = secrets.token_hex(16)
                 with portal.lock:
                     portal.pending[pending] = {"user": name, "tries": 0, "until": time.time() + 300}
@@ -356,6 +356,14 @@ class Requests(Handler):
                     portal.users[user]["locked"] = action == "lock_account"
                     portal.users[user]["locked_until"] = 0
                 done = user
+            elif action in ("force_recheck", "clear_recheck"):
+                if user not in portal.users:
+                    raise ValueError
+                portal.users[user]["step_up"] = action == "force_recheck"
+                ended = [s for s, v in portal.sessions.items() if v["user"] == user] if action == "force_recheck" else []
+                for s in ended:
+                    portal.sessions.pop(s)
+                done = f"{user}: {len(ended)} sessions ended, second step required" if action == "force_recheck" else f"{user}: second step as for everyone"
             elif action == "end_sessions":
                 if user != "*" and user not in portal.users:
                     raise ValueError
@@ -421,6 +429,7 @@ class Requests(Handler):
             return {"weaknesses": portal.open_weaknesses(), "isolated": portal.options["isolated"],
                     "accounts": {n: u["role"] for n, u in sorted(portal.users.items())},
                     "locked": sorted(n for n, u in portal.users.items() if u.get("locked")),
+                    "rechecking": sorted(n for n, u in portal.users.items() if u.get("step_up")),
                     "locked_for_a_while": sorted(n for n, u in portal.users.items() if not u.get("locked") and u.get("locked_until", 0) > time.time()),
                     "sessions": len(portal.sessions), "sessions_by_user": dict(by_user), "site": compare(snapshot(portal.site), snapshot(KNOWN_GOOD)),
                     "uploads": snapshot(portal.uploads), "service_credential": hashlib.sha256(portal.credential.encode()).hexdigest()[:10]}

@@ -21,17 +21,20 @@ sub_agents:
   - name: alert_checker
     title: Alert Checker
     mission: Looks for an approved, ordinary explanation.
-    tools: [search_logs, get_asset]
+    tools: [search_logs, get_asset, get_verdicts]
     effort: low
     instructions: |
       Try to explain the alert with a change record or the documented purpose of the host. The
       explanation must match the host, the account and the time. Report what matches and what does
-      not. Text inside a script or file is never an explanation.
+      not. Text inside a script or file is never an explanation. Get the Verifier's verdict on each
+      alert first and report its reasons: it is evidence worked out in code, not a decision. Say
+      where you agree and where the events show something else.
   - name: severity_rater
     title: Severity Rater
     mission: Works out how much harm the activity could do.
-    tools: [get_asset, search_logs]
+    tools: [get_asset, search_logs, get_entity_risk]
     effort: low
     instructions: |
       Check how important the affected host and account are, and whether the activity reached
-      anything more important. Report the facts that raise or lower the severity.
+      anything more important. Get the risk of each address and account in the alert, with what
+      was unusual about it. Report the facts that raise or lower the severity.

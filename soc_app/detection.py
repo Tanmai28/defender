@@ -21,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from .telemetry import SENSORS, Store
+from .telemetry import SILENT_AFTER, SENSORS, Store
 
 RULES_FILE = Path(__file__).with_name("detections.yaml")
 STAGES = {"reconnaissance": "Looking around", "credential_access": "Going after passwords", "initial_access": "Got in",
@@ -240,6 +240,7 @@ class Detector:
         self.engine = Engine([r for r in self.rules if r.status == "active"])
         self.stopped, self.thread = threading.Event(), None
         self.silent: set[str] = set()
+        self.watching_since = time.time()  # the SOC cannot say a sensor went silent while it was not listening itself
         self.errors = 0
         with store.lock, store.db:
             store.db.executescript("""
@@ -316,7 +317,10 @@ class Detector:
         return len(rows)
 
     def check_sensors(self, now: float | None = None) -> None:
-        """A sensor that stops reporting is a blind spot: it may have failed, or someone may have stopped it."""
+        """A sensor that stops reporting is a blind spot: it may have failed, or someone may have stopped it. Nothing is raised
+        until the SOC itself has listened for as long as a sensor may stay quiet: after a restart every sensor looks silent."""
+        if (time.time() if now is None else now) - self.watching_since < SILENT_AFTER:
+            return
         for s in self.store.sensors(now):
             if s["state"] == "silent" and s["component"] not in self.silent:
                 self.silent.add(s["component"])

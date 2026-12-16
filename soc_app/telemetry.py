@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 # Every part of the infrastructure that writes a log, and those expected to report that they are alive.
-COMPONENTS = {"gateway", "gateway_admin", "portal", "records", "decoys", "host_sensor", "shipper"}
+# soc: the SOC's own front door. wazuh: alerts of the open-source SIEM, stored by soc_app/wazuh.py.
+COMPONENTS = {"gateway", "gateway_admin", "portal", "records", "decoys", "host_sensor", "shipper", "soc", "wazuh"}
 SENSORS = {"gateway": "Gateway", "portal": "Customer Portal", "records": "Records/Payments API", "decoys": "Decoy ports",
            "host_sensor": "Host sensor (Portal files)", "shipper": "Log shipper"}
 SILENT_AFTER = 45     # seconds without a heartbeat before a sensor counts as silent: three missed reports
@@ -197,28 +198,29 @@ class Delivery(BaseHTTPRequestHandler):
 
 
 class Telemetry:
-    """The store, the collector and detection together, as the SOC application uses them."""
+    """The store and everything that works on it, as the SOC application uses them. Each part is optional, so a test can
+    run the few it needs."""
 
-    def __init__(self, store: Store, collector: Collector | None = None, detector: Any = None, responder: Any = None, desk: Any = None):
+    ORDER = ("wazuh", "detector", "verifier", "behavior", "responder", "predictor", "desk", "supervisor")  # started in this order, stopped in reverse
+
+    def __init__(self, store: Store, collector: Collector | None = None, detector: Any = None, responder: Any = None, desk: Any = None,
+                 **more: Any):
         self.store, self.collector, self.detector, self.responder, self.desk = store, collector, detector, responder, desk
+        self.verifier, self.behavior, self.predictor = more.get("verifier"), more.get("behavior"), more.get("predictor")
+        self.metrics, self.arena, self.supervisor, self.activity = more.get("metrics"), more.get("arena"), more.get("supervisor"), more.get("activity")
+        self.dataset, self.wazuh = more.get("dataset"), more.get("wazuh")
 
     def start(self) -> None:
         if self.collector:
             threading.Thread(target=self.collector.serve_forever, daemon=True).start()
-        if self.detector:
-            self.detector.start()
-        if self.responder:
-            self.responder.start()
-        if self.desk:
-            self.desk.start()
+        for name in self.ORDER:
+            if part := getattr(self, name):
+                part.start()
 
     def stop(self) -> None:
-        if self.desk:
-            self.desk.stop()
-        if self.responder:
-            self.responder.stop()
-        if self.detector:
-            self.detector.stop()
+        for name in reversed(self.ORDER):
+            if part := getattr(self, name):
+                part.stop()
         if self.collector:
             self.collector.shutdown()
             self.collector.server_close()
@@ -226,4 +228,5 @@ class Telemetry:
 
     def overview(self) -> dict[str, Any]:
         return {"enabled": self.collector is not None, "sensors": self.store.sensors(), **self.store.summary(),
-                "collector_port": self.collector.server_port if self.collector else None}
+                "collector_port": self.collector.server_port if self.collector else None,
+                "siem": self.wazuh.overview() if self.wazuh else None}

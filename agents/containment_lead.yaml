@@ -28,12 +28,14 @@ sub_agents:
       compromised. In the reason, say what will stop working. Report what was approved and denied.
   - name: account_protector
     title: Account Protector
-    mission: Disables accounts the attacker may be using.
-    tools: [get_asset, disable_account]
+    mission: Disables accounts the attacker may be using, or makes them prove who they are.
+    tools: [get_asset, disable_account, force_recheck]
     effort: low
     instructions: |
       Check whose account it is and whether systems depend on it, then request that it be disabled.
-      Say in the reason what the person will not be able to do until it is reset.
+      Say in the reason what the person will not be able to do until it is reset. When it is not
+      certain that the attacker has the account, request a forced re-check instead: the owner can
+      still work after the second sign-in step, and a stolen password alone no longer signs in.
   - name: network_protector
     title: Network Protector
     mission: Blocks the attacker's addresses.

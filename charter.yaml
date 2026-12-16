@@ -40,7 +40,7 @@ capabilities:
   - id: exposure_management
     phase: identify
     outcome: Known weak points around those assets, and earlier lessons about them, are listed.
-    tools: [list_weaknesses, get_asset, get_lessons]
+    tools: [list_weaknesses, get_asset, get_lessons, get_attack_paths]
   - id: sensor_health
     phase: monitor
     outcome: Blind spots, where an attack would not be seen, are known.
@@ -48,11 +48,11 @@ capabilities:
   - id: signal_monitoring
     phase: monitor
     outcome: Signals around the alert are gathered from every source and compared with normal behavior.
-    tools: [search_logs, get_baseline]
+    tools: [search_logs, get_baseline, get_entity_risk]
   - id: triage
     phase: detect
     outcome: The alert is judged benign, suspicious or malicious, with a severity.
-    tools: [search_logs, get_asset]
+    tools: [search_logs, get_asset, get_verdicts, get_entity_risk]
   - id: investigation
     phase: detect
     outcome: The timeline, root cause and every affected host and account are established.
@@ -60,15 +60,15 @@ capabilities:
   - id: threat_hunting
     phase: detect
     outcome: Indicators are explained, and related activity that raised no alert is found or ruled out.
-    tools: [lookup_indicator, search_logs, find_persistence, get_process_tree]
+    tools: [lookup_indicator, search_logs, find_persistence, get_process_tree, get_entity_risk]
   - id: containment
     phase: protect
     outcome: Compromised hosts, accounts and attacker addresses can do no more harm.
-    tools: [get_asset, isolate_host, disable_account, block_indicator]
+    tools: [get_asset, isolate_host, disable_account, block_indicator, force_recheck]
   - id: hardening
     phase: protect
     outcome: The weak points and behavior this attack uses are closed wherever it has not reached.
-    tools: [list_weaknesses, close_weakness, block_behavior]
+    tools: [list_weaknesses, close_weakness, block_behavior, get_attack_paths]
   - id: recovery
     phase: heal
     outcome: Malware, persistence and stolen credentials are removed from everything affected.

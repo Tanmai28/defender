@@ -4,7 +4,7 @@ import { api } from './store.js'
 
 const STATE = { reporting: 'done', silent: 'failed', 'never seen': '' } // colors from the existing status styles
 const seconds = (s) => (s === null ? 'never' : s < 2 ? 'just now' : `${s.toLocaleString('en-US')} s ago`)
-const COMPONENTS = ['gateway', 'gateway_admin', 'portal', 'records', 'decoys', 'host_sensor', 'shipper']
+const COMPONENTS = ['gateway', 'gateway_admin', 'portal', 'records', 'decoys', 'host_sensor', 'shipper', 'soc', 'wazuh']
 
 function useEvery(ms, load, deps) {
   useEffect(() => {
@@ -56,6 +56,43 @@ function Kinds({ overview }) {
           </table>
         </div>
       ) : <p className="note">Nothing yet.</p>}
+    </section>
+  )
+}
+
+/** The open-source SIEM (Wazuh) as a source of signals. Shows only what the adapter really read; says so when there is no Wazuh. */
+function Siem({ siem }) {
+  if (!siem) return null
+  const levels = ['critical', 'high', 'medium', 'low']
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Open-source SIEM: Wazuh</h2>
+        <span className={`status ${siem.exists ? 'done' : ''}`}><i />{siem.exists ? 'Connected' : 'Not connected'}</span></div>
+      {siem.exists ? (
+        <>
+          <p>A Wazuh manager reads the infrastructure's logs and raises alerts with its own rules. The SOC reads its alert file and stores each
+            alert of level {siem.min_level} or more as a signal from a second, independent sensor: rules DET-024 to DET-031 turn them into alerts,
+            and an attack that both see counts for more.</p>
+          <ul className="list">
+            <li><b>Alerts taken:</b> {siem.alerts.toLocaleString('en-US')}{siem.skipped ? `, ${siem.skipped.toLocaleString('en-US')} below level ${siem.min_level} or not valid` : ''}</li>
+            <li><b>By Wazuh's own rating:</b> {levels.filter((l) => siem.by_severity[l]).map((l) => `${siem.by_severity[l].toLocaleString('en-US')} ${l}`).join(', ') || 'none yet'}</li>
+            <li><b>Last alert:</b> {siem.last ? `${siem.last.slice(0, 19).replace('T', ' ')} UTC` : 'none yet'}; the file last changed {siem.file_changed_s ?? '?'} s ago</li>
+          </ul>
+          {siem.rules.length > 0 && (
+            <div className="table-wrap" tabIndex={0} role="region" aria-label="Wazuh rules that fired">
+              <table>
+                <thead><tr><th>Wazuh rule</th><th>Level</th><th>What it says</th><th>Alerts</th><th>Last (UTC)</th></tr></thead>
+                <tbody>{siem.rules.map((r) => <tr key={r.rule}><td>{r.rule}</td><td>{r.level}</td><td>{r.description}</td><td>{r.count.toLocaleString('en-US')}</td><td>{(r.last ?? '').slice(11, 19)}</td></tr>)}</tbody>
+              </table>
+            </div>
+          )}
+        </>
+      ) : (
+        <p>No Wazuh alert file was found, so nothing from a SIEM is shown or counted. Start the manager with the files in
+          {' '}<code>infra/wazuh</code> (Docker), or set <code>WAZUH_ALERTS_FILE</code> in <code>.env</code> to an existing manager's <code>alerts.json</code>. The SOC's own sensors
+          and rules work without it.</p>
+      )}
+      <p className="note">Looking for <span className="mono">{siem.file}</span>{siem.running ? '' : '. The reader is not running.'}{siem.errors ? ` ${siem.errors} rounds failed and were tried again.` : ''}</p>
     </section>
   )
 }
@@ -116,7 +153,7 @@ export function Telemetry() {
   return (
     <>
       <header className="page-head">
-        <h1>Telemetry</h1>
+        <h1>Security Observability</h1>
         <p>Real events from the company infrastructure on this computer: the gateway, the Customer Portal, the Records/Payments API, the decoy ports
           and the host sensor. A shipper sends each log to the SOC with a token, and the SOC stores every event once.</p>
       </header>
@@ -125,6 +162,7 @@ export function Telemetry() {
       {overview?.enabled && (
         <>
           <Sensors overview={overview} />
+          <Siem siem={overview.siem} />
           <Kinds overview={overview} />
           <Events />
         </>

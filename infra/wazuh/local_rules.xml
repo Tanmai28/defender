@@ -1,0 +1,126 @@
+<!--
+  Wazuh rules for the Defender infrastructure's logs (runs/infra/logs/*.jsonl, one JSON object per line).
+  Wazuh's JSON decoder gives each field of a line its own name: component, kind, client_address, username and so on.
+  The group stage_... tells the SOC how far an attack has got (soc_app/wazuh.py). Rule ids 100000 to 120000 are for users.
+  Text in the logs can be written by an attacker. These rules compare it; they never run it.
+-->
+<group name="defender,">
+
+  <!-- Every line of the infrastructure's logs. Level 0: recognised, never an alert by itself. -->
+  <rule id="100100" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="component">^gateway$|^gateway_admin$|^portal$|^records$|^decoys$|^host_sensor$|^shipper$</field>
+    <description>Defender infrastructure event.</description>
+  </rule>
+
+  <rule id="100110" level="12">
+    <if_sid>100100</if_sid>
+    <field name="kind">^decoy_touched$</field>
+    <description>Decoy page $(decoy) opened by $(client_address). No customer has a reason to.</description>
+    <mitre><id>T1595.003</id></mitre>
+    <group>stage_reconnaissance,</group>
+  </rule>
+
+  <rule id="100111" level="12">
+    <if_sid>100100</if_sid>
+    <field name="kind">^decoy_port_touched$</field>
+    <description>Decoy port touched by $(client_address).</description>
+    <mitre><id>T1046</id></mitre>
+    <group>stage_reconnaissance,</group>
+  </rule>
+
+  <rule id="100112" level="13">
+    <if_sid>100100</if_sid>
+    <field name="kind">^decoy_credential_used$</field>
+    <description>A decoy login or key was used by $(client_address). It exists only where an attacker would find it.</description>
+    <mitre><id>T1552</id></mitre>
+    <group>stage_credential_access,</group>
+  </rule>
+
+  <rule id="100120" level="3">
+    <if_sid>100100</if_sid>
+    <field name="kind">^login_failure$</field>
+    <description>Portal sign-in failed for $(username).</description>
+    <group>authentication_failed,</group>
+  </rule>
+
+  <rule id="100121" level="10" frequency="8" timeframe="120">
+    <if_matched_sid>100120</if_matched_sid>
+    <same_field>client_address</same_field>
+    <description>Eight or more failed Portal sign-ins from $(client_address) in two minutes.</description>
+    <mitre><id>T1110</id></mitre>
+    <group>authentication_failures,stage_credential_access,</group>
+  </rule>
+
+  <rule id="100130" level="12">
+    <if_sid>100100</if_sid>
+    <field name="kind">^file_uploaded$</field>
+    <field name="script_like">^true$</field>
+    <description>A script was uploaded to the Portal by $(username).</description>
+    <mitre><id>T1505.003</id></mitre>
+    <group>stage_persistence,</group>
+  </rule>
+
+  <rule id="100131" level="13">
+    <if_sid>100100</if_sid>
+    <field name="kind">^file_uploaded$</field>
+    <field name="outside_upload_folder">^true$</field>
+    <description>An upload by $(username) was written outside the upload folder.</description>
+    <mitre><id>T1505.003</id></mitre>
+    <group>stage_persistence,</group>
+  </rule>
+
+  <rule id="100132" level="12">
+    <if_sid>100100</if_sid>
+    <field name="component">^host_sensor$</field>
+    <field name="kind">^file_created$|^file_changed$</field>
+    <field name="approved">^false$</field>
+    <description>A file among the Portal's own files was added or changed without an approved release: $(file)</description>
+    <mitre><id>T1505.003</id></mitre>
+    <group>stage_persistence,</group>
+  </rule>
+
+  <rule id="100140" level="8">
+    <if_sid>100100</if_sid>
+    <field name="kind">^debug_page_viewed$</field>
+    <description>The Portal's diagnostics page was opened by $(client_address). It shows the service password.</description>
+    <mitre><id>T1552.001</id></mitre>
+    <group>stage_credential_access,</group>
+  </rule>
+
+  <rule id="100150" level="7">
+    <if_sid>100100</if_sid>
+    <field name="component">^records$</field>
+    <field name="kind">^auth_failure$</field>
+    <description>The Records API refused a call from $(client_address): wrong service password.</description>
+    <mitre><id>T1550.001</id></mitre>
+    <group>stage_lateral_movement,</group>
+  </rule>
+
+  <rule id="100151" level="12">
+    <if_sid>100100</if_sid>
+    <field name="component">^records$</field>
+    <field name="kind">^records_read$</field>
+    <field name="via">^gateway$</field>
+    <description>Customer records were read through the gateway by $(client_address). Only the Portal calls the Records API.</description>
+    <mitre><id>T1550.001</id></mitre>
+    <group>stage_lateral_movement,</group>
+  </rule>
+
+  <rule id="100160" level="12">
+    <if_sid>100100</if_sid>
+    <field name="kind">^bypass_attempt$</field>
+    <description>A service was called around the gateway by $(client_address).</description>
+    <mitre><id>T1599</id></mitre>
+    <group>stage_defense_evasion,</group>
+  </rule>
+
+  <rule id="100161" level="13">
+    <if_sid>100100</if_sid>
+    <field name="kind">^control_refused$</field>
+    <description>A call to the security controls without the SOC's token, from $(client_address).</description>
+    <mitre><id>T1562</id></mitre>
+    <group>stage_defense_evasion,</group>
+  </rule>
+
+</group>

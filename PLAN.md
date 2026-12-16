@@ -15,15 +15,15 @@ scoreboard proves it.
 | # | Phase | Status |
 |---|---|---|
 | 0 | Foundation: local git, any LLM provider (`.env`), pacing and token metering, `--listen`, `setup.ps1`, `ATTACKER_CONTRACT.md` | done |
-| 1 | Remove the simulations; one live path; every agent step stored for the Agents page; new UI shell | |
-| 2 | Pool of signals: Wazuh (Docker) + adapter, `source` on every event, observability, the SOC's own logs, hash-chained events, retention | |
-| 3 | Against an agentic attacker: fingerprints, virtual patching, long-window risk, noise-flood and prompt-injection detection | |
-| 4 | Real or fake: Verifier with reasons, risk-based focus queue, UEBA on real traffic, owner and user force-checks (answered in the SOC; phone delivery by the user) | |
-| 5 | Prediction: live attack graph, next-stage predictor with measured hit rate, pre-hardening, decoys created during an attack, approved self-scan | |
-| 6 | Agents creating agents: Supervisor, gap detection, authoring agent (agent + rule + virtual patch), replay, probation, scorecards, retirement; a live factory build of the team | |
-| 7 | Governance: kill switch, change limits, undo, roles and two-person approval, business impact before acting, deadlines, LLM budget | |
-| 8 | Arena: rounds, ground-truth upload, scorer, metrics, round 1 vs round 2 | |
-| 9 | Reporting: incident report, STIX indicators, Sigma rules, README, architecture, demo script | |
+| 1 | Remove the simulations; one live path; every agent step stored for the Agents page; new UI shell | done |
+| 2 | Pool of signals: Wazuh (Docker) + adapter, `source` on every event, observability, the SOC's own logs, hash-chained events, retention | part. Done: the Wazuh adapter, its rules and configuration (the manager has not been run yet), observability with the silent-sensor alert, the SOC's own front door as a source. Not built: a `source` field, hash-chained events, retention |
+| 3 | Against an agentic attacker: fingerprints, virtual patching, long-window risk, noise-flood and prompt-injection detection | part. Done: risk that builds and fades over hours, the gateway's client id beside the address. Not built: virtual patching, noise-flood and prompt-injection detection |
+| 4 | Real or fake: Verifier with reasons, risk-based focus queue, UEBA on real traffic, owner and user force-checks (answered in the SOC; phone delivery by the user) | done |
+| 5 | Prediction: live attack graph, next-stage predictor with measured hit rate, pre-hardening, decoys created during an attack, approved self-scan | part. Done: the graph, the predictor and its accuracy, hardening in advance. Not built: decoys created during an attack, the self-scan |
+| 6 | Agents creating agents: Supervisor, gap detection, authoring agent (agent + rule + virtual patch), replay, probation, scorecards, retirement; a live factory build of the team | part. Done: the Supervisor, gaps, authoring of agents and rules, replay, scorecards, retirement, all tested with scripted model replies. Not done: a run on a live model, virtual patches, probation |
+| 7 | Governance: kill switch, change limits, undo, roles and two-person approval, business impact before acting, deadlines, LLM budget | part. Not built: roles and two-person approval |
+| 8 | Arena: rounds, ground-truth upload, scorer, metrics, round 1 vs round 2 | done. Not yet run against the teammate's attacker |
+| 9 | Reporting: incident report, STIX indicators, Sigma rules, README, architecture, demo script | part. Done: the report draft, STIX, Sigma, the labelled dataset, README with the architecture. Not written: the demo script |
 
 ## UI pages
 

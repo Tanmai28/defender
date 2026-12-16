@@ -1,9 +1,9 @@
-"""The web server: the built React files, plus a small JSON API.
+"""The web server: the built React files, plus a JSON API over the SOC's live parts.
 
-It uses only the Python standard library and listens on this computer only. Other programs on this
-computer can reach it too, so every API request needs a signed-in session: the person signs in with
-the link printed when the SOC starts. Requests that change anything must also come from the
-application's own page. The one exception is /ingest, for the simulated Live Defense.
+It uses only the Python standard library and listens on this computer only. Other programs on this computer can
+reach it too, so every API request needs a signed-in session: the person signs in with the link printed when the SOC
+starts. Requests that change anything must also come from the application's own page. Nothing here accepts events
+from outside: every event comes from the infrastructure's own logs, through the collector and its token.
 """
 
 import hmac
@@ -12,10 +12,12 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import sys
 import threading
 import time
 import urllib.error
+import uuid
 from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from http.cookies import CookieError, SimpleCookie
@@ -24,29 +26,23 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from soc_factory import llm as ai
 from soc_factory import notify
-from soc_factory.demo import SCRIPTS
-from soc_factory.llm import models as azure_models
 from soc_factory.orchestrator import MISSION, TITLE
-from soc_factory.tools import CATALOG, Environment, Refused
+from soc_factory.tools import CATALOG, Refused
 
-from .attack import SCENARIO
-from .live import LIVE, Full
+from . import state
 from .response import seconds
-from .runs import FACTORY, ROOT, Company, Run, Stopped
-from .specialists import NEEDS
+from .runs import FACTORY, ROOT, Company, Run
 from .telemetry import COMPONENTS, Telemetry
-from .usecases import USE_CASES
 
 DIST = ROOT / "web" / "dist"
-MAX_BODY, MAX_INGEST, MAX_RUNS, PAGE = 10_000, 50_000, 30, 100
+MAX_BODY, MAX_TRUTH, MAX_RUNS = 10_000, 2_100_000, 30
 SESSION = "soc_session"
 MAX_FAILED_SIGNINS = 20  # a minute; after that, sign-in pauses for a minute
-# Tables people may browse. `implants` and the answers stay out, as they would spoil the demo.
-TABLES = {"logs": "Log events", "assets": "Computers and accounts", "weaknesses": "Weaknesses", "detections": "Detection rules",
-          "indicators": "Threat intelligence"}
 POLICY = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
           "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+SUPERVISOR = ("Supervisor", "Watches every campaign for what the team is missing, and asks the factory's agents to fill each gap.")
 
 
 class BadRequest(Exception):
@@ -56,39 +52,143 @@ class BadRequest(Exception):
 class App:
     """What the API does, without the web part."""
 
-    def __init__(self, pace: float = 0.7, company: Company | None = None, phone_file: Path = ROOT / "local" / "ntfy.json",
+    def __init__(self, pace: float = 0, company: Company | None = None, phone_file: Path = ROOT / "local" / "ntfy.json",
                  telemetry: Telemetry | None = None):
         self.company, self.pace, self.phone_file, self.telemetry = company or Company(), pace, phone_file, telemetry
-        self.real_case_parts: dict[str, Any] = {}  # store, detector, responder, folder and finished, set where the SOC starts
+        self.real_case_parts: dict[str, Any] = {}  # what a run needs of the SOC: store, detector, responder and so on
         self.runs: OrderedDict[str, Run] = OrderedDict()
         self._lock = threading.Lock()
-        self._tables = {name: self._rows(name) for name in TABLES}
 
-    def _rows(self, name: str) -> list[dict[str, str]]:
-        table = self.company.data[name]
-        rows = [{"name": k, **v} for k, v in table.items()] if isinstance(table, dict) else table
-        return [{k: ", ".join(map(str, v)) if isinstance(v, list) else str(v) for k, v in row.items()} for row in rows]
+    # --- Putting the SOC together ---
+
+    def attach(self, store: Any, collector: Any, controls: Any, folder: Path) -> Telemetry:
+        """Build every live part of the SOC on one store, and connect them. Called once, where the SOC starts."""
+        from .activity import Activity
+        from .arena import Arena
+        from .dataset import Dataset
+        from .detection import Detector
+        from .metrics import Metrics
+        from .predict import Predictor
+        from .real import CaseDesk
+        from .response import Responder
+        from .supervisor import Supervisor
+        from .ueba import Behavior
+        from .verify import Verifier
+        from .wazuh import Wazuh
+
+        activity = Activity(store)
+        detector = Detector(store)
+        responder = Responder(store, controls, detector=detector)
+        behavior = Behavior(store, detector, responder)
+        verifier = Verifier(store, detector, responder, behavior)
+        responder.verifier = behavior.verifier = verifier
+        predictor = Predictor(store, detector, responder, verifier)
+        metrics = Metrics(store, detector, responder, verifier, behavior, predictor, activity)
+        arena = Arena(store, detector, metrics)
+        dataset = Dataset(store, folder.parent / "datasets")
+        wazuh = Wazuh(store)  # follows the SIEM's alert file when there is one; says so when there is none
+        desk = CaseDesk(store, detector, responder, self.start_real_case)
+        supervisor = Supervisor(store, detector, self.company, self.start_work, lambda: list(self.runs.values()), activity, metrics)
+        self.company.log = activity
+        if activity.llm not in ai.listeners:
+            ai.listeners.append(activity.llm)
+        self.real_case_parts = {"store": store, "detector": detector, "responder": responder, "folder": folder, "finished": desk.finished,
+                                "verifier": verifier, "behavior": behavior, "predictor": predictor, "metrics": metrics, "supervisor": supervisor}
+        self.telemetry = Telemetry(store, collector, detector, responder, desk, verifier=verifier, behavior=behavior, predictor=predictor,
+                                   metrics=metrics, arena=arena, supervisor=supervisor, activity=activity, dataset=dataset, wazuh=wazuh)
+        return self.telemetry
+
+    def part(self, name: str) -> Any:
+        found = self.telemetry and getattr(self.telemetry, name, None)
+        if not found:
+            raise BadRequest("This part of the SOC is not running. Start the SOC with the infrastructure: python run.py")
+        return found
+
+    def has(self, name: str) -> bool:
+        return bool(self.telemetry and getattr(self.telemetry, name, None))
+
+    # --- Overview ---
+
+    def models(self) -> dict[str, Any]:
+        try:
+            return ai.provider()
+        except (Exception, SystemExit):  # noqa: BLE001
+            return {"host": "", "agents": [], "reviewer": []}
 
     def overview(self) -> dict[str, Any]:
-        charter, data = self.company.charter, self.company.data
-        try:
-            live = list(dict.fromkeys(m.title or m.name for r in ("agents", "reviewer") for m in azure_models(r)))
-        except (Exception, SystemExit):
-            live = []
+        charter = self.company.charter
         return {
             "phases": [{"id": p.id, "title": p.title, "outcome": p.outcome} for p in charter.phases],
-            "use_cases": [{"id": u.id, "phase": u.phase, "title": u.title, "problem": u.problem, "agent": self.company.agents[u.agent].title,
-                           "options": u.options} for u in USE_CASES.values()],
-            "scenario": {"id": SCENARIO.id, "title": SCENARIO.title, "problem": SCENARIO.problem, "options": SCENARIO.options},
-            "live": {"id": LIVE.id, "title": LIVE.title, "problem": LIVE.problem, "options": LIVE.options},
-            "needs": [{"id": i, "title": n["plan"].title, "need": n["need"]} for i, n in NEEDS.items()],
             "agents": len(self.company.specs), "sub_agents": sum(len(s.sub_agents) for s in self.company.specs),
-            "phone": self.phone_file.exists(),
-            "alerts": [{"id": i, **a, "scripted": i in SCRIPTS} for i, a in Environment(data).alerts.items()],
-            "tables": [{"id": i, "title": t, "rows": len(self._tables[i])} for i, t in TABLES.items()],
-            "live_models": live,
+            "created_agents": len(self.company.repository.created), "phone": self.phone_file.exists(), "ai": self.models(),
             "telemetry": self.telemetry is not None,
+            "parts": {n: self.has(n) for n in ("detector", "responder", "verifier", "behavior", "predictor", "metrics", "arena", "supervisor", "desk")},
         }
+
+    def pulse(self) -> dict[str, Any]:
+        """A small live summary for the status strip and the Command Center, read from the SOC's own database. Event content is
+        untrusted: it is sent as data and shown as text."""
+        if self.telemetry is None:
+            return {"enabled": False}
+        t = self.telemetry
+        store, detector, responder = t.store, t.detector, t.responder
+        now = time.time()
+        rows = lambda sql, *args: [dict(r) for r in store.db.execute(sql, args)]  # noqa: E731
+        with store.lock:
+            out: dict[str, Any] = {
+                "enabled": True,
+                "events": store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+                "last_minute": store.db.execute("SELECT COUNT(*) FROM events WHERE received >= ?", (now - 60,)).fetchone()[0],
+                "recent": rows("SELECT id, time, component, kind, client_address, username, path, status FROM events WHERE kind != 'heartbeat' "
+                               "ORDER BY id DESC LIMIT 18"),
+                "per_minute": rows("SELECT CAST(received / 60 AS INTEGER) AS minute, COUNT(*) AS events FROM events WHERE received >= ? "
+                                   "AND kind != 'heartbeat' GROUP BY 1 ORDER BY 1", now - 30 * 60),
+            }
+            if detector:
+                out["alerts"] = store.db.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]
+                out["latest_alerts"] = rows("""SELECT a.id, a.rule, a.name, a.severity, a.stage, a.campaign, a.last_time, a.key, v.verdict, v.confidence
+                                               FROM alerts a LEFT JOIN verdicts v ON v.alert = a.id ORDER BY a.updated DESC LIMIT 8"""
+                                            if t.verifier else "SELECT id, rule, name, severity, stage, campaign, last_time, key FROM alerts "
+                                                               "ORDER BY updated DESC LIMIT 8")
+                out["campaigns"] = rows("SELECT id, severity, stages, status, last_time, first_time, alerts FROM campaigns WHERE status NOT IN ('joined', 'closed') "
+                                        "ORDER BY number DESC LIMIT 6")
+            if responder:
+                out["actions"] = rows("SELECT number, time, actor, action, target, outcome, approved_by FROM actions ORDER BY number DESC LIMIT 10")
+                out["waiting"] = store.db.execute("SELECT COUNT(*) FROM requests WHERE status = 'waiting'").fetchone()[0]
+            if t.verifier:
+                out["verdicts"] = {r[0]: r[1] for r in store.db.execute("SELECT verdict, COUNT(*) FROM verdicts GROUP BY verdict")}
+            if t.behavior:
+                out["checks_waiting"] = store.db.execute("SELECT COUNT(*) FROM checks WHERE status = 'waiting'").fetchone()[0]
+            if t.arena:
+                found = store.db.execute("SELECT id, name, started_at FROM rounds WHERE status = 'running'").fetchone()
+                out["round"] = {"id": found["id"], "name": found["name"], "seconds": round(now - found["started_at"])} if found else None
+        for c in out.get("campaigns", []):
+            c["stages"] = json.loads(c["stages"])
+        out["sensors"] = [{"component": s["component"], "title": s["title"], "state": s["state"]} for s in store.sensors()]
+        if responder:
+            out["plan_approved"] = responder.approval() is not None
+            out["kill_switch"] = bool(responder.kill_switch())
+            try:
+                out["blocked"] = len(responder.controls.call("gateway", "status")["blocks"])
+            except Exception:  # noqa: BLE001  the gateway may be restarting; the strip shows it as unknown
+                out["blocked"] = None
+        if t.predictor:
+            out["next"] = []
+            for c in out.get("campaigns", [])[:3]:
+                try:
+                    steps = t.predictor.next_steps(c["id"])[:1]
+                except Exception:  # noqa: BLE001
+                    steps = []
+                out["next"] += [{"campaign": c["id"], "title": s["title"], "probability": s["probability"]} for s in steps]
+        if t.activity:
+            out["agents_working"] = sorted(title for title, a in self.company.now().items() if a["state"] != "standby")
+            out["ai_last_hour"] = t.activity.spent()
+        recent = [c for c in out.get("campaigns", []) if c["last_time"] and now - seconds(c["last_time"]) < 30 * 60]
+        order = ("low", "medium", "high", "critical")
+        out["threat"] = max((c["severity"] for c in recent), key=order.index, default="calm")
+        return out
+
+    # --- Telemetry and detection ---
 
     def telemetry_overview(self) -> dict[str, Any]:
         if self.telemetry is None:
@@ -104,98 +204,224 @@ class App:
         number = lambda name: int(query[name]) if query.get(name, "").isdecimal() else 0  # noqa: E731
         return self.telemetry.store.search(query.get("q", "")[:200], component, kind, min(number("page"), 10_000), 100, number("after"))
 
-    def pulse(self) -> dict[str, Any]:
-        """A small live summary for the page's status strip and the Overview, read from the SOC's own database. Event content is
-        untrusted: it is sent as data and shown as text."""
-        if self.telemetry is None:
-            return {"enabled": False}
-        store, detector, responder = self.telemetry.store, self.telemetry.detector, self.telemetry.responder
-        now = time.time()
-        rows = lambda sql, *args: [dict(r) for r in store.db.execute(sql, args)]  # noqa: E731
-        with store.lock:
-            out: dict[str, Any] = {
-                "enabled": True,
-                "events": store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0],
-                "last_minute": store.db.execute("SELECT COUNT(*) FROM events WHERE received >= ?", (now - 60,)).fetchone()[0],
-                "recent": rows("SELECT id, time, component, kind, client_address, username, path, status FROM events WHERE kind != 'heartbeat' "
-                               "ORDER BY id DESC LIMIT 16"),
-            }
-            if detector:
-                out["alerts"] = store.db.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]
-                out["latest_alerts"] = rows("SELECT id, rule, name, severity, stage, campaign, last_time FROM alerts ORDER BY updated DESC LIMIT 6")
-                out["campaigns"] = rows("SELECT id, severity, stages, status, last_time FROM campaigns WHERE status NOT IN ('joined', 'closed') "
-                                        "ORDER BY number DESC LIMIT 5")
-            if responder:
-                out["actions"] = rows("SELECT number, time, actor, action, target, outcome, approved_by FROM actions ORDER BY number DESC LIMIT 8")
-                out["waiting"] = store.db.execute("SELECT COUNT(*) FROM requests WHERE status = 'waiting'").fetchone()[0]
-        for c in out.get("campaigns", []):
-            c["stages"] = json.loads(c["stages"])
-        out["sensors"] = [{"component": s["component"], "title": s["title"], "state": s["state"]} for s in store.sensors()]
-        if responder:
-            out["plan_approved"] = responder.approval() is not None
-            try:
-                out["blocked"] = len(responder.controls.call("gateway", "status")["blocks"])
-            except Exception:  # noqa: BLE001  the gateway may be restarting; the strip shows it as unknown
-                out["blocked"] = None
-        recent = [c for c in out.get("campaigns", []) if c["last_time"] and now - seconds(c["last_time"]) < 30 * 60]
-        order = ("low", "medium", "high", "critical")
-        out["threat"] = max((c["severity"] for c in recent), key=order.index, default="calm")
-        return out
-
-    def _detector(self) -> Any:
-        detector = self.telemetry and self.telemetry.detector
-        if not detector:
-            raise BadRequest("Detection is off. Start the SOC with the infrastructure: python run.py")
-        return detector
-
     def detection_overview(self) -> dict[str, Any]:
-        if not (self.telemetry and self.telemetry.detector):
+        if not self.has("detector"):
             return {"enabled": False}
-        return {"enabled": True, **self.telemetry.detector.overview()}
+        return {"enabled": True, **self.telemetry.detector.overview(), "coverage": self.telemetry.metrics.coverage() if self.has("metrics") else None}
 
     def detection_alerts(self, campaign: str, after: int) -> dict[str, Any]:
         """Alerts, newest first, each with the events that are its evidence."""
         if campaign and not re.fullmatch(r"CMP-\d{4,8}", campaign):
             raise BadRequest("No such campaign.")
-        detector = self._detector()
+        detector = self.part("detector")
         alerts = detector.alerts(campaign, after, 100 if campaign else 200)
         if campaign:
             for a in alerts:
                 a["events"] = detector.evidence(a["evidence"])
+        if self.has("verifier"):
+            for a in alerts:
+                a["verdict"] = self.telemetry.verifier.get(a["id"])
         return {"alerts": alerts}
 
     def detection_replay(self, rule: str) -> dict[str, Any]:
         try:
-            return self._detector().replay(rule[:20])
+            return self.part("detector").replay(rule[:20])
         except KeyError:
             raise BadRequest("No such rule.") from None
 
+    # --- Signals: the Verifier's verdicts and the focus queue ---
+
+    def signals(self) -> dict[str, Any]:
+        if not self.has("verifier"):
+            return {"enabled": False}
+        return {"enabled": True, **self.telemetry.verifier.overview(), "funnel": self.telemetry.metrics.funnel() if self.has("metrics") else None}
+
+    def say_verdict(self, body: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(body.get("alert"), str) or not re.fullmatch(r"AL-\d{6,9}", body["alert"]) or not isinstance(body.get("real"), bool):
+            raise BadRequest("Say which alert, and real: true or false.")
+        try:
+            return self.part("verifier").say(body["alert"], body["real"], "An analyst")
+        except KeyError:
+            raise BadRequest("No such alert.") from None
+
+    # --- Users and entities ---
+
+    def entities(self) -> dict[str, Any]:
+        if not self.has("behavior"):
+            return {"enabled": False}
+        return {"enabled": True, **self.telemetry.behavior.overview()}
+
+    def entity(self, name: str) -> dict[str, Any]:
+        found = self.part("behavior").entity(name[:80])
+        if found is None:
+            raise BadRequest("Nothing is known about this name.")
+        return found
+
+    def answer_check(self, ident: str, body: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(body.get("expected"), bool):
+            raise BadRequest("Say expected: true or false.")
+        try:
+            return self.part("behavior").answer(ident, body["expected"])
+        except Refused as e:
+            raise BadRequest(str(e)) from None
+
+    # --- Attack trajectory and prediction ---
+
+    def trajectory(self) -> dict[str, Any]:
+        if not self.has("predictor"):
+            return {"enabled": False}
+        return {"enabled": True, **self.telemetry.predictor.overview()}
+
+    def timeline(self, campaign: str) -> dict[str, Any]:
+        """Everything that happened in one campaign, in order: what the attacker did, what the SOC noticed, predicted and did."""
+        if not re.fullmatch(r"CMP-\d{4,8}", campaign):
+            raise BadRequest("No such campaign.")
+        store = self.part("detector").store
+        items: list[dict[str, Any]] = []
+        for a in state.rows(store, """SELECT a.id, a.rule, a.name, a.severity, a.stage, a.first_time, a.last_time, a.hits, a.explanation, a.created,
+                                             v.verdict, v.confidence FROM alerts a LEFT JOIN verdicts v ON v.alert = a.id WHERE a.campaign = ?""", campaign):
+            items.append({"time": a["first_time"], "type": "alert", "title": f"{a['rule']} {a['name']}", "text": a["explanation"], "severity": a["severity"],
+                          "stage": a["stage"], "id": a["id"], "verdict": a["verdict"], "confidence": a["confidence"], "hits": a["hits"]})
+        for r in state.rows(store, "SELECT time, actor, action, target, outcome, result, approved_by FROM actions WHERE campaign = ?", campaign):
+            items.append({"time": r["time"], "type": "action", "title": f"{r['action'].replace('_', ' ')} {r['target']}", "text": r["result"],
+                          "actor": r["actor"], "outcome": r["outcome"], "approved_by": r["approved_by"]})
+        if self.has("predictor"):
+            for p in state.rows(store, "SELECT time, step, probability, rank, status, basis, hardening FROM predictions WHERE campaign = ? AND rank <= 3",
+                                campaign):
+                from .predict import BY_ID
+                items.append({"time": p["time"], "type": "prediction", "title": f"Predicted next: {BY_ID[p['step']].title}", "text": p["basis"],
+                              "probability": p["probability"], "rank": p["rank"], "outcome": p["status"], "hardening": json.loads(p["hardening"] or "[]")})
+        if self.has("behavior"):
+            for c in state.rows(store, "SELECT created, question, status, answer, outcome, forced FROM checks WHERE campaign = ?", campaign):
+                items.append({"time": c["created"], "type": "check", "title": c["question"], "text": c["outcome"] or "", "outcome": c["answer"] or c["status"]})
+        if self.has("activity"):
+            for r in state.rows(store, "SELECT time, agent, sub_agent, kind, text FROM agent_activity WHERE campaign = ? AND kind IN ('report', 'handover') "
+                                "ORDER BY number LIMIT 200", campaign):
+                items.append({"time": r["time"], "type": "agent", "title": r["agent"], "text": r["text"], "outcome": r["kind"]})
+        return {"campaign": campaign, "items": sorted(items, key=lambda i: seconds(i["time"]))}
+
+    # --- Figures ---
+
+    def resilience(self, minutes: int) -> dict[str, Any]:
+        if not self.has("metrics"):
+            return {"enabled": False}
+        m = self.telemetry.metrics
+        return {"enabled": True, **m.resilience(minutes if minutes in (15, 60, 180, 720) else 60), "speed": m.speed(), "deadlines": m.deadlines()}
+
+    def evaluation(self) -> dict[str, Any]:
+        if not self.has("metrics"):
+            return {"enabled": False}
+        t = self.telemetry
+        return {"enabled": True, **t.metrics.overview(), "funnel_day": t.metrics.funnel(24 * 60), "arena": t.arena.overview() if t.arena else None,
+                "scorecards": self._scorecards()}
+
+    # --- What the SOC hands to others: the dataset, its rules as Sigma, a campaign's indicators and report ---
+
+    def dataset_overview(self) -> dict[str, Any]:
+        if not self.has("dataset"):
+            return {"enabled": False}
+        return {"enabled": True, **self.telemetry.dataset.overview()}
+
+    def dataset_build(self, body: dict[str, Any]) -> dict[str, Any]:
+        minutes, kind = body.get("minutes", 0), body.get("format", "jsonl")
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or not 0 <= minutes <= 7 * 24 * 60 or kind not in ("jsonl", "csv"):
+            raise BadRequest("Say minutes (0 for everything stored, a week at most) and format: jsonl or csv.")
+        try:
+            return self.part("dataset").build(minutes, kind)
+        except Refused as e:
+            raise BadRequest(str(e)) from None
+
+    def export(self, what: str, query: dict[str, str]) -> tuple[str, str, Any]:
+        """A file for the person to keep: its name, its type, and its content or where it is on disk."""
+        from . import exports
+        try:
+            if what == "dataset":
+                file = self.part("dataset").file(query.get("name", ""))
+                return file.name, "text/csv" if file.suffix == ".csv" else "application/x-ndjson", file
+            detector = self.part("detector")
+            if what == "sigma":
+                return "defender-soc-rules.sigma.yml", "text/yaml", exports.sigma(detector.rules).encode()
+            campaign = query.get("campaign", "")
+            if not re.fullmatch(r"CMP-\d{4,8}", campaign):
+                raise BadRequest("No such campaign.")
+            if what == "stix":
+                return f"{campaign}.stix.json", "application/json", json.dumps(exports.stix(detector.store, detector, campaign), indent=2).encode()
+            attackers = self.telemetry.metrics.attackers() if self.has("metrics") else set()
+            text = exports.report(detector.store, detector, campaign, self.telemetry.responder, attackers)
+            return f"{campaign}-incident-report.md", "text/markdown", text.encode()
+        except Refused as e:
+            raise BadRequest(str(e)) from None
+
+    def rounds(self, what: str, ident: str, body: dict[str, Any]) -> dict[str, Any]:
+        arena = self.part("arena")
+        try:
+            if what == "start":
+                return arena.start(str(body.get("name", ""))[:80])
+            if what == "end":
+                return arena.end(ident)
+            if not isinstance(body.get("text"), str):
+                raise BadRequest("Send the attacker's log as text.")
+            return arena.upload(ident, body["text"])
+        except Refused as e:
+            raise BadRequest(str(e)) from None
+
+    # --- Cases, agents and the factory ---
+
+    def _keep(self, run: Run) -> None:
+        for old in [i for i, r in self.runs.items() if not r.active][:max(0, len(self.runs) - MAX_RUNS + 1)]:
+            del self.runs[old]
+        if len(self.runs) >= MAX_RUNS:
+            raise BadRequest("Too many runs are open. Stop one first.")
+        self.runs[run.id] = run
+
+    def _phone(self) -> Any:
+        try:
+            return notify.load(self.phone_file, label="SOC")
+        except (ValueError, TypeError):
+            return None  # damaged phone settings must not stop the work
+
     def start_real_case(self, campaign: str) -> Run:
         """A run for a case on the real infrastructure. Called by the case desk, which checks the limits first."""
-        try:
-            phone = notify.load(self.phone_file, label="REAL")
-        except (ValueError, TypeError):
-            phone = None  # damaged phone settings must not stop a case; the Phone page says so
-        run = Run(self.company, "realcase", campaign, True, {}, 0, phone)
-        run.name, run.real = f"Real case {campaign}", dict(self.real_case_parts)
+        run = Run(self.company, "realcase", campaign, True, {}, self.pace, self._phone())
+        run.real = dict(self.real_case_parts)
         with self._lock:
-            for old in [i for i, r in self.runs.items() if not r.active][:max(0, len(self.runs) - MAX_RUNS + 1)]:
-                del self.runs[old]
-            self.runs[run.id] = run
+            self._keep(run)
         run.start()
         return run
 
+    def start_work(self, kind: str, target: str, options: dict[str, str]) -> Run:
+        """The factory's work: create an agent, or write a detection rule. One at a time, because it is billed."""
+        with self._lock:
+            if any(r.active and r.kind in ("agent", "rule") for r in self.runs.values()):
+                raise ValueError("The factory is already at work. Wait until it finishes, or stop it.")
+            run = Run(self.company, kind, target, True, options, self.pace, None)
+            run.real = dict(self.real_case_parts)
+            self._keep(run)
+        run.start()
+        return run
+
+    def start(self, body: dict[str, Any]) -> dict[str, str]:
+        """A person asks the factory for an agent, in their own words."""
+        if body.get("kind") != "agent" or not isinstance(body.get("target"), str) or not 20 <= len(body["target"].strip()) <= 600:
+            raise BadRequest("Describe what the team is missing in 20 to 600 characters.")
+        if self.has("activity") and self.telemetry.activity.over_budget():
+            raise BadRequest("The AI budget for this hour is used up.")
+        try:
+            return {"id": self.start_work("agent", body["target"].strip(), {"requested_by": "A person"}).id}
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+
     def cases_overview(self) -> dict[str, Any]:
-        desk = self.telemetry and self.telemetry.desk
-        if not desk:
+        if not self.has("desk"):
             return {"enabled": False}
-        return {"enabled": True, "live_models": self.overview()["live_models"], **desk.overview()}
+        desk = self.telemetry.desk
+        return {"enabled": True, "ai": self.models(), **desk.overview(),
+                "runs": [{"id": r.id, "name": r.name, "kind": r.kind, "status": r.status, "started": r.started, "campaign": r.campaign}
+                         for r in reversed(self.runs.values())]}
 
     def cases(self, what: str, body: dict[str, Any]) -> dict[str, Any]:
         """A person opens a case, or turns automatic cases on or off. Both start billed AI work."""
-        desk = self.telemetry and self.telemetry.desk
-        if not desk:
-            raise BadRequest("Cases on the real infrastructure need the infrastructure: python run.py")
+        desk = self.part("desk")
         try:
             if what == "open":
                 campaign = str(body.get("campaign", ""))
@@ -208,20 +434,77 @@ class App:
         except Refused as e:
             raise BadRequest(str(e)) from None
 
-    def _responder(self) -> Any:
-        responder = self.telemetry and self.telemetry.responder
-        if not responder:
-            raise BadRequest("Response is off. Start the SOC with the infrastructure: python run.py")
-        return responder
+    def supervisor(self) -> dict[str, Any]:
+        if not self.has("supervisor"):
+            return {"enabled": False}
+        return {"enabled": True, **self.telemetry.supervisor.overview()}
+
+    def supervise(self, what: str, body: dict[str, Any]) -> dict[str, Any]:
+        supervisor = self.part("supervisor")
+        if what == "auto":
+            if not isinstance(body.get("auto"), bool):
+                raise BadRequest("Say auto: true or false.")
+            return {"auto": supervisor.set_auto(body["auto"])["auto"]}
+        gap = body.get("gap")
+        if not isinstance(gap, str) or not re.fullmatch(r"[\w:/.-]{3,120}", gap):
+            raise BadRequest("Say which gap.")
+        if what == "dismiss":
+            supervisor.dismiss(gap)
+            return {"ok": True}
+        try:
+            return {"run": supervisor.fill(gap).id}
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+
+    def _scorecards(self) -> dict[str, Any]:
+        return self.telemetry.activity.scorecards() if self.has("activity") else {}
+
+    def agents(self) -> dict[str, Any]:
+        """Every agent: where it came from, what it may use, who it hands to, what it is doing now, and what it has really done."""
+        repo, now, cards = self.company.repository, self.company.now(), self._scorecards()
+        charter, made = repo.charter, {e["spec"]["name"]: e for e in repo.created}
+        idle = {"state": "standby", "helper": "", "text": "", "steps": 0, "where": "", "run": ""}
+        titles = {s.name: s.title for s in repo.specs}
+        show = lambda title: {"now": now.get(title, idle), "record": cards.get(title)}  # noqa: E731
+        return {
+            "phases": [{"id": p.id, "title": p.title, "outcome": p.outcome, "next": p.next} for p in charter.phases],
+            "orchestrator": {"title": TITLE, "mission": MISSION, **show(TITLE)},
+            "supervisor": {"title": SUPERVISOR[0], "mission": SUPERVISOR[1], **show(SUPERVISOR[0])},
+            "factory": [{"title": t, "mission": m, **show(t)} for t, m in FACTORY.items()],
+            "agents": [{"name": s.name, "title": s.title, "phase": charter.phase_of(s), "mission": s.mission, **show(s.title),
+                        "uses": [c.outcome for c in charter.capabilities if c.id in s.capabilities],
+                        "hands_to": [titles[h] for h in s.handoffs_to if h in titles],
+                        "created": {k: made[s.name].get(k) for k in ("need", "requested_by", "time", "gap", "models", "supports")} if s.name in made else None,
+                        "sub_agents": [{"title": x.title, "mission": x.mission,
+                                        "tools": [{"name": t, "use": CATALOG[t].description, "approval": CATALOG[t].needs_approval} for t in x.tools]}
+                                       for x in s.sub_agents]}
+                       for s in repo.specs],
+            "handovers": self.telemetry.activity.handovers() if self.has("activity") else [],
+            "activity": self.telemetry.activity.recent(60) if self.has("activity") else [],
+            "ai": {**self.models(), "usage": self.telemetry.activity.usage() if self.has("activity") else None},
+            "supervision": self.supervisor(),
+        }
+
+    def activity(self, after: int, run: str) -> dict[str, Any]:
+        if not self.has("activity"):
+            return {"rows": []}
+        return {"rows": self.telemetry.activity.recent(200, run if re.fullmatch(r"[0-9a-f]{32}", run) else "", after)}
+
+    def retire(self, body: dict[str, Any]) -> dict[str, bool]:
+        if not isinstance(body.get("name"), str) or not self.company.repository.retire(body["name"]):
+            raise BadRequest("Only agents that agents created can be removed.")
+        return {"ok": True}
+
+    # --- Response ---
 
     def response_overview(self) -> dict[str, Any]:
-        if not (self.telemetry and self.telemetry.responder):
+        if not self.has("responder"):
             return {"enabled": False}
         return {"enabled": True, **self.telemetry.responder.overview()}
 
     def response(self, what: str, body: dict[str, Any]) -> dict[str, Any]:
         """A person's decision on the Response page. Their explicit yes is the approval."""
-        responder = self._responder()
+        responder = self.part("responder")
         try:
             if what == "approve_plan":
                 return responder.approve_plan(str(body.get("sha256", "")))
@@ -230,38 +513,21 @@ class App:
                 return {"ok": True}
             if what == "act":
                 return responder.act(str(body.get("action", "")), body.get("args"))
+            if what == "kill":
+                if not isinstance(body.get("on"), bool):
+                    raise BadRequest("Say on: true or false.")
+                return responder.set_kill_switch(body["on"], str(body.get("reason", ""))[:200])
+            if what == "undo":
+                if type(body.get("number")) is not int:
+                    raise BadRequest("Say which action, by its number.")
+                return responder.undo(body["number"])
             if not isinstance(body.get("approve"), bool):
                 raise BadRequest("Say approve: true or false.")
             return responder.decide(what, body["approve"])
         except Refused as e:
             raise BadRequest(str(e)) from None
 
-    def repository(self) -> dict[str, Any]:
-        """Every agent, where it came from and what it is doing now."""
-        repo, now = self.company.repository, self.company.now()
-        charter, made = repo.charter, {e["spec"]["name"]: e for e in repo.created}
-        idle = {"state": "standby", "helper": "", "text": "", "steps": 0, "where": ""}
-        return {
-            "orchestrator": {"title": TITLE, "mission": MISSION, "now": now.get(TITLE, idle)},
-            "factory": [{"title": t, "mission": m, "now": now.get(t, idle)} for t, m in FACTORY.items()],
-            "agents": [{"name": s.name, "title": s.title, "phase": charter.phase_of(s), "mission": s.mission, "now": now.get(s.title, idle),
-                        "uses": [c.outcome for c in charter.capabilities if c.id in s.capabilities],
-                        "hands_to": [self.company.agents[h].title for h in s.handoffs_to if h in self.company.agents],
-                        "created": {k: made[s.name][k] for k in ("need", "requested_by", "time")} if s.name in made else None,
-                        "sub_agents": [{"title": x.title, "mission": x.mission,
-                                        "tools": [{"name": t, "use": CATALOG[t].description, "approval": CATALOG[t].needs_approval} for t in x.tools]}
-                                       for x in s.sub_agents]}
-                       for s in repo.specs]}
-
-    def incident(self, id: str) -> dict[str, Any]:
-        if (record := self.company.records.get(id)) is None:
-            raise BadRequest("There is no such record.")
-        return record
-
-    def retire(self, body: dict[str, Any]) -> dict[str, bool]:
-        if not isinstance(body.get("name"), str) or not self.company.repository.retire(body["name"]):
-            raise BadRequest("Only agents that agents created can be removed.")
-        return {"ok": True}
+    # --- Phone ---
 
     def phone_setup(self, body: dict[str, Any]) -> dict[str, str]:
         """Use the saved topic, or the one given, or make up a private one."""
@@ -277,7 +543,7 @@ class App:
         return {"topic": saved.topic, "server": saved.server}
 
     def phone_test(self) -> dict[str, bool]:
-        phone = notify.load(self.phone_file, label="DEMO")
+        phone = notify.load(self.phone_file, label="SOC")
         if phone is None:
             raise BadRequest("Set up phone alerts first.")
         try:
@@ -288,77 +554,12 @@ class App:
             raise BadRequest("The ntfy server could not be reached from this computer. A company network may be blocking it.")
         return {"ok": True}
 
-    def table(self, name: str, query: str, page: int) -> dict[str, Any]:
-        if name not in TABLES:
-            raise BadRequest("No such table.")
-        rows = self._tables[name]
-        words = query.lower().split()
-        found = [r for r in rows if all(w in " ".join(r.values()).lower() for w in words)]
-        return {"columns": list(dict.fromkeys(k for r in rows for k in r)), "total": len(found),
-                "rows": found[page * PAGE:(page + 1) * PAGE], "page_size": PAGE}
-
-    def start(self, body: dict[str, Any]) -> dict[str, str]:
-        kind, target, live, options = body.get("kind"), body.get("target"), body.get("live") is True, body.get("options") or {}
-        if not isinstance(target, str) or not isinstance(options, dict):
-            raise BadRequest("Not a valid request.")
-        if kind in ("usecase", "attack", "live"):
-            known_cases = {"usecase": USE_CASES, "attack": {SCENARIO.id: SCENARIO}, "live": {LIVE.id: LIVE}}[kind]
-            if target not in known_cases:
-                raise BadRequest("No such use case.")
-            known = known_cases[target].options
-            options = {n: options.get(n, o["default"]) for n, o in known.items()}
-            if any(not isinstance(v, str) or v not in known[n]["choices"] for n, v in options.items()):
-                raise BadRequest("Not a valid option.")
-        elif kind == "case":
-            if target not in Environment(self.company.data).alerts or not (live or target in SCRIPTS):
-                raise BadRequest("This alert can only run with live AI.")
-            options = {}
-        elif kind == "agent":
-            target = target.strip()
-            if target not in NEEDS and not (live and 20 <= len(target) <= 600):
-                raise BadRequest("Describe the need in 20 to 600 characters." if live else "Your own needs require live AI.")
-            if target in NEEDS and (there := self.company.repository.agent_for(target)):
-                raise BadRequest(f"{there.title} already fills this gap. Remove it first to create a new one.")
-            options = {}
-        else:
-            raise BadRequest("Not a valid request.")
-        try:
-            phone = notify.load(self.phone_file, label="DEMO") if body.get("phone") is True else None
-        except (ValueError, TypeError):
-            raise BadRequest("The saved phone settings are damaged. Set up phone alerts again.")
-        run = Run(self.company, kind, target, live, options, self.pace, phone)
-        with self._lock:
-            if kind in ("attack", "live") and any(r.kind == kind and r.active for r in self.runs.values()):
-                raise BadRequest("This is already running, perhaps in another window. Stop it first.")
-            # An agent may be created while an attack is going on. Otherwise one live run at a time, because they are billed.
-            if live and any(r.live and r.active and (r.kind == "agent") == (kind == "agent") for r in self.runs.values()):
-                raise BadRequest("A live AI run is still going. Stop it first, or wait until it finishes.")
-            for old in [i for i, r in self.runs.items() if not r.active][:max(0, len(self.runs) - MAX_RUNS + 1)]:
-                del self.runs[old]
-            if len(self.runs) >= MAX_RUNS:
-                raise BadRequest("Too many runs are open. Stop one first.")
-            self.runs[run.id] = run
-            run.start()
-        return {"id": run.id}
-
-    def ingest(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
-        """Activity from another program on this computer, such as attacker_console.py."""
-        run = next((r for r in list(self.runs.values()) if r.kind == "live" and r.active and r.defense), None)
-        if run is None:
-            return {"error": "Live Defense is not running. Start it in the application first."}, 503
-        try:
-            return run.defense.receive(body.get("events")), 200
-        except Stopped:
-            return {"error": "Live Defense was just stopped."}, 503
-        except Full:
-            return {"error": "Too much activity for one session."}, 429
-        except ValueError as e:
-            return {"error": str(e)}, 400
+    # --- Runs ---
 
     def events(self, id: str, after: int) -> dict[str, Any]:
         run = self._run(id)
         status = run.status  # read first, so a finished status never hides a later event
-        return {"status": status, "events": run.events[max(0, after):]}
+        return {"status": status, "name": run.name, "kind": run.kind, "events": run.events[max(0, after):]}
 
     def answer(self, id: str, body: dict[str, Any]) -> dict[str, bool]:
         if not isinstance(body.get("question"), str) or not isinstance(body.get("yes"), bool):
@@ -373,8 +574,15 @@ class App:
 
     def _run(self, id: str) -> Run:
         if id not in self.runs:
-            raise BadRequest("This run no longer exists. Start it again.")
+            raise BadRequest("This run no longer exists.")
         return self.runs[id]
+
+
+GET = {"/api/overview": "overview", "/api/pulse": "pulse", "/api/agents": "agents", "/api/telemetry": "telemetry_overview",
+       "/api/detection": "detection_overview", "/api/response": "response_overview", "/api/cases": "cases_overview", "/api/signals": "signals",
+       "/api/entities": "entities", "/api/trajectory": "trajectory", "/api/evaluation": "evaluation", "/api/supervisor": "supervisor",
+       "/api/dataset": "dataset_overview"}
+EXPORTS = {"/api/dataset/file": "dataset", "/api/export/sigma": "sigma", "/api/export/stix": "stix", "/api/export/report": "report"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -423,32 +631,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._sign_in(query)
         if url.path.startswith("/api/") and not self._signed_in():
             return self._not_signed_in(url.path)
-        if url.path == "/api/overview":
-            self._answer(app.overview)
-        elif url.path == "/api/repository":
-            self._answer(app.repository)
-        elif url.path == "/api/telemetry":
-            self._answer(app.telemetry_overview)
-        elif url.path == "/api/pulse":
-            self._answer(app.pulse)
+        if url.path in GET:
+            self._answer(getattr(app, GET[url.path]))
+        elif url.path in EXPORTS:
+            self._download(lambda: app.export(EXPORTS[url.path], query))
         elif url.path == "/api/telemetry/events":
             self._answer(lambda: app.telemetry_events(query))
-        elif url.path == "/api/detection":
-            self._answer(app.detection_overview)
         elif url.path == "/api/detection/alerts":
             self._answer(lambda: app.detection_alerts(query.get("campaign", ""), number("after")))
-        elif url.path == "/api/response":
-            self._answer(app.response_overview)
-        elif url.path == "/api/cases":
-            self._answer(app.cases_overview)
         elif url.path == "/api/detection/replay":
             self._answer(lambda: app.detection_replay(query.get("rule", "")))
-        elif url.path == "/api/incidents":
-            self._answer(lambda: {"incidents": app.company.records.all()})
-        elif m := re.fullmatch(r"/api/incidents/([\w-]{1,40})", url.path):
-            self._answer(lambda: app.incident(m[1]))
-        elif m := re.fullmatch(r"/api/data/(\w+)", url.path):
-            self._answer(lambda: app.table(m[1], query.get("q", "")[:200], number("page")))
+        elif url.path == "/api/entities/one":
+            self._answer(lambda: app.entity(query.get("name", "")))
+        elif url.path == "/api/trajectory/timeline":
+            self._answer(lambda: app.timeline(query.get("campaign", "")))
+        elif url.path == "/api/resilience":
+            self._answer(lambda: app.resilience(number("minutes")))
+        elif url.path == "/api/activity":
+            self._answer(lambda: app.activity(number("after"), query.get("run", "")))
         elif m := re.fullmatch(r"/api/runs/(\w+)", url.path):
             self._answer(lambda: app.events(m[1], number("after")))
         elif url.path.startswith("/api/"):
@@ -458,18 +658,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self.close_connection = True  # a refused request may leave an unread body behind
-        origin = self.headers.get("Origin")
-        # Programs send no Origin, but browsers always do. So other websites cannot post activity either.
-        program = origin is None and urlsplit(self.path).path == "/ingest"
-        if not self._ours() or not (program or origin in {f"http://{n}" for n in self.server.names}):
-            self.server.record("refused_request", self.client_address[0], path=urlsplit(self.path).path[:200], origin=(origin or "")[:100])
+        origin, path = self.headers.get("Origin"), urlsplit(self.path).path
+        # Browsers always send Origin with a POST, so other websites cannot change anything here.
+        if not self._ours() or origin not in {f"http://{n}" for n in self.server.names}:
+            self.server.record("refused_request", self.client_address[0], path=path[:200], origin=(origin or "")[:100])
             return self._json({"error": "Refused."}, 403)
-        if not program and not self._signed_in():
-            return self._not_signed_in(urlsplit(self.path).path)
+        if not self._signed_in():
+            return self._not_signed_in(path)
         if self.headers.get_content_type() != "application/json":
             return self._json({"error": "Send JSON."}, 415)
         size = self.headers.get("Content-Length", "")
-        if not size.isdecimal() or int(size) > (MAX_INGEST if program else MAX_BODY):
+        truth = re.fullmatch(r"/api/rounds/(R-\d{3,6})/truth", path)
+        if not size.isdecimal() or int(size) > (MAX_TRUTH if truth else MAX_BODY):
             return self._json({"error": "Too large."}, 413)
         try:
             body = json.loads(self.rfile.read(int(size)) or b"{}")
@@ -477,11 +677,8 @@ class Handler(BaseHTTPRequestHandler):
             body = None
         if not isinstance(body, dict):
             return self._json({"error": "Not valid JSON."}, 400)
-        app, path = self.server.app, urlsplit(self.path).path
-        if path == "/ingest":
-            reply, status = app.ingest(body)
-            self._json(reply, status)
-        elif path == "/api/runs":
+        app = self.server.app
+        if path == "/api/runs":
             self._answer(lambda: app.start(body))
         elif path == "/api/agents/retire":
             self._answer(lambda: app.retire(body))
@@ -489,11 +686,24 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(lambda: app.phone_setup(body))
         elif path == "/api/phone/test":
             self._answer(app.phone_test)
-        elif path in ("/api/response/plan/approve", "/api/response/plan/withdraw", "/api/response/act"):
-            what = {"/api/response/act": "act"}.get(path) or path.rsplit("/", 1)[1] + "_plan"
-            self._answer(lambda: app.response(what, body))
+        elif path in ("/api/response/plan/approve", "/api/response/plan/withdraw"):
+            self._answer(lambda: app.response(path.rsplit("/", 1)[1] + "_plan", body))
+        elif path in ("/api/response/act", "/api/response/kill", "/api/response/undo"):
+            self._answer(lambda: app.response(path.rsplit("/", 1)[1], body))
         elif path in ("/api/cases/open", "/api/cases/auto"):
             self._answer(lambda: app.cases(path.rsplit("/", 1)[1], body))
+        elif path in ("/api/supervisor/fill", "/api/supervisor/auto", "/api/supervisor/dismiss"):
+            self._answer(lambda: app.supervise(path.rsplit("/", 1)[1], body))
+        elif path == "/api/signals/verdict":
+            self._answer(lambda: app.say_verdict(body))
+        elif m := re.fullmatch(r"/api/checks/(CHK-\d{5,8})", path):
+            self._answer(lambda: app.answer_check(m[1], body))
+        elif path == "/api/dataset/build":
+            self._answer(lambda: app.dataset_build(body))
+        elif path == "/api/rounds/start":
+            self._answer(lambda: app.rounds("start", "", body))
+        elif m := re.fullmatch(r"/api/rounds/(R-\d{3,6})/(end|truth)", path):
+            self._answer(lambda: app.rounds(m[2], m[1], body))
         elif m := re.fullmatch(r"/api/response/requests/(REQ-\d{5,8})", path):
             self._answer(lambda: app.response(m[1], body))
         elif m := re.fullmatch(r"/api/runs/(\w+)/(answer|stop)", path):
@@ -517,21 +727,36 @@ class Handler(BaseHTTPRequestHandler):
         self._send(file.read_bytes(), kind or "application/octet-stream", 200)
 
     def _json(self, value: Any, status: int = 200) -> None:
-        self._send(json.dumps(value).encode(), "application/json", status)
+        self._send(json.dumps(value, default=str).encode(), "application/json", status)
+
+    def _download(self, work: Any) -> None:
+        try:
+            name, kind, content = work()
+        except BadRequest as e:
+            return self._json({"error": str(e)}, 400)
+        self.extra_headers = [("Content-Disposition", f'attachment; filename="{name}"')]
+        if isinstance(content, bytes):
+            return self._send(content, kind, 200)
+        self._head(kind, 200, content.stat().st_size)  # a dataset can be large: it goes out in pieces, never whole in memory
+        with content.open("rb") as file:
+            shutil.copyfileobj(file, self.wfile, 1 << 16)
 
     def _send(self, body: bytes, kind: str, status: int) -> None:
-        self.send_response(status, "Start Live Defense in the application first" if status == 503 else None)
+        self._head(kind, status, len(body))
+        self.wfile.write(body)
+
+    def _head(self, kind: str, status: int, length: int) -> None:
+        self.send_response(status)
         for name, value in self.__dict__.pop("extra_headers", []):  # one connection can carry several requests
             self.send_header(name, value)
         self.send_header("Content-Type", f"{kind}; charset=utf-8" if kind.startswith(("text/", "application/json")) else kind)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", POLICY)
         if self.close_connection:
             self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(body)
 
     def log_message(self, *args: Any) -> None:
         pass  # the page asks several times a second, so a log would only be noise
@@ -549,7 +774,7 @@ class Server(ThreadingHTTPServer):
         self._sessions: set[str] = set()
         self._failures: deque[float] = deque()
         self._lock = threading.Lock()
-        self.access_log = app.company.records.folder.parent / "soc_access.jsonl"  # the SOC's own front door, for its monitoring
+        self.access_log = app.company.folder / "soc_access.jsonl"  # the SOC's own front door, for its monitoring
 
     @property
     def signin_link(self) -> str:
@@ -577,16 +802,23 @@ class Server(ThreadingHTTPServer):
             return len(self._failures) >= MAX_FAILED_SIGNINS
 
     def record(self, kind: str, address: str, **details: str) -> None:
-        """Security events at the SOC's own front door. Never the key or a session value."""
-        line = json.dumps({"time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "component": "soc", "kind": kind,
-                           "client_address": address, **details})
+        """Security events at the SOC's own front door: written to a file, and stored with every other event, so the SOC's
+        rules watch the SOC too. Never the key or a session value."""
+        event = {"time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "component": "soc", "kind": kind,
+                 "client_address": address, **details}
         try:
             with self._lock:
                 self.access_log.parent.mkdir(parents=True, exist_ok=True)
                 with self.access_log.open("a", encoding="utf-8") as out:
-                    out.write(line + "\n")
+                    out.write(json.dumps(event) + "\n")
         except OSError:
             pass  # the SOC keeps working without its log
+        telemetry = self.app.telemetry
+        if telemetry is not None and kind != "unauthenticated_request":  # a page left open after a restart asks often; the file has those
+            try:
+                telemetry.store.add([{**event, "uid": f"soc-{uuid.uuid4().hex}"}])
+            except Exception:  # noqa: BLE001  the store may be closing
+                pass
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):

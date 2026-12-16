@@ -229,3 +229,121 @@
   technique: T1562
   stage: defense_evasion
   explain: "{client_address} tried to use the {component} controls on {path} without the SOC's token."
+
+# --- The SOC's own front door. These events come from soc_app/server.py and the collector, not from the infrastructure. ---
+
+- id: DET-021
+  name: Guessing the SOC's sign-in key
+  kind: threshold
+  where: {component: soc, kind: signin_failed}
+  key: client_address
+  at_least: 3
+  within: 60
+  severity: critical
+  technique: T1110
+  stage: defense_evasion
+  explain: "{key} tried {value} wrong sign-in keys on the SOC's own application within {within} seconds."
+
+- id: DET-022
+  name: Another website or program tried to drive the SOC
+  kind: match
+  where: {component: soc, kind: [refused_other_website, refused_request]}
+  key: client_address
+  severity: high
+  technique: T1562
+  stage: defense_evasion
+  explain: "{client_address} sent the SOC's application a request that did not come from its own page. It was refused."
+
+- id: DET-023
+  name: Events offered to the collector without its token
+  kind: match
+  where: {component: soc, kind: collector_refused}
+  key: client_address
+  severity: critical
+  technique: T1565
+  stage: defense_evasion
+  explain: "{client_address} tried to put events into the SOC's store without the collector's token: {reason}."
+
+# --- The open-source SIEM (Wazuh) as an independent sensor: soc_app/wazuh.py stores each of its alerts as an event. ---
+# Wazuh names the ATT&CK tactic of its rule; the adapter turns that into `stage`. An alert of Wazuh's level 7 or more counts.
+# `subject` is the address the alert names, or the Wazuh agent (a host) when it names none.
+
+- id: DET-024
+  name: The SIEM saw someone looking around
+  kind: match
+  where: {component: wazuh, kind: siem_alert, stage: reconnaissance, severity: [medium, high, critical]}
+  key: subject
+  severity: medium
+  technique: T1595
+  stage: reconnaissance
+  explain: "Wazuh rule {rule_id} (level {level}) about {subject}: {description}"
+
+- id: DET-025
+  name: The SIEM saw an attempt on passwords
+  kind: match
+  where: {component: wazuh, kind: siem_alert, stage: credential_access, severity: [medium, high, critical]}
+  key: subject
+  severity: high
+  technique: T1110
+  stage: credential_access
+  explain: "Wazuh rule {rule_id} (level {level}) about {subject}: {description}"
+
+- id: DET-026
+  name: The SIEM saw a way in being used
+  kind: match
+  where: {component: wazuh, kind: siem_alert, stage: initial_access, severity: [medium, high, critical]}
+  key: subject
+  severity: high
+  technique: T1078
+  stage: initial_access
+  explain: "Wazuh rule {rule_id} (level {level}) about {subject}: {description}"
+
+- id: DET-027
+  name: The SIEM saw something planted or run
+  kind: match
+  where: {component: wazuh, kind: siem_alert, stage: persistence, severity: [medium, high, critical]}
+  key: subject
+  severity: high
+  technique: T1505
+  stage: persistence
+  explain: "Wazuh rule {rule_id} (level {level}) about {subject}: {description}"
+
+- id: DET-028
+  name: The SIEM saw a move to another system
+  kind: match
+  where: {component: wazuh, kind: siem_alert, stage: lateral_movement, severity: [medium, high, critical]}
+  key: subject
+  severity: critical
+  technique: T1021
+  stage: lateral_movement
+  explain: "Wazuh rule {rule_id} (level {level}) about {subject}: {description}"
+
+- id: DET-029
+  name: The SIEM saw data being taken
+  kind: match
+  where: {component: wazuh, kind: siem_alert, stage: collection, severity: [medium, high, critical]}
+  key: subject
+  severity: critical
+  technique: T1213
+  stage: collection
+  explain: "Wazuh rule {rule_id} (level {level}) about {subject}: {description}"
+
+- id: DET-030
+  name: The SIEM saw the defenses being blinded
+  kind: match
+  where: {component: wazuh, kind: siem_alert, stage: defense_evasion, severity: [medium, high, critical]}
+  key: subject
+  severity: high
+  technique: T1562
+  stage: defense_evasion
+  explain: "Wazuh rule {rule_id} (level {level}) about {subject}: {description}"
+
+- id: DET-031
+  name: The SIEM raised a serious alert with no ATT&CK tactic
+  kind: match
+  where: {component: wazuh, kind: siem_alert, stage: "", severity: [high, critical]}
+  key: subject
+  severity: high
+  technique: T1190
+  stage: reconnaissance
+  explain: "Wazuh rule {rule_id} (level {level}) about {subject}: {description}"

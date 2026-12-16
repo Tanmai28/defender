@@ -1,6 +1,7 @@
 // Detection: alerts that the SOC's rules raised from real events, linked into campaigns. Code decides here, not AI.
 import { useEffect, useState } from 'react'
 import { api } from './store.js'
+import { save } from './ui.jsx'
 
 const LEVEL = { critical: 'failed', high: 'failed', medium: 'waiting', low: '' } // colors from the existing status styles
 const clock = (t) => (t ? t.slice(11, 19) : '')
@@ -106,6 +107,7 @@ function Replay({ rule }) {
 }
 
 function Rules({ rules }) {
+  const [saved, setSaved] = useState('')
   return (
     <section className="card">
       <div className="card-head"><h2>Rules</h2><span className="note">In soc_app/detections.yaml. Replay runs a rule over every stored event and changes nothing.</span></div>
@@ -121,6 +123,10 @@ function Rules({ rules }) {
             ))}
           </tbody>
         </table>
+      </div>
+      <div className="controls">
+        <button className="quiet" onClick={() => save('export/sigma', setSaved)}>Download the rules as Sigma</button>
+        {saved && <span role="status" className="note">{saved}</span>}
       </div>
     </section>
   )

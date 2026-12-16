@@ -27,6 +27,10 @@ automatic:
     targets: [portal]
   reset_credentials:            # a Portal account: new password, sessions ended, unlocked. records-service: a new service password
     targets: [accounts, records-service]
+  block_behavior:               # limit how fast one address or client may send: slows a machine, not a person
+    when_severity_at_least: medium
+  force_recheck:                # make an account prove itself again: sessions ended, second sign-in step required from it
+    targets: [accounts]
   isolate_host:                 # the gateway answers 503 for the service, and the service refuses work
     targets: [portal]
   reconnect_host:

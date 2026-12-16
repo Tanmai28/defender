@@ -1,8 +1,10 @@
 // Response: real actions on the company infrastructure, the plan a person approves, what waits for a person, and the record.
 import { useEffect, useState } from 'react'
+import { Icon } from './icons.jsx'
 import { api } from './store.js'
+import { Meter } from './ui.jsx'
 
-const OUTCOME = { done: 'done', failed: 'failed', refused: 'failed', denied: 'waiting' } // colors from the existing status styles
+const OUTCOME = { done: 'done', failed: 'failed', refused: 'failed', denied: 'waiting', held: 'waiting' } // colors from the existing status styles
 const clock = (t) => (t ? t.slice(11, 19) : '')
 
 function useEvery(ms, load) {
@@ -35,6 +37,37 @@ function Plan({ plan, act }) {
           : <button onClick={() => act('response/plan/approve', { sha256: plan.sha256 },
               'Approve this response plan? The SOC will then block, lock, quarantine, rebuild and reset by itself, within the plan, without asking each time.')}>Approve this plan</button>}
       </div>
+    </section>
+  )
+}
+
+function Safety({ overview, act }) {
+  const kill = overview.kill_switch
+  const l = overview.limits
+  const used = Math.round(100 * l.automatic_changes / l.max)
+  return (
+    <section className={`card ${kill ? 'asking' : ''}`}>
+      <div className="card-head">
+        <h2><Icon name="power" />Stop switch and change limit</h2>
+        <span className={`status ${kill ? 'failed' : 'done'}`}><i />{kill ? `Automatic response stopped at ${clock(kill.time)} UTC` : 'Automatic response allowed'}</span>
+      </div>
+      <p>{kill
+        ? `Every action that changes a system now waits for a person. The SOC still detects, judges and predicts.${kill.reason ? ` Reason given: ${kill.reason}` : ''}`
+        : 'One press stops every automatic change at once, whatever the plan says. The SOC keeps detecting, judging and predicting, and asks a person for each action.'}</p>
+      <div className="controls">
+        {kill
+          ? <button onClick={() => act('response/kill', { on: false }, 'Allow automatic response again? The approved plan decides again, and held actions run.')}>Allow automatic response again</button>
+          : <button className="danger" onClick={() => {
+              const reason = window.prompt('Stop every automatic change now? You can give a reason for the record.', '')
+              if (reason !== null) act('response/kill', { on: true, reason })
+            }}>Stop all automatic response</button>}
+      </div>
+      <dl className="pairs">
+        <dt>Change limit</dt>
+        <dd><Meter value={Math.min(100, used)} tone={used >= 100 ? 'bad' : used >= 70 ? 'warn' : 'good'} /> {l.automatic_changes} of {l.max} automatic changes in the last {l.window_minutes} minutes.
+          Past the limit the SOC asks a person, so a mistake or a tricked rule cannot change the whole company at once.</dd>
+        <dt>Customer guard</dt><dd>An address with a long history as a customer is never blocked automatically; that always asks a person.</dd>
+      </dl>
     </section>
   )
 }
@@ -77,7 +110,7 @@ function Waiting({ waiting, act }) {
             <tbody>
               {waiting.map((w) => (
                 <tr key={w.id}>
-                  <td>{w.id} {clock(w.created)}</td><td>{w.actor}</td><td>{w.action}</td><td>{w.target}</td><td>{w.reason}</td><td>{w.why}</td>
+                  <td>{w.id} {clock(w.created)}{w.campaign && <> <a className="text-link" href={`#/trajectory/${w.campaign}`}>{w.campaign}</a></>}</td><td>{w.actor}</td><td>{w.action}</td><td>{w.target}</td><td>{w.reason}</td><td>{w.why}</td>
                   <td>
                     <button onClick={() => act(`response/requests/${w.id}`, { approve: true }, `Approve ${w.action} on ${w.target}?`)}>Approve</button>{' '}
                     <button className="quiet" onClick={() => act(`response/requests/${w.id}`, { approve: false })}>Deny</button>
@@ -114,7 +147,7 @@ function State({ state, checks, act }) {
         <li><b>Uploads:</b> {state.uploads.join(', ') || 'none'}</li>
         <li><b>Service password:</b> {state.service_password_matches ? 'the Portal and the Records API agree' : 'the Portal and the Records API disagree'}</li>
         <li><b>Open weak points:</b> {open.map((w) => w.id).join(', ') || 'none'}</li>
-        <li><b>Last repair checks:</b> {Object.entries(checks).map(([t, c]) => `${t} ${c.passed ? 'passed' : 'not passed'}${c.failed_in_a_row ? `, failed ${c.failed_in_a_row} in a row` : ''}`).join('; ')}</li>
+        <li><b>Last repair checks:</b> {Object.entries(checks).map(([t, c]) => `${t} ${c.passed === true ? 'passed' : c.passed === false ? 'failed' : 'none run yet'}${c.failed_in_a_row ? `, failed ${c.failed_in_a_row} in a row` : ''}`).join('; ')}</li>
       </ul>
     </section>
   )
@@ -144,14 +177,14 @@ function Run({ tools, act }) {
   )
 }
 
-function Record({ actions }) {
+function Record({ actions, act }) {
   return (
     <section className="card">
       <div className="card-head"><h2>Every action</h2><span className="note">Newest first. Who asked, who approved, and what happened.</span></div>
       {actions.length ? (
         <div className="table-wrap" tabIndex={0} role="region" aria-label="Every action">
           <table>
-            <thead><tr><th>Time (UTC)</th><th>Asked by</th><th>Action</th><th>Target</th><th>Approved by</th><th>Outcome</th><th>Took</th><th>Alert</th><th>Result</th></tr></thead>
+            <thead><tr><th>Time (UTC)</th><th>Asked by</th><th>Action</th><th>Target</th><th>Approved by</th><th>Outcome</th><th>Took</th><th>Alert</th><th>Result</th><th>Take back</th></tr></thead>
             <tbody>
               {actions.map((a) => (
                 <tr key={a.number}>
@@ -159,6 +192,7 @@ function Record({ actions }) {
                   <td><span className={`status ${OUTCOME[a.outcome] ?? ''}`}><i />{a.outcome}</span></td>
                   <td>{a.ms == null ? '' : `${a.ms} ms`}</td><td>{a.alert ?? ''}</td>
                   <td><details><summary>{a.reason || 'Show'}</summary><pre>{shown(a.result)}</pre></details></td>
+                  <td>{a.can_undo && <button className="quiet" onClick={() => act('response/undo', { number: a.number }, `Take back action ${a.number}: ${a.can_undo} ${a.target}?`)}><Icon name="undo" size={14} /> {a.can_undo}</button>}</td>
                 </tr>
               ))}
             </tbody>
@@ -195,12 +229,13 @@ export function Response() {
       {overview?.enabled && (
         <>
           {!overview.running && <p className="note">The playbook is not running.</p>}
+          <Safety overview={overview} act={act} />
           <Plan plan={overview.plan} act={act} />
           <AttackTypes campaigns={overview.attack_types ?? []} />
           <Waiting waiting={overview.waiting} act={act} />
           <State state={overview.state} checks={overview.checks} act={act} />
           <Run tools={overview.tools} act={act} />
-          <Record actions={overview.actions} />
+          <Record actions={overview.actions} act={act} />
         </>
       )}
     </>
