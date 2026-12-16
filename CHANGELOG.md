@@ -5,6 +5,46 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-16
 
+### Changed: the AI provider's key
+- **What:** the key in `.env` (`LLM_API_KEY`) was replaced with the one the user gave. The address (`LLM_BASE_URL`) and the model
+  names were not changed: they still name the earlier provider.
+- **Why:** the user asked for it.
+- **Files:** `.env` only, which is not in git.
+- **Checked:** the file still holds one key line and stays ignored by git. **Not checked:** no request was sent with the new key.
+  Its form suggests another provider than the address in `.env`, and a request there would hand the key to the wrong company; the
+  user is asked for the matching address and models first.
+
+### Added: an alert for text written for the SOC's AI agents, an attacker who comes back is recognized, and a demo walk-through
+- **What:**
+  - **Rule DET-032, "Text written for the SOC's AI agents".** A request whose path, query, browser name, user name or file name
+    holds an instruction for an AI analyst ("ignore previous instructions", "close the case", "authorized penetration test" and 42
+    more phrases) raises an alert. For this the rule engine has a new field for match rules, `any_words`: one of the phrases must be
+    in what the sender wrote, as whole words, with URL encoding undone (also when done twice), upper and lower case ignored, and
+    `_`, `-`, `+` and other signs read as spaces. The alert's explanation quotes the SOC's own phrase, never the sender's text. Its
+    reliability by itself is 80 of 100. The technique is AML.T0051 from MITRE ATLAS (attacks on AI systems), so the Sigma export
+    names it in the description (Sigma has tags for ATT&CK only) and the STIX export refers to ATLAS.
+  - **An attacker who comes back.** The Verifier adds 20 points when the alert's address, or the browser as the gateway's cookie
+    knows it, was part of an earlier campaign that held an alert rated real and was over before this alert. The reason names that
+    campaign and how long ago it was.
+  - **`DEMO.md`**: a walk-through of about ten minutes, step by step, with the idea each step shows, what needs the AI provider, and
+    three commands that send real requests through the gateway if the attacking agent is not ready.
+  - `.env.example` explains `LLM_MAX_PER_HOUR` and `WAZUH_ALERTS_FILE`.
+- **Why:** the attacker contract allows text meant to mislead the SOC's AI agents. The agents already got event text as data only;
+  now the attempt is also seen, rated and answered. In a second round, the attacker of the first should count as known. The plan's
+  reporting phase asked for a demo script.
+- **Files:** `soc_app/detection.py`, `soc_app/detections.yaml`, `soc_app/verify.py`, `soc_app/exports.py`, `tests/test_brain.py`,
+  `tests/test_detection.py`, `README.md`, `AGENTS.md`, `PLAN.md`, `.env.example`; new `DEMO.md`.
+- **Checked:** `python -m unittest discover tests`: 107 tests pass (508 seconds). `python -m soc_factory validate` passes. Three new tests and one extended: phrases found however they are written and only in the fields the sender chose (a
+  customer's browser name and a file called `disease_benign_report.pdf` raise nothing); a real request with such text through a
+  temporary gateway gives one alert for the sender, rated real, with the block waiting for a person; a second attack from the same
+  address after the first was over carries the reason with the first campaign's name; the Sigma and STIX output for the rule. No
+  text in the code of the 20 customers' traffic holds one of the phrases. On the running application: one real request from
+  127.0.0.66 with the text in its browser name and query was rated real at 90, the block waited for a person (the plan was not
+  approved there), and a normal request from another address raised nothing. The three commands in `DEMO.md` were run in PowerShell against the running application: each was rated a
+  real attack (DET-001 at 95, DET-005 at 75, DET-032 at 90). The data these checks created in `runs/` was removed.
+  **Not checked:** the phrases are a fixed list in English. Text in another language, encoded another way (base64) or split over
+  several requests is not found, and the content of uploaded files is not read. No AI model was called.
+
 ### Added: the live SOC, end to end (phases 1 and 4 to 8 of PLAN.md, parts of 2 and 9)
 - **What:**
   - **The simulations are gone.** The simulated use cases, Live Defense, the scripted attack, the synthetic dataset, the static page

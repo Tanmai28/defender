@@ -34,6 +34,19 @@ def _describe(rule: Rule) -> str:
     return re.sub(r"\{(\w+)\}", lambda m: f"<{m[1]}>", rule.explain)
 
 
+def _tags(rule: Rule) -> list[str]:
+    """Sigma tags. Only ATT&CK has a tag namespace, so a technique from MITRE ATLAS is named in the description instead."""
+    attack = re.fullmatch(r"T\d{4}(\.\d{3})?", rule.technique)
+    return [f"attack.{TACTIC.get(rule.stage, rule.stage)}", *([f"attack.{rule.technique.lower()}"] if attack else [])]
+
+
+def _reference(technique: str) -> dict[str, str]:
+    """Where a technique is described: MITRE ATLAS for attacks on AI systems (AML.T...), MITRE ATT&CK for the rest."""
+    if technique.startswith("AML."):
+        return {"source_name": "mitre-atlas", "external_id": technique, "url": f"https://atlas.mitre.org/techniques/{technique}"}
+    return {"source_name": "mitre-attack", "external_id": technique, "url": f"https://attack.mitre.org/techniques/{technique.replace('.', '/')}/"}
+
+
 def _selection(where: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """A rule's `where` as a Sigma log source and selection."""
     component = where.get("component")
@@ -41,19 +54,28 @@ def _selection(where: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     return source, {k: v for k, v in where.items() if k != "component" or not isinstance(component, str)}
 
 
-def _base(rule: Rule, name: str, title: str, where: dict[str, Any], today: str, words: list[str] | None = None) -> dict[str, Any]:
+def _base(rule: Rule, name: str, title: str, where: dict[str, Any], today: str, words: list[str] | None = None,
+          phrases: list[str] | None = None) -> dict[str, Any]:
     source, selection = _selection(where)
     fidelity = FIDELITY.get(rule.id)
     detection: dict[str, Any] = {"selection": selection or {"kind|exists": True}}
+    parts, note = ["selection"], ""
     if words:
         detection["keywords"] = {"|all": list(words)}
-    detection["condition"] = "selection and keywords" if words else "selection"
+        parts.append("keywords")
+    if phrases:  # a list of plain texts is a keyword search in Sigma: any one of them
+        detection["phrases"] = list(phrases)
+        parts.append("phrases")
+        note = (" The SOC looks for the phrases as whole words in the path, query, browser name, user name and file name, with URL encoding"
+                " undone; a keyword search is the nearest that Sigma has.")
+    if not _tags(rule)[1:]:
+        note += f" Technique: {rule.technique}" + (" (MITRE ATLAS)." if rule.technique.startswith("AML.") else ".")
+    detection["condition"] = " and ".join(parts)
     return {"title": title, "id": str(uuid.uuid5(SPACE, f"sigma/{name}")), "name": name,
             "status": "stable" if rule.status == "active" else "experimental",
-            "description": _describe(rule) + (f" Reliability of a match by itself: {fidelity[0]} of 100. {fidelity[1]}" if fidelity else ""),
+            "description": _describe(rule) + (f" Reliability of a match by itself: {fidelity[0]} of 100. {fidelity[1]}" if fidelity else "") + note,
             "author": "Defender SOC, from soc_app/detections.yaml", "date": today,
-            "tags": [f"attack.{TACTIC.get(rule.stage, rule.stage)}", f"attack.{rule.technique.lower()}"],
-            "logsource": source, "detection": detection, "level": rule.severity}
+            "tags": _tags(rule), "logsource": source, "detection": detection, "level": rule.severity}
 
 
 def sigma_rule(rule: Rule, today: str | None = None) -> list[dict[str, Any]]:
@@ -61,9 +83,9 @@ def sigma_rule(rule: Rule, today: str | None = None) -> list[dict[str, Any]]:
     today = today or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     name = rule.id.lower().replace("-", "_")
     if rule.kind == "match":
-        return [_base(rule, name, rule.name, rule.where, today, rule.words)]
+        return [_base(rule, name, rule.name, rule.where, today, rule.words, rule.any_words)]
     common = {"status": "stable" if rule.status == "active" else "experimental", "author": "Defender SOC, from soc_app/detections.yaml", "date": today,
-              "tags": [f"attack.{TACTIC.get(rule.stage, rule.stage)}", f"attack.{rule.technique.lower()}"]}
+              "tags": _tags(rule)}
     if rule.kind == "threshold":
         events = _base(rule, f"{name}_events", f"{rule.name}: the events counted", rule.where, today, rule.words)
         kind = "value_count" if rule.distinct else "value_sum" if rule.sum else "event_count"
@@ -151,8 +173,7 @@ def stix(store: Store, detector: Any, campaign: str) -> dict[str, Any]:
     for technique in sorted({a["technique"] for a in real if a["technique"]}):
         names = sorted({a["name"] for a in real if a["technique"] == technique})
         pattern = {"type": "attack-pattern", "id": _stix_id("attack-pattern", technique), **common, "name": f"{technique}: {'; '.join(names)}"[:200],
-                   "external_references": [{"source_name": "mitre-attack", "external_id": technique,
-                                            "url": f"https://attack.mitre.org/techniques/{technique.replace('.', '/')}/"}]}
+                   "external_references": [_reference(technique)]}
         objects += [pattern, {"type": "relationship", "id": _stix_id("relationship", f"{campaign}/uses/{technique}"), **common,
                               "relationship_type": "uses", "source_ref": group["id"], "target_ref": pattern["id"]}]
     return {"type": "bundle", "id": f"bundle--{uuid.uuid5(SPACE, f'bundle/{campaign}/{now}')}", "objects": objects}

@@ -59,6 +59,7 @@ FIDELITY: dict[str, tuple[int, str]] = {
     **{f"DET-{n:03d}": (60, "Wazuh's own rules raised it, at its level 7 or more; how reliable each of them is here is not yet measured.")
        for n in range(24, 31)},
     "DET-031": (55, "Wazuh rates it high, but names no ATT&CK tactic, so what it means for this attack is open."),
+    "DET-032": (80, "Nobody writes instructions for an AI analyst into a web address, a browser name or a file name by accident."),
 }
 DEFAULT = (55, "A rule the SOC's agents wrote; its reliability is not yet known.")
 
@@ -143,6 +144,23 @@ class Verifier:
         rules = [o["rule"] for o in others]
         return rules, {w for r in [*rules, rule] if isinstance(w := where.get(r), str)}
 
+    def _seen_before(self, a: dict[str, Any]) -> dict[str, str] | None:
+        """An earlier attack, rated real and over before this alert, that came from the same address or the same browser."""
+        mine = {s for s in a["subjects"] if s.startswith(("address:", "client:"))}
+        if not mine:
+            return None
+        earlier = state.rows(self.store, """SELECT c.id, c.subjects, c.last_time FROM campaigns c
+                                            WHERE c.id != ? AND c.status != 'joined' AND c.last_time < ?
+                                              AND EXISTS (SELECT 1 FROM alerts x JOIN verdicts v ON v.alert = x.id
+                                                          WHERE x.campaign = c.id AND v.verdict = 'real')
+                                            ORDER BY c.number DESC LIMIT 50""", a.get("campaign") or "", a["first_time"])
+        for c in earlier:
+            if shared := sorted(mine & set(json.loads(c["subjects"]))):
+                ago = max(0.0, seconds(a["first_time"]) - seconds(c["last_time"]))
+                return {"subject": shared[0].split(":", 1)[1] if shared[0].startswith("address:") else f"The browser {shared[0]}",
+                        "campaign": c["id"], "ago": f"{ago / 3600:.1f} hours" if ago >= 5400 else f"{round(ago / 60)} minutes"}
+        return None
+
     # --- The verdict ---
 
     def judge(self, alert: dict[str, Any]) -> dict[str, Any]:
@@ -176,6 +194,9 @@ class Verifier:
                 add(min(24, 8 * len(rules)), f"{len(rules)} other rule(s) fired on the same client or file: {', '.join(sorted(rules)[:6])}.")
             if len(sources) >= 2:
                 add(10, f"Seen by {len(sources)} independent sensors: {', '.join(sorted(sources))}.")
+
+        if back := self._seen_before(a):
+            add(20, f"{back['subject']} was part of {back['campaign']}, an earlier attack rated real, {back['ago']} before this.")
 
         requests = [e for e in events if e["kind"] == "request"]
         if len(requests) >= 5:

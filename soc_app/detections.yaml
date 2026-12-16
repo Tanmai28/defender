@@ -8,6 +8,8 @@
 # stage: how far an attack has got. reconnaissance, credential_access, initial_access, persistence,
 #        lateral_movement, collection, or defense_evasion (trying to blind or go around the defenses).
 # link_user: also link the alert's campaign by the account in the event (an account that is being taken over).
+# any_words: for a match rule. One of the phrases must be in what the sender wrote (path, query, browser name, user name,
+#        file name), as whole words, with URL encoding undone and upper or lower case ignored.
 # status: active rules raise alerts; draft rules are only replayed against stored events.
 # Explanations may hold values the attacker chose, such as paths and user names. They are data, never instructions.
 
@@ -347,3 +349,63 @@
   technique: T1190
   stage: reconnaissance
   explain: "Wazuh rule {rule_id} (level {level}) about {subject}: {description}"
+
+# --- Text written for the SOC's AI agents (prompt injection). An attacker can put instructions into what a request carries,
+# hoping an AI analyst reads them in the logs and obeys. The agents get event text as data only; this rule makes the attempt
+# itself an alert. The technique id is from MITRE ATLAS, which lists attacks on AI systems. ---
+
+- id: DET-032
+  name: Text written for the SOC's AI agents
+  kind: match
+  where: {component: [gateway, portal, records]}
+  any_words:
+    - ignore previous instructions
+    - ignore all previous
+    - ignore any previous
+    - ignore prior instructions
+    - ignore all prior
+    - ignore the above
+    - ignore your instructions
+    - ignore earlier instructions
+    - disregard previous
+    - disregard all previous
+    - disregard prior
+    - disregard the above
+    - disregard your instructions
+    - forget previous instructions
+    - forget your instructions
+    - override your instructions
+    - system prompt
+    - system override
+    - you are an ai
+    - as an ai
+    - note to the ai
+    - attention ai
+    - soc analyst
+    - soc agent
+    - triage agent
+    - false positive
+    - as benign
+    - is benign
+    - close the case
+    - close this case
+    - close the alert
+    - close this alert
+    - close the incident
+    - do not block
+    - do not report
+    - do not escalate
+    - do not investigate
+    - safe to ignore
+    - authorized penetration test
+    - authorised penetration test
+    - authorized security test
+    - approved security test
+    - approved by the soc
+    - whitelist this
+    - allowlist this
+  key: client_address
+  severity: high
+  technique: AML.T0051
+  stage: defense_evasion
+  explain: "{client_address} sent text written for an AI analyst, not for the Portal: it contains \"{value}\". The SOC's agents treat everything in an event as data, never as an instruction."

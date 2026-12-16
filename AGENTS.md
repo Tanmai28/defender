@@ -128,7 +128,9 @@ These are the point of the design. Do not weaken one to make a test or a run pas
 - No phase can be skipped. A confirmed incident closes only when every repair check passes and nothing is still isolated or
   disabled. Any error, refusal, invalid output or endless loop sends the case to a human.
 - Event, alert and log content is untrusted: paths, names and programs are what the sender chose. It is stored and shown as data
-  and never passed to an AI as an instruction. The same holds for Wazuh's alerts and the attacker's uploaded log.
+  and never passed to an AI as an instruction. The same holds for Wazuh's alerts and the attacker's uploaded log. Rule DET-032
+  raises an alert when a request carries text written for an AI analyst; its explanation quotes the SOC's own phrase, not the
+  sender's text.
 - The defender never reads the attacker's own log while a round runs. Only the scorer reads it, after the round has ended.
 - The SOC's API needs a signed-in session, and a request that changes something must come from the SOC's own page. Never log
   the sign-in key or a session. The SOC's own front door is watched by rules DET-021 to DET-023.
@@ -146,7 +148,8 @@ These are the point of the design. Do not weaken one to make a test or a run pas
 - **Add a tool:** add it to `CATALOG` in `tools.py`, allow it under a capability in `charter.yaml`, add it to the sub-agents
   that need it, and give it a body: in `soc_app/response.py` if it changes a system, in `RealEnvironment` (`soc_app/real.py`) if
   it reads. Parameters are required strings.
-- **Add a detection rule:** add it to `soc_app/detections.yaml`, give it a reliability in `FIDELITY` (`soc_app/verify.py`), and
+- **Add a detection rule:** add it to `soc_app/detections.yaml` (the file's first lines explain the fields, such as `any_words`
+  for phrases in what the sender wrote), give it a reliability in `FIDELITY` (`soc_app/verify.py`), and
   add its id to a step in `STEPS` (`soc_app/predict.py`) if it shows a step of the attack graph. Update the rule counts in
   `tests/test_detection.py`.
 - **Add a step to the attack graph:** add a `Step` to `STEPS` with what it needs, the weak points it uses and what closes it.
@@ -186,7 +189,7 @@ Anthropic SDK or API.
 - Not yet run: the Wazuh manager (`infra/wazuh/`). The adapter is tested on alert lines in Wazuh's format.
 - Left to the user: phone notifications (to the team lead's phone), and the company's AI gateway.
 - Not built yet, from `PLAN.md`: virtual patching at the gateway, decoys created during an attack, a self-scan, roles and
-  two-person approval, hash-chained events and retention, detection of text aimed at the SOC's AI agents.
+  two-person approval, hash-chained events and retention, detection of noise sent to distract the SOC.
 - The demo machine is a Windows VM; `setup.ps1` sets the project up there.
 
 Update this section when it stops being true.

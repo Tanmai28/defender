@@ -104,9 +104,10 @@ The SOC never reads the attacker's log while a round runs. Only the scorer reads
 | User behavior; the SOC asks the application's owner to force a check | [ueba.py](soc_app/ueba.py): a sign-in that does not fit the account forces the second step again and asks the owner whether it was expected. The answer settles the verdict |
 
 Also built: a stop switch for all automatic response, a limit of 40 automatic changes in ten minutes, undo for every change,
-protection of established customers from being blocked, rules that watch the SOC's own sign-in (DET-021 to DET-023), an hourly
-budget for AI calls, deadlines for the questions that wait for a person, and a draft of the incident report with the 72-hour
-notification deadline.
+protection of established customers from being blocked, rules that watch the SOC's own sign-in (DET-021 to DET-023), a rule for
+text an attacker writes for the SOC's AI agents (DET-032, prompt injection), recognition of an attacker who comes back from the
+same address or browser, an hourly budget for AI calls, deadlines for the questions that wait for a person, and a draft of the
+incident report with the 72-hour notification deadline.
 
 ## The company infrastructure
 
@@ -182,6 +183,7 @@ Not yet proven:
 
 Not built: sending the SOC's requests for approval to a phone (the SOC raises them and takes the answers on its pages; the
 sidebar can send case alerts through ntfy), virtual patching at the gateway, decoys created during an attack, a self-scan, roles
-and two-person approval, tamper-evident events and retention, detection of text aimed at the SOC's AI agents.
+and two-person approval, tamper-evident events and retention.
 
-Every change is recorded in [CHANGELOG.md](CHANGELOG.md). For how to work on the code, see [AGENTS.md](AGENTS.md).
+A walk-through for presenting it is in [DEMO.md](DEMO.md). Every change is recorded in [CHANGELOG.md](CHANGELOG.md). For how to work
+on the code, see [AGENTS.md](AGENTS.md).

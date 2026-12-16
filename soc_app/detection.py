@@ -10,14 +10,17 @@ Event content is untrusted. Values from events appear in alerts only as data, sh
 """
 
 import json
+import re
 import sqlite3
 import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote_plus
 
 import yaml
 
@@ -58,6 +61,7 @@ class Rule:
     link_user: bool = False
     status: str = "active"
     words: list[str] = field(default_factory=list)  # each must appear in the event's text, case ignored. Written by agents' draft rules
+    any_words: list[str] = field(default_factory=list)  # one of these phrases must be in what the sender wrote, as whole words
 
 
 def check_rule(raw: Any) -> Rule:
@@ -85,7 +89,11 @@ def check_rule(raw: Any) -> Rule:
                                                                      or type(rule.first.get("at_least", 1)) is not int)
         and "first.within and first.at_least must be whole numbers",
         bool(rule.distinct and rule.sum) and "use distinct or sum, not both",
-        rule.kind == "match" and not (rule.where or rule.words) and "a match rule needs where or words",
+        rule.kind == "match" and not (rule.where or rule.words or rule.any_words) and "a match rule needs where, words or any_words",
+        not (isinstance(rule.any_words, list) and len(rule.any_words) <= 60
+             and all(isinstance(w, str) and len(w) <= 100 and plain(w).strip() for w in rule.any_words))
+        and "any_words must be up to 60 phrases of up to 100 characters, each with a letter or a digit",
+        rule.any_words and rule.kind != "match" and "any_words work only in match rules",
         not (isinstance(rule.words, list) and all(isinstance(w, str) and 0 < len(w) <= 100 for w in rule.words) and len(rule.words) <= 10)
         and "words must be up to 10 phrases of up to 100 characters",
         rule.words and rule.kind != "match" and "words work only in match rules",
@@ -130,6 +138,33 @@ def text(event: dict[str, Any]) -> str:
     if "_text" not in event:
         event["_text"] = json.dumps({k: v for k, v in event.items() if k not in ("id", "_text")}).lower()
     return event["_text"]
+
+
+CHOSEN = ("path", "query", "user_agent", "username", "file", "decoy")  # the fields whose content the sender of a request chose
+
+
+def plain(value: str) -> str:
+    """Text as its words only: URL encoding undone, lower case, and whatever is not a letter or a digit as one space."""
+    for _ in range(2):  # a value can be encoded twice
+        value = unquote_plus(value)
+    return " " + " ".join(re.sub(r"[\W_]+", " ", value.lower()).split()) + " "
+
+
+@lru_cache(maxsize=64)
+def _phrases(phrases: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    return tuple((p, plain(p)) for p in phrases)
+
+
+def said(phrases: list[str], event: dict[str, Any]) -> str | None:
+    """The first of the phrases that the sender wrote in one field of the event, as whole words. For rules with `any_words`."""
+    for name in CHOSEN:
+        value = event.get(name)
+        if isinstance(value, str) and value:
+            written = plain(value)
+            for phrase, wanted in _phrases(tuple(phrases)):
+                if wanted in written:
+                    return phrase
+    return None
 
 
 def seconds(when: str) -> float:
@@ -201,7 +236,9 @@ class Engine:
             key, window = str(key)[:200], self.windows[(rule.id, str(key)[:200])]
             if rule.kind == "match":
                 if fits(rule.where, event) and (not rule.words or all(w.lower() in text(event) for w in rule.words)):
-                    hits.append(Hit(rule, key, event, [event["id"]]))
+                    phrase = said(rule.any_words, event) if rule.any_words else None
+                    if phrase or not rule.any_words:
+                        hits.append(Hit(rule, key, event, [event["id"]], phrase))
             elif rule.kind == "threshold":
                 if not fits(rule.where, event):
                     continue
