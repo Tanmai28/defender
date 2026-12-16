@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from soc_factory import notify
 from soc_factory.demo import SCRIPTS
-from soc_factory.llm import azure_models
+from soc_factory.llm import models as azure_models
 from soc_factory.orchestrator import MISSION, TITLE
 from soc_factory.tools import CATALOG, Environment, Refused
 

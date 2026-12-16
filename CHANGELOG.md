@@ -5,6 +5,30 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-16
 
+### Added: foundation for the live rebuild (phase 0 of PLAN.md)
+- **What:**
+  - The project has its own local git repository (the only one before was the whole home folder). A baseline commit keeps the code as
+    received. Nothing is pushed anywhere: there is no remote, by the user's decision. `.env` is ignored.
+  - `soc_factory/llm.py` works with any OpenAI-compatible provider, from `.env` or the environment: `LLM_BASE_URL`, `LLM_API_KEY`,
+    `LLM_MODELS`, `LLM_REVIEWER_MODELS`. The older Azure setup still works when these are not set. Requests are paced
+    (`LLM_MAX_PER_MINUTE`, for free tiers), a stuck model hands over after `LLM_TIMEOUT` seconds without retrying (only the last model
+    retries), and every request reports its model, tokens, seconds and outcome to `llm.listeners`, for cost and budgets later. Scripted
+    test clients are not paced. `.env.example` explains the settings.
+  - `--listen ADDRESS` (run.py and `python -m infra`): the gateway and the decoy ports also listen there, for an attacker on another
+    machine. The Portal, the Records API, the gateway's admin port, the collector and the SOC stay on 127.0.0.1. With one network address,
+    the gateway also keeps listening on 127.0.0.1 with the same log, so the customers on this computer still get in.
+  - `setup.ps1`: one-command setup on Windows. `ATTACKER_CONTRACT.md`: scope, rules of engagement and the ground-truth log for the
+    teammate's attacker. `PLAN.md`: the agreed plan and its progress.
+- **Why:** the user asked for the SOC to be rebuilt live, end to end, on a Windows VM, with an NVIDIA key now and the company's LLM gateway later.
+- **Files:** `soc_factory/llm.py`, `soc_app/runs.py`, `soc_app/server.py`, `soc_factory/__main__.py`, `infra/common.py`, `infra/gateway.py`,
+  `infra/decoys.py`, `infra/__main__.py`, `run.py`, `tests/test_infra.py`, `.gitignore`; new `.env.example`, `setup.ps1`, `ATTACKER_CONTRACT.md`, `PLAN.md`.
+- **Checked:** the key lists 33 models on NVIDIA (free request). Three small requests to check tool use failed on NVIDIA's side: Kimi K3.1
+  Pro was refused after 15 seconds in NVIDIA's queue (503), GLM 5.3 Flash did not answer in time. No output was produced. Live AI is
+  therefore not yet proven on this key; it is checked again at the end of a phase. `--listen 127.0.0.2` with the real processes: the
+  gateway and a decoy answer there, the Portal, the Records API and the admin port do not, and the gateway still answers on 127.0.0.1.
+  Two new tests cover this without opening a port on every network. Before the change: 136 tests, one failing because `models.yaml` is
+  not on this computer; that test is replaced in phase 1.
+
 ### Changed: Azure CLI signed in again
 - **What:** Azure CLI had no sign-in. A device-code sign-in (`--use-device-code`) failed for the user's personal Microsoft account
   (AADSTS900561), so the user signed in through `SETUP-AZURE.bat` and the browser, as before. The setup's subscription is selected.

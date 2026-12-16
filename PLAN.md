@@ -1,0 +1,39 @@
+# Build plan: the Agentic SOC, live end to end
+
+Agreed with the user on 2026-12-16. Everything shown must be live: computed from the SOC's own database, traceable to the
+events behind it. What is simulated on purpose (the 20 customers, the planted weak points) is labelled so. Code decides
+blocking, scoring and safety; AI agents investigate, explain, choose the next agent, and write new agents, rules and patches.
+The defender never reads the attacker's own log; only the scorer does, after a round.
+
+The story: the teammate's agentic attacker attacks the real Portal (port 8100). The SOC sees it through Wazuh and its own
+sensors, decides what is real, predicts the next step and hardens it first, contains and repairs under a plan a person
+approved, and creates new agents, rules and patches for what got through. Round 2 fails where round 1 got in, and the
+scoreboard proves it.
+
+## Phases
+
+| # | Phase | Status |
+|---|---|---|
+| 0 | Foundation: local git, any LLM provider (`.env`), pacing and token metering, `--listen`, `setup.ps1`, `ATTACKER_CONTRACT.md` | done |
+| 1 | Remove the simulations; one live path; every agent step stored for the Agents page; new UI shell | |
+| 2 | Pool of signals: Wazuh (Docker) + adapter, `source` on every event, observability, the SOC's own logs, hash-chained events, retention | |
+| 3 | Against an agentic attacker: fingerprints, virtual patching, long-window risk, noise-flood and prompt-injection detection | |
+| 4 | Real or fake: Verifier with reasons, risk-based focus queue, UEBA on real traffic, owner and user force-checks (answered in the SOC; phone delivery by the user) | |
+| 5 | Prediction: live attack graph, next-stage predictor with measured hit rate, pre-hardening, decoys created during an attack, approved self-scan | |
+| 6 | Agents creating agents: Supervisor, gap detection, authoring agent (agent + rule + virtual patch), replay, probation, scorecards, retirement; a live factory build of the team | |
+| 7 | Governance: kill switch, change limits, undo, roles and two-person approval, business impact before acting, deadlines, LLM budget | |
+| 8 | Arena: rounds, ground-truth upload, scorer, metrics, round 1 vs round 2 | |
+| 9 | Reporting: incident report, STIX indicators, Sigma rules, README, architecture, demo script | |
+
+## UI pages
+
+Command Center, Attack Trajectory (path map, timeline, replay), Agents (agent map, handovers, lineage of created agents,
+authoring, ATT&CK mapping), Signals (pool, funnel, verdicts, focus queue), Users & Entities, Business Resilience, Cases,
+Response, Detection, Observability, Evaluation.
+
+## Decisions
+
+- Windows VM tomorrow; the user provides the company LLM gateway later. Until then NVIDIA's API, used only when needed.
+- Phone notifications go to the team lead's phone; the user wires that part. The SOC raises the requests and accepts answers.
+- Nothing is pushed to any git remote. Local commits only.
+- The simulations are deleted from the app; they remain in the baseline commit.

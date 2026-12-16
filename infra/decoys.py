@@ -7,7 +7,7 @@ import socket
 import threading
 import time
 
-from .common import HOST, Log, Settings, beat, settings_from_command_line
+from .common import Log, Settings, beat, settings_from_command_line
 
 GREETING = {"SSH": b"SSH-2.0-OpenSSH_8.9p1\r\n", "Telnet": b"login: ", "VNC": b"RFB 003.008\n", "Redis": b"-NOAUTH Authentication required.\r\n"}
 
@@ -18,7 +18,7 @@ class Decoys:
         for port, service in settings.decoy_ports.items():
             listener = socket.socket()
             try:
-                listener.bind((HOST, port))
+                listener.bind((settings.public_host, port))
                 listener.listen(16)
             except OSError:
                 listener.close()

@@ -1,6 +1,8 @@
 """What every part of the infrastructure shares: settings, secrets, logs and a base for its web servers.
 
-Every server listens on this computer only. Each one writes its own log, one JSON object per line,
+Every server listens on this computer only, except the gateway and the decoy ports when `public_host` is set (python run.py
+--listen ADDRESS), so that an attacker on another machine can reach the company the way the internet would. The Portal, the
+Records API, the gateway's admin port and the SOC never listen on the network. Each one writes its own log, one JSON object per line,
 which is what the SOC reads. Logs never contain passwords, keys or session values.
 """
 
@@ -61,16 +63,19 @@ class Settings:
     secrets_file: Path
     ports: dict[str, int] = field(default_factory=lambda: dict(PORTS))
     decoy_ports: dict[int, str] = field(default_factory=lambda: dict(DECOY_PORTS))
+    public_host: str = HOST  # where the gateway and the decoys listen; everything else stays on HOST
 
     @classmethod
     def load(cls, state: Path) -> "Settings":
         config = json.loads((state / "config.json").read_text(encoding="utf-8"))
-        return cls(state, Path(config["secrets_file"]), config["ports"], {int(k): v for k, v in config["decoy_ports"].items()})
+        return cls(state, Path(config["secrets_file"]), config["ports"], {int(k): v for k, v in config["decoy_ports"].items()},
+                   config.get("public_host", HOST))
 
     def save(self) -> None:
         self.state.mkdir(parents=True, exist_ok=True)
         (self.state / "config.json").write_text(json.dumps({"secrets_file": str(self.secrets_file), "ports": self.ports,
-                                                            "decoy_ports": self.decoy_ports}, indent=1), encoding="utf-8")
+                                                            "decoy_ports": self.decoy_ports, "public_host": self.public_host}, indent=1),
+                                               encoding="utf-8")
 
     @property
     def secrets(self) -> dict[str, Any]:
@@ -179,12 +184,14 @@ class Service(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != "nt"  # on Windows, reuse would let two servers share one port
 
-    def __init__(self, name: str, port: int, handler: type, settings: Settings):
-        super().__init__((HOST, port), handler)
-        self.name, self.settings, self.log = name, settings, Log(settings, name)
+    def __init__(self, name: str, port: int, handler: type, settings: Settings, host: str = HOST, log: "Log | None" = None):
+        """`log`: share another server's log, for a second address of the same service; only the first one reports heartbeats."""
+        super().__init__((host, port), handler)
+        self.name, self.settings, self.log = name, settings, log or Log(settings, name)
         self.network = settings.secrets["network"]  # proves a request came through the company's own network
         self.control = settings.secrets["control"]  # only the SOC has it
-        beat(self.log, lambda: self.socket.fileno() != -1)
+        if log is None:
+            beat(self.log, lambda: self.socket.fileno() != -1)
 
 
 def beat(log: Log, alive: Any = lambda: True) -> None:

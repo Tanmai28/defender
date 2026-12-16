@@ -8,7 +8,7 @@ from pathlib import Path
 from .demo import SCRIPTS, run_demo
 from .factory import Factory, FactoryError
 from .gate import check_specs
-from .llm import LLM, AgentStopped, azure_models
+from .llm import LLM, AgentStopped, models as azure_models
 from .models import Charter, Review, Strict, load_specs, save_specs
 from . import dataset, notify
 from .page import build_page

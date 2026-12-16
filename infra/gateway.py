@@ -188,12 +188,20 @@ class Admin(Handler):
         self.send_json({"ok": True, "action": action, "target": t})
 
 
-def make(settings: Settings) -> tuple[Service, Service]:
+def addresses(public_host: str) -> list[str]:
+    """Where the gateway listens. One network address only: customers on this computer still need a way in."""
+    return [public_host] if public_host in (HOST, "0.0.0.0", "::") else [public_host, HOST]
+
+
+def make(settings: Settings) -> tuple[Service, ...]:
     enforcement = Enforcement(settings.state / "gateway" / "enforcement.json")
-    public = Service("gateway", settings.ports["gateway"], Public, settings)
+    first, *more = addresses(settings.public_host)
+    public = Service("gateway", settings.ports["gateway"], Public, settings, host=first)  # the only way in
+    servers = [public, *(Service("gateway", settings.ports["gateway"], Public, settings, host=h, log=public.log) for h in more)]
     admin = Service("gateway_admin", settings.ports["gateway_admin"], Admin, settings)
-    public.enforcement = admin.enforcement = enforcement
-    return public, admin
+    for server in (*servers, admin):
+        server.enforcement = enforcement
+    return (*servers, admin)
 
 
 if __name__ == "__main__":

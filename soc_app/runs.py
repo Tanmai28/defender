@@ -15,7 +15,7 @@ from typing import Any
 
 from soc_factory.demo import SCRIPTS, scripted
 from soc_factory.factory import Factory, FactoryError
-from soc_factory.llm import LLM, AgentStopped, azure_models
+from soc_factory.llm import LLM, AgentStopped, models as azure_models
 from soc_factory.models import AgentSpec, Charter, Strict, SubAgent, load_specs
 from soc_factory.notify import Ntfy
 from soc_factory.orchestrator import TITLE as ORCHESTRATOR

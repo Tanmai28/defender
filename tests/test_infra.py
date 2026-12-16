@@ -319,3 +319,37 @@ class Logs(Company):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Listen(unittest.TestCase):
+    """--listen: only the gateway and the decoys reach the network; customers on this computer still get in."""
+
+    def test_only_the_gateway_and_decoys_listen_on_the_public_address(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            settings = Settings(state=root / "state", secrets_file=root / "secrets.json",
+                                ports={n: free_port() for n in ("gateway", "gateway_admin", "portal", "records")}, decoy_ports={free_port(): "SSH"},
+                                public_host="127.0.0.2")
+            prepare(settings)
+            self.assertEqual(Settings.load(settings.state).public_host, "127.0.0.2")  # every part reads it from the saved settings
+            servers = [records.make(settings), portal.make(settings), *gateway.make(settings)]
+            decoys = Decoys(settings)
+            decoys.start()
+            try:
+                bound = {(s.name, s.server_address[0]) for s in servers}
+                self.assertEqual(bound, {("records", HOST), ("portal", HOST), ("gateway", "127.0.0.2"), ("gateway", HOST), ("gateway_admin", HOST)})
+                gateways = [s for s in servers if s.name == "gateway"]
+                self.assertIs(gateways[0].log, gateways[1].log)  # one log for the gateway, whichever address was used
+                port = next(iter(settings.decoy_ports))
+                with socket.socket() as probe:
+                    self.assertEqual(probe.connect_ex(("127.0.0.2", port)), 0)
+            finally:
+                for s in servers:
+                    s.server_close()
+                decoys.close()
+
+    def test_every_network_needs_no_second_gateway(self):
+        # Decided without opening a port on every network, which would make Windows ask about its firewall.
+        self.assertEqual(gateway.addresses("0.0.0.0"), ["0.0.0.0"])
+        self.assertEqual(gateway.addresses(HOST), [HOST])
+        self.assertEqual(gateway.addresses("10.0.0.5"), ["10.0.0.5", HOST])
