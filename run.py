@@ -71,7 +71,7 @@ def main() -> None:
     settings = default_settings()
     if not args.no_infra:
         prepare(settings, reset=args.reset_infra)  # before the SOC starts, which needs the collector's token
-    app = App()
+    app = App(scanner=ROOT / "tools" / "trivy")
     try:
         server = Server(args.port, app)
     except OSError:

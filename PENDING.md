@@ -24,8 +24,10 @@ Nobody but a person can do these.
 
 7. **Two doors the asset register found** (Assets page): should the gateway pass `/records-api` on from outside at all, and should uploaded documents
    need a sign-in? Both change the application, so a person decides.
-8. **The next sources for the asset register** (`ASSETS.md`): reading the Google Cloud project this machine runs in (read-only, with its owner's yes), and
-   Trivy to compare software with published vulnerabilities (a download). Asked on 2026-12-17, not answered yet.
+8. **The next sources for the asset register** (`ASSETS.md`): reading the Google Cloud project this machine runs in (read-only, with its owner's yes).
+   Asked on 2026-12-17, not answered yet.
+9. **What Trivy does not compare yet:** the Wazuh image (it would first be downloaded from Docker Hub, and Wazuh does not run here), Python and Windows
+   themselves. And a vulnerable package is only shown: whether the SOC should prepare the update for a person to accept is not decided.
 
 ## 2. Connectors: what is left
 

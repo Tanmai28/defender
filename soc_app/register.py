@@ -70,9 +70,10 @@ def plain_path(path: str) -> str:
 
 class Register:
     def __init__(self, store: Store, controls: Any, inventory: Any = None, patcher: Any = None, supplychain: Any = None, facts: Any = None,
-                 every: float = SWEEP_EVERY):
+                 every: float = SWEEP_EVERY, vulnscan: Any = None):
         self.store, self.controls, self.inventory, self.patcher, self.supplychain = store, controls, inventory, patcher, supplychain
         self.facts = facts or (lambda: [])  # the outside services in use, as [(name, what it is)]
+        self.vulnscan = vulnscan  # compares the software with the published vulnerabilities (soc_app/vulnscan.py)
         self.every, self.stopped, self.thread, self.errors = every, threading.Event(), None, 0
         self.answers: dict[str, tuple[float, dict[str, Any]]] = {}  # path -> when it was asked about, and what the application said
         self.own: dict[str, dict[str, Any]] = {}                    # the applications' own lists of doors, to measure discovery against
@@ -296,9 +297,16 @@ class Register:
         built = self.supplychain.last if self.supplychain is not None else {}
         for ident, name, key in (("python", "Python packages", "packages"), ("web", "Web packages", "web_packages"), ("images", "Container images", "images")):
             if built.get(key):
+                if ident == "images":
+                    known = {"unchecked": "Not compared with any public list of known vulnerabilities: the image would have to be downloaded first."}
+                else:
+                    known = self.vulnscan.about(ident) if self.vulnscan is not None else {"unchecked": "Not compared with any public list of known vulnerabilities."}
+                proofs = ["What is installed was compared with what was pinned"] if ident == "python" else []
+                unchecked = [known["unchecked"]] if known["unchecked"] else []
+                if ident == "web":  # installing checks each package's hash; nothing checks it afterwards
+                    unchecked.append("What was installed for the web build is not compared with the list afterwards.")
                 put(f"software:{ident}", name, "list", ident == "python", what=f"{built[key]}, each pinned to one version.", importance="medium",
-                    unchecked="Not compared with any public list of known vulnerabilities yet.",
-                    proof="Compared with what was pinned" if ident == "python" else "")
+                    vulnerable=known.get("vulnerable", []), unchecked=" ".join(unchecked), proof=". ".join(proofs + ([known["by"]] if known.get("by") else [])))
         for name, what in self.facts():
             put(f"supplier:{name[:80]}", name[:80], "sweep", False, what=what, importance="medium",
                 blind="What the supplier does with the access cannot be seen from here.")
@@ -342,6 +350,7 @@ class Register:
             if a["status"] == "closed" or d.get("decoy"):
                 continue
             findings += [{"kind": "weak", "text": f"Open weak point {w}"} for w in d.get("weaknesses", [])]
+            findings += [{"kind": "weak", "text": text} for text in d.get("vulnerable", [])]
             if a["type"] in ("door", "system") and d.get("service") in passed:
                 findings.append({"kind": "claim", "text": f"The company's list says {d['service']} answers only inside the company network, but the "
                                                           f"gateway passes {passed[d['service']]} on to it from outside."})

@@ -20,3 +20,6 @@ gc-*.json
 
 # LLM provider settings and key. Never commit.
 .env
+
+# Downloaded security tools (Trivy) and their databases. ASSETS.md says how to set them up
+tools/

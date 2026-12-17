@@ -5,6 +5,23 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Added: Trivy compares our packages with the published vulnerabilities, on the Assets page
+- **Why:** the register said of every software asset that it was not compared with any list of known vulnerabilities. The user asked for Trivy to be
+  downloaded and connected to the Assets page.
+- **Installed:** Trivy 0.77.0 (Aqua Security, from its GitHub release) in `tools/trivy/`, which git ignores. The archive's SHA-256 matches both Trivy's own
+  checksum file and GitHub's; the program is not signed by Windows' scheme; Windows Defender found nothing. With its data it takes about 2 GB.
+- **What:** `soc_app/vulnscan.py` (new) runs it every six hours and after a list changes. It starts only the file with the chosen SHA-256 (another
+  one raises DET-120), gives it copies of the two lists and none of our settings, keys or sign-ins, and sends no package name anywhere.
+  Each scan holds two old packages with known vulnerabilities: a scan that misses them is not believed. A failed scan keeps the earlier answer and its date.
+- **Register and page:** a vulnerable package is a weak point of its software asset, with the version that fixes it; new tab "Known vulnerabilities"
+  (`soc_app/register.py`, `server.py`, `telemetry.py`, `run.py`, `web/src/assets.jsx`). Nothing is updated by itself.
+- **Also:** `ASSETS.md` (how it works, how to set it up), `AGENTS.md`, `PENDING.md`, `.gitignore`.
+- **Checked:** all 319 tests passed before the last correction (which version closes all of a package's vulnerabilities), and after it those of
+  the scan and the register (new: `tests/test_vulnscan.py`, 13, with made-up answers and no network), `validate` passes, the UI builds. On the running application:
+  19 Python and 46 web packages compared, none left out, 0 known vulnerabilities, 18 found in the two test packages, no error on the page. On a
+  temporary copy with two old packages put on the list, the page names their vulnerabilities and fixes.
+- **Not checked:** the set-up commands on another computer. Not compared: the Wazuh image, Python and Windows themselves.
+
 ### Added: the asset register: what counts as an asset, found also through what attackers ask for, and tied to patching
 - **Why:** the user said that a company, its CIO included, does not know its own least inventory, that a SIEM does not show it, and that the
   attackers' own pattern could discover assets, which are then secured. They agreed to a first version on our own application.

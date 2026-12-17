@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { Icon } from './icons.jsx'
 import { day, Empty, num, Off, Stats, useAct, useLive } from './ui.jsx'
 
-const TABS = [['attack', 'Found through attacks'], ['all', 'All assets'], ['wishes', 'What attackers look for'], ['meaning', 'What counts as an asset']]
+const TABS = [['attack', 'Found through attacks'], ['all', 'All assets'], ['known', 'Known vulnerabilities'], ['wishes', 'What attackers look for'], ['meaning', 'What counts as an asset']]
 const FINDING = {
   weak: ['Weak point', 'bad'], claim: ['List is wrong', 'bad'], exposed: ['Exposed', 'bad'], blind: ['Not watched', 'warn'], unchecked: ['Not checked', 'warn'],
   path: ['Open way in', 'bad'], unlisted: ['Not on the list', 'warn'], owner: ['No owner', 'warn'],
@@ -20,7 +20,7 @@ const MEANING = [
   ['Systems', 'What runs the business: servers, services, devices', 'The company\'s list, the sweep, what sends logs'],
   ['Identities', 'Who can act: people, service accounts', 'The applications that hold them'],
   ['Data', 'What an attacker wants: customer records, documents, payments', 'The applications that hold it'],
-  ['Software', 'What it is built from: packages, container images', 'The pinned lists, compared with what is installed'],
+  ['Software', 'What it is built from: packages, container images', 'The pinned lists, compared with what is installed and, by Trivy, with the published vulnerabilities'],
   ['Suppliers', 'Who outside has access: AI provider, connected tools', 'The SOC\'s settings'],
 ]
 
@@ -57,7 +57,7 @@ export function Assets() {
       <div className="tabs" role="tablist" aria-label="Assets">
         {TABS.map(([k, label]) => <button key={k} aria-current={tab === k ? 'true' : undefined} onClick={() => setTab(k)}>{label}</button>)}
       </div>
-      {tab === 'attack' ? <ByAttack data={data} /> : tab === 'all' ? <All data={data} reload={reload} /> : tab === 'wishes' ? <Wishes data={data} /> : <Meaning data={data} />}
+      {tab === 'attack' ? <ByAttack data={data} /> : tab === 'all' ? <All data={data} reload={reload} /> : tab === 'known' ? <Known scan={data.scan} assets={data.assets} /> : tab === 'wishes' ? <Wishes data={data} /> : <Meaning data={data} />}
     </>
   )
 }
@@ -202,6 +202,60 @@ function One({ asset: a, data, reload }) {
   )
 }
 
+const LIST = { python: 'Python packages', web: 'Web packages' }
+const TONE = { critical: 'bad', high: 'bad', medium: 'warn' }
+
+/** What Trivy found when it compared the packages with the published vulnerabilities. Its text is written by others: shown as text only. */
+function Known({ scan, assets }) {
+  if (!scan?.enabled || !scan.on) return <Off what="The vulnerability scan" />
+  const { last, error } = scan
+  const answers = Object.entries(last.answers ?? {})
+  const found = answers.flatMap(([, a]) => a.found)
+  const all = answers.reduce((n, [, a]) => n + a.all, 0)
+  const open = assets.filter((a) => a.type === 'software').flatMap((a) => a.findings.filter((f) => f.kind === 'unchecked').map((f) => [a.name, f.text]))
+  return (
+    <>
+      {error && <p className="note" role="status"><b>The latest scan gave no answer.</b> {error} {last.time && 'The result below is from the scan before it.'}</p>}
+      {!last.time ? (
+        <section className="card"><Empty>{scan.installed ? 'The first scan has not finished yet.' : 'Trivy is not on this computer. ASSETS.md says how to put it there.'}</Empty></section>
+      ) : (
+        <>
+          <Stats items={[
+            ['Packages compared', num(answers.reduce((n, [, a]) => n + a.compared, 0)), answers.map(([k, a]) => `${num(a.compared)} ${LIST[k] ?? k}`).join(', ')],
+            ['Known vulnerabilities', num(all), all ? 'a newer version closes those with a fix' : 'in these exact versions', all ? 'bad' : 'good'],
+            ['Scanner tested', `${num(last.tested)} found`, 'in two old packages added to every scan on purpose; a scan that misses them is not believed', 'good'],
+            ['List of vulnerabilities', last.database ? `${day(last.database)} UTC` : 'unknown', last.renewed ? 'when it was made' : 'could not be renewed at the latest scan', last.renewed ? '' : 'warn'],
+          ]} />
+          <section className="card">
+            <div className="card-head"><h2>Known vulnerabilities in our packages</h2><small>{last.tool}, {day(last.time)} UTC; again every {scan.every_seconds / 3600} hours and when a list changes</small></div>
+            {found.length ? (
+              <div className="table-wrap tall" tabIndex={0} role="region" aria-label="Known vulnerabilities">
+                <table>
+                  <thead><tr><th>Package</th><th>Version here</th><th>Severity</th><th>Vulnerability</th><th>Fixed in</th></tr></thead>
+                  <tbody>{found.map((v) => (
+                    <tr key={`${v.package} ${v.version} ${v.id}`}><td className="mono">{v.package}</td><td className="mono">{v.version}</td>
+                      <td><span className={`chip ${TONE[v.severity] ?? ''}`}>{v.severity}</span></td>
+                      <td><span className="mono">{v.id}</span> {v.title}</td><td className="mono">{v.fixed_in || 'no fix yet'}</td></tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            ) : <Empty>None of the packages on our lists has a published vulnerability in the version we use.</Empty>}
+            <p className="note">Nothing is updated by itself: a person moves a package to a fixed version, and the tests say whether the application still works with it.
+              The comparison runs on this computer, and no package name leaves it.</p>
+          </section>
+        </>
+      )}
+      <section className="card">
+        <div className="card-head"><h2>Still open</h2><small>what this does not tell</small></div>
+        <ul>
+          {open.map(([name, text]) => <li key={name}><b>{name}:</b> {text}</li>)}
+          <li>Python and Windows themselves are not compared, and a vulnerability that nobody has published is on no list.</li>
+        </ul>
+      </section>
+    </>
+  )
+}
+
 function Wishes({ data }) {
   const w = data.wishes
   return (
@@ -246,8 +300,8 @@ function Meaning({ data }) {
         <div className="card-head"><h2>How complete is this?</h2></div>
         <p>The applications' own code names <b>{num(m.doors)}</b> web doors. Attack traffic, visitors and the SOC's own check found <b>{num(m.found)}</b> of them without looking there.
           {m.only_in_code.length > 0 && <> Only the code showed: <span className="mono">{m.only_in_code.join(', ')}</span>.</>}</p>
-        <p className="note">Not covered yet: cloud accounts, other servers and laptops, SaaS applications, and whether a software version has a published vulnerability.
-          Nobody can prove that a register is complete.</p>
+        <p className="note">Not covered yet: cloud accounts, other servers and laptops, SaaS applications, and published
+          vulnerabilities in container images, Python and Windows themselves. Nobody can prove that a register is complete.</p>
       </section>
     </>
   )

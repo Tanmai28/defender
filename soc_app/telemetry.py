@@ -246,7 +246,7 @@ class Telemetry:
     run the few it needs."""
 
     ORDER = ("wazuh", "detector", "verifier", "behavior", "responder", "predictor", "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer", "feed", "egress", "supplychain",
-             "connectors", "register", "desk", "supervisor")  # started in this order, stopped in reverse
+             "vulnscan", "connectors", "register", "desk", "supervisor")  # started in this order, stopped in reverse
 
     def __init__(self, store: Store, collector: Collector | None = None, detector: Any = None, responder: Any = None, desk: Any = None,
                  **more: Any):
@@ -258,7 +258,7 @@ class Telemetry:
         self.guard, self.fpmodel, self.fallback = more.get("guard"), more.get("fpmodel"), more.get("fallback")
         self.operations, self.reposcan, self.sealer = more.get("operations"), more.get("reposcan"), more.get("sealer")
         self.feed, self.egress, self.supplychain, self.connectors = more.get("feed"), more.get("egress"), more.get("supplychain"), more.get("connectors")
-        self.register = more.get("register")
+        self.register, self.vulnscan = more.get("register"), more.get("vulnscan")
 
     def start(self) -> None:
         if self.collector:

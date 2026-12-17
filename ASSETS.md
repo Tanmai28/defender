@@ -13,7 +13,7 @@ in neither. This SOC therefore starts from the definition, not from a list.
 | System | What runs the business: servers, services, devices | The company's list, the sweep, what sends logs |
 | Identity | Who can act: people, service accounts | The applications that hold them |
 | Data | What an attacker wants: customer records, documents, payments | The applications that hold it |
-| Software | What it is built from: packages, container images | The pinned lists, compared with what is installed |
+| Software | What it is built from: packages, container images | The pinned lists, compared with what is installed and, by Trivy, with the published vulnerabilities |
 | Supplier | Who outside has access: AI provider, connected tools | The SOC's settings |
 
 ## The least to know about each
@@ -46,9 +46,33 @@ try everywhere, on every application behind the gateway. So a door can be found 
 - Attack traffic shows only what attackers can reach, and only after somebody tried. It is one source among several.
 - The applications here answer the SOC's question through a control built for it. In another company the same step needs a read-only look
   at the web server's configuration, the API's description, or an approved scan.
-- Not read yet: cloud accounts, other servers and laptops, SaaS applications, and whether a software version has a published
-  vulnerability. The register says so on each record it concerns.
+- Not read yet: cloud accounts, other servers and laptops, SaaS applications, and published vulnerabilities in container images, Python
+  and Windows themselves.
 - Nobody can prove that a register is complete. The Assets page shows how many of the applications' own doors were found without
   looking in their code.
 
-The code is `soc_app/register.py`, the page is **Assets** (`web/src/assets.jsx`), and the tests are `tests/test_register.py`.
+## Known vulnerabilities: Trivy
+
+Trivy (Aqua Security, open source) compares the Python and web packages on our lists with the published vulnerabilities, every six hours and
+within about a minute after a list changed. The Assets page shows the answer under **Known vulnerabilities** and on each software asset.
+
+- Only the file whose SHA-256 is in `CHOSEN` (`soc_app/vulnscan.py`) is started. It gets copies of the two lists and no settings, keys or sign-ins.
+- The comparison runs on this computer. Only the list of vulnerabilities is downloaded, from Trivy's own address; no package name is sent.
+- Each scan also holds two old packages with well-known vulnerabilities. If Trivy misses them, its answer is not believed.
+- Nothing is updated by itself. Moving a package to a fixed version is a person's work, followed by the tests.
+
+To put it on another Windows computer (a download of about 55 MB, then about 150 MB at the first scan; about 2 GB on the disk), in PowerShell from
+the project root:
+
+```powershell
+$to = "tools\trivy"; New-Item -ItemType Directory -Force $to | Out-Null
+Invoke-WebRequest "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_windows-64bit.zip" -OutFile "$to\trivy.zip"
+(Get-FileHash "$to\trivy.zip").Hash   # must be A9EDB7F1FA8CC1617368DC9012A949448F37E0649F3995028BF15D0915115CEB; stop if it is not
+Expand-Archive "$to\trivy.zip" $to; Remove-Item "$to\trivy.zip"
+```
+
+For another version, compare its hash with the one Trivy publishes, read Trivy's security advisories (one release was compromised in March 2026),
+and then add the SHA-256 of its `trivy.exe` to `CHOSEN`. `tools/` is never committed.
+
+The code is `soc_app/register.py`, the page is **Assets** (`web/src/assets.jsx`), and the tests are `tests/test_register.py`
+and, for Trivy (`soc_app/vulnscan.py`), `tests/test_vulnscan.py`.

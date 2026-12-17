@@ -108,6 +108,7 @@ repository that must never be committed to.
 | `soc_app/defense.py` | The defense for each kind of attack, worked out in code, including the virtual patch before the real fix |
 | `soc_app/assets.py` | Asset discovery: declared systems, listening ports, Portal accounts and sensors, swept every 20 s; DET-102 and DET-103 for what appears |
 | `soc_app/register.py` | The asset register: what attackers, visitors, the SOC's own check, the sweep and the company's list each show, confirmed by the applications, with what is missing |
+| `soc_app/vulnscan.py` | Known vulnerabilities: runs Trivy (`tools/trivy/`, never committed) on the package lists for the asset register. Off unless `run.py` turns it on, so no test runs it |
 | `soc_app/patching.py` | Patching before the attack: the Portal's self-test and secret scan every 30 s, patches through the plan, proof, DET-107 |
 | `soc_app/recovery.py` | The recovery clock: from the first suspicious event to contained and every repair proven, within `recover_within_minutes` |
 | `soc_app/guard.py` | The flood guard: DET-106 when alerts arrive faster than anyone can read, and only critical automatic cases meanwhile |
@@ -167,6 +168,8 @@ These are the point of the design. Do not weaken one to make a test or a run pas
 - What an attacker asks for is only a lead: the asset register lists a door only when the application confirms it, never gives an agent an
   address that was only asked for, and never opens a door to find out (a decoy would be touched). `Patcher.secure` acts for it only under
   an approved plan and while patching is not paused.
+- The vulnerability scan (`soc_app/vulnscan.py`) starts only a Trivy whose SHA-256 is in `CHOSEN`, with copies of the package lists and without
+  settings, keys or anyone's sign-ins. A scan that misses its planted known vulnerabilities is never believed. It updates nothing by itself.
 - A virtual patch at the gateway (`virtual_patch`) refuses, for everyone, only requests that would use one weak point; it never
   holds a sender, lasts 24 hours at most, and is lifted once the real fix is proven.
 - When a request for a real attack waits past its deadline (critical 5 minutes, high 10, medium 15, low 30), `soc_app/fallback.py`
@@ -358,7 +361,8 @@ SDK and the network replaced.
 - Proven live on 2026-12-17: `python -m soc_factory check` with five Vertex models, all working, and a takeover between Claude and another
   model in both directions. The user gave the key file for this test. `.env` was not changed: the user adds the lines.
 - Added on 2026-12-17, covered by `tests/test_register.py`: the asset register and the Assets page. Seen on the
-  running application, without a fix made through it: the response plan is not approved. It reads no cloud account, no other computer and no list of published vulnerabilities yet.
+  running application, without a fix made through it: the response plan is not approved. It reads no cloud account and no other computer yet.
+- Added on 2026-12-17, covered by `tests/test_vulnscan.py`: Trivy 0.77.0 compares the package lists with the published vulnerabilities.
 - The demo machine is a Windows VM; `setup.ps1` sets the project up there.
 
 Update this section when it stops being true.

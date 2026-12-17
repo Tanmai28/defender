@@ -54,9 +54,11 @@ class App:
     """What the API does, without the web part."""
 
     def __init__(self, pace: float = 0, company: Company | None = None, phone_file: Path = ROOT / "local" / "ntfy.json",
-                 telemetry: Telemetry | None = None, connectors_file: Path = ROOT / "local" / "connectors.json"):
+                 telemetry: Telemetry | None = None, connectors_file: Path = ROOT / "local" / "connectors.json",
+                 scanner: Path | None = None):
         self.company, self.pace, self.phone_file, self.telemetry = company or Company(), pace, phone_file, telemetry
         self.connectors_file = connectors_file  # the connected tools' settings and secrets
+        self.scanner = scanner  # the folder Trivy is in; without one, nothing is scanned and nothing is downloaded
         self.real_case_parts: dict[str, Any] = {}  # what a run needs of the SOC: store, detector, responder and so on
         self.runs: OrderedDict[str, Run] = OrderedDict()
         self._lock = threading.Lock()
@@ -90,6 +92,7 @@ class App:
         from .supplychain import SupplyChain
         from .ueba import Behavior
         from .verify import Verifier
+        from .vulnscan import VulnScan
         from .wazuh import Wazuh
 
         activity = Activity(store)
@@ -114,7 +117,8 @@ class App:
         egress = Egress(store, detector, feed)
         supplychain = SupplyChain(store, detector)
         connectors = Connectors(store, detector, responder, verifier, feed, guard, self.connectors_file)
-        register = Register(store, controls, inventory, patcher, supplychain, lambda: self.suppliers(connectors))
+        vulnscan = VulnScan(store, self.scanner, detector)
+        register = Register(store, controls, inventory, patcher, supplychain, lambda: self.suppliers(connectors), vulnscan=vulnscan)
         if collector is not None:
             collector.hook = connectors.push
         arena = Arena(store, detector, metrics)
@@ -132,7 +136,7 @@ class App:
                                    metrics=metrics, arena=arena, supervisor=supervisor, activity=activity, dataset=dataset, wazuh=wazuh,
                                    inventory=inventory, patcher=patcher, recovery=recovery, guard=guard, fpmodel=fpmodel,
                                    fallback=fallback, operations=operations, reposcan=reposcan,
-                                   sealer=sealer, feed=feed, egress=egress, supplychain=supplychain, connectors=connectors, register=register)
+                                   sealer=sealer, feed=feed, egress=egress, supplychain=supplychain, vulnscan=vulnscan, connectors=connectors, register=register)
         return self.telemetry
 
     def suppliers(self, connectors: Any) -> list[tuple[str, str]]:
@@ -167,7 +171,7 @@ class App:
             "telemetry": self.telemetry is not None,
             "parts": {n: self.has(n) for n in ("detector", "responder", "verifier", "behavior", "predictor", "metrics", "arena", "supervisor", "desk",
                                                 "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer",
-                                                "feed", "egress", "supplychain", "connectors", "register")},
+                                                "feed", "egress", "supplychain", "vulnscan", "connectors", "register")},
         }
 
     def _count_events(self, store: Any) -> int:
@@ -469,7 +473,7 @@ class App:
         return self.part("patcher").set_paused(body["paused"], "person")
 
     def register_overview(self) -> dict[str, Any]:
-        return {"enabled": True, **self.telemetry.register.overview()} if self.has("register") else {"enabled": False}
+        return {"enabled": True, **self.telemetry.register.overview(), "scan": self._overview_of("vulnscan")} if self.has("register") else {"enabled": False}
 
     def claim_asset(self, body: dict[str, Any]) -> dict[str, Any]:
         """A person puts an asset on the company's list. Kept in the audit trail like every other word of a person."""
