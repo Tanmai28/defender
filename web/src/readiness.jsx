@@ -148,6 +148,8 @@ function Before({ data, reload }) {
         ) : <Empty>Nothing has appeared or gone since the first sweep.</Empty>}
       </section>
       <RepoScan data={data.reposcan} />
+      <Supply data={data.supplychain} flood={data.flood} />
+      <Outbound data={data.egress} />
     </>
   )
 }
@@ -165,6 +167,42 @@ function RepoScan({ data }) {
           <tbody>{found.map((x) => <tr key={x.file + x.fingerprint}><td className="mono">{x.file}</td><td>{x.line}</td><td>{x.kind}</td><td className="mono">{x.fingerprint}</td></tr>)}</tbody>
         </table>
       ) : <Empty>No real key in the project's files.</Empty>}
+    </section>
+  )
+}
+
+function Supply({ data, flood }) {
+  if (!data || data.enabled === false) return null
+  const last = data.last ?? {}
+  const key = flood?.ai_key
+  const compared = flood?.ai_key_compared
+  return (
+    <section className="card">
+      <div className="card-head"><h2>What the SOC itself is built from</h2><small>{last.time ? `checked ${clock(last.time)} UTC, every ${Math.round(data.every_seconds / 60)} min` : 'first check soon'}</small></div>
+      <p className="note">Every package and image is pinned by its hash, and installed files are compared with what was installed. One that differs is an alert (DET-120).</p>
+      <p><span className={`chip ${!last.time ? '' : last.problems?.length ? 'bad' : 'good'}`}>{!last.time ? 'Not checked yet' : last.problems?.length ? `${last.problems.length} changed` : 'Nothing changed'}</span>{' '}
+        {last.time && `${num(last.packages)} Python packages, ${num(last.web_packages)} web packages, ${num(last.images)} container image(s)`}</p>
+      {last.problems?.length > 0 && <ul>{last.problems.map((p) => <li key={p.package}><b>{p.package}</b>: {p.why}</li>)}</ul>}
+      {last.items?.length > 0 && <details><summary>{last.items.length} thing(s) for a person to look at</summary><ul>{last.items.map((i) => <li key={i}>{i}</li>)}</ul></details>}
+      <p><b>The AI key</b> {key ? <span className={`chip ${key.due ? 'warn' : 'good'}`}>{key.due ? `Change it: in use for ${key.days} days` : `In use for ${key.days} day(s) here`}</span> : <span className="chip">No key in use</span>}{' '}
+        {compared ? `The provider counted ${num(compared.theirs)} output tokens in ${compared.hours} hour(s), the SOC ${num(compared.ours)}.` : 'Use of it elsewhere is seen only with the Anthropic usage report connected in Settings.'}</p>
+    </section>
+  )
+}
+
+function Outbound({ data }) {
+  if (!data || data.enabled === false) return null
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Where the company's services connect to</h2><small>reported from inside each service</small></div>
+      <p className="note">None of them has a reason to connect out, so each place is an alert: a capture, paste, tunnel or chat service (DET-122), a name server
+        (DET-121), a listed host (DET-119), or anywhere else (DET-116).{data.resolvers_allowed.length > 0 && ` Allowed resolvers: ${data.resolvers_allowed.join(', ')}.`}</p>
+      {data.places.length ? (
+        <table>
+          <thead><tr><th>Time (UTC)</th><th>Service</th><th>Place</th><th>Port</th></tr></thead>
+          <tbody>{data.places.slice(0, 12).map((p, i) => <tr key={p.time + i}><td className="short">{day(p.time)}</td><td>{p.service}</td><td className="mono">{p.host || p.address}</td><td>{p.port}</td></tr>)}</tbody>
+        </table>
+      ) : <Empty>No service has connected out.</Empty>}
     </section>
   )
 }

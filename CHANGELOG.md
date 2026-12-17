@@ -5,6 +5,63 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Added: connectors to 26 security tools with a Settings page, results exchanged both ways, and the nine open ARTEX rows closed
+- **Why:** the user asked for the pending work to be built first: close the 3 missing ARTEX rows and finish the 6 partial ones,
+  connectors to the prominent SOC tools on a Settings page (through an API or an MCP server), and results to and fro.
+- **Connectors** (`soc_app/wire.py`, `soc_app/connectors.py`, `soc_app/connect.py`, all new): Splunk, Microsoft Sentinel, QRadar, Elastic
+  Security, the Wazuh indexer, ServiceNow, Jira, TheHive, Cortex XSOAR, PagerDuty, Opsgenie, Slack, Teams, CrowdStrike, Defender for
+  Endpoint, SentinelOne, Okta, Entra ID, Cloudflare, MISP, TAXII 2.1, Shodan, Anthropic's usage report, any webhook, syslog in CEF, any
+  MCP server. In: alerts (pulled or pushed with the connector's own token) as the alert DET-127, and indicators. Out: real alerts, one
+  case and one message for each real campaign, indicators, verdicts on the tool's own alerts. An action in an outside tool always
+  waits for a person's yes on the Response page, and is taken back there. No AI reads what a tool sends.
+- **Settings page** (`web/src/settings.jsx`, a route and an icon): connected tools, add a tool, the indicator feed, what was exchanged.
+- **ARTEX rows:** the indicator feed is connected (DET-119, T25); pinned and checked packages and images (DET-120, T29:
+  `requirements.in`, `requirements.txt` with hashes, `setup.ps1`, `infra/wazuh/docker-compose.yml`, `soc_app/supplychain.py`); a sensor inside each
+  service and what its connections mean (DET-121 and DET-122, T21 to T23: `infra/netwatch.py`, `infra/common.py`, `soc_app/egress.py`); retries
+  on a schedule and sudden stops (DET-123 and DET-124, T24: `soc_app/ueba.py`); a service open to the network and a new device (DET-125 and
+  DET-126, T2 and T32: `soc_app/assets.py`); the AI key's age and its use elsewhere (T27: `soc_factory/llm.py`, `soc_app/guard.py`).
+  `soc_app/artex.py`: 19 covered, 2 partial, 0 missing, 11 not in this lab. The two partial rows depend on what a person connects.
+- **Shown:** two new cards on the Readiness page, and outside actions by name on the Response page.
+- **Also changed:** `soc_app/server.py`, `telemetry.py`, `response.py`, `detection.py`, `verify.py`, `predict.py`, `run.py`; `AGENTS.md` (files, safety
+  rules, tests in parallel parts, current state); `PENDING.md` (section 2).
+- **Correction:** `PENDING.md` said the response plan had never been approved live. The record shows a person approved it at 05:21 UTC on
+  2026-12-17; the plan changed later that day, which ended the approval.
+- **Checked:** 251 tests pass (42 new in `tests/test_connect.py`, 14 in `tests/test_artex.py`), run in parallel parts; `validate` passes; pip's
+  dry run accepts every hash; the UI builds. On the live application: the Settings, Readiness, Response, Signals and Attack Trajectory
+  pages load without an error, the supply-chain check is clean, none of the new rules fired in the minutes it ran.
+- **Not checked:** no connector has run against a real product; for seven of them the vendor's current documentation could not be read
+  (`AGENTS.md` names them). No outside service was called by a test.
+
+### Written: `PENDING.md`, everything still open in one place; the connector and ARTEX work stopped part-way
+- **Why:** the user asked for three things (close the 3 missing ARTEX rows and finish the 6 partial ones; connectors to the
+  prominent SOC tools on a Settings page, through an API or an MCP server; results exchanged both ways), then stopped the work
+  part-way and asked for everything pending to be written down and kept in the folder.
+- **`PENDING.md` (new):** what waits for a person (the push, the response plan, a live run with the AI key, the phone and the
+  company's AI gateway, the findings in `FIXES.md`); the stopped work, with what is in the folder, what is to be built for each
+  of the nine ARTEX rows, the connectors planned, what goes in and out, the rules decided for them, and the order to finish in;
+  what stands before a deployment; the older open items from `AGENTS.md` and `PLAN.md`; offers not asked for.
+- **Begun before the stop, and left in the folder unfinished:**
+  - `soc_app/detection.py`: nine rule ids declared, DET-119 to DET-127, and added to `IN_CODE`. No code raises them yet, so the
+    Detection page lists them with 0 alerts.
+  - `soc_app/verify.py`: a reliability (`FIDELITY`) and a reason for each of the nine.
+  - `soc_app/indicators.py` (new): the indicator feed for DET-119 (marks from a person, a STIX 2.1 bundle, a connected tool or
+    this SOC's own real campaigns; a match is an alert and blocks nobody; a broad mark is set aside; marks end after 30 days). It
+    is not connected in `App.attach`, has no route, no page and no test.
+  - `tests/test_detection.py`: the rule count on the Detection page is 59 (32 rules and 27 raised in code), was 50.
+- **Not written at all:** the connector engine and catalog, the Settings page, the supply-chain check, the sensor for connections
+  out, the additions to behavior analytics, the asset inventory and the flood guard. `soc_app/artex.py` is unchanged: 12 covered,
+  6 partial, 3 missing, 11 not in this lab.
+- **Correction to the entry below ("Pushed"):** the push has not happened yet. The commit is made and everything is ready, but
+  signing in to GitHub can only be done by the user in their own window, and that has not been done: GitHub's `main` is still at
+  `435f525`. `AGENTS.md` said it was pushed and now says what is true.
+- **Read, nothing installed:** Anthropic's documentation of the usage report (`GET /v1/organizations/usage_report/messages`), for
+  the connector that is to show the SOC's AI key being used elsewhere.
+- **Files:** `PENDING.md` (new), `AGENTS.md` (the file table and the current state), `CHANGELOG.md`, `soc_app/detection.py`,
+  `soc_app/verify.py`, `soc_app/indicators.py` (new), `tests/test_detection.py`.
+- **Checked:** the three changed modules import; every rule in `IN_CODE` has a reliability; `tests/test_detection.py` passes (15
+  tests). The whole suite and `validate` were not run after these changes. Nothing was committed: the local commit still holds
+  the work as it was before this began, so a push sends none of the unfinished code. The running application was not restarted.
+
 ### Pushed: everything made on this machine today, to the team's GitHub repository; portable Git installed for it
 - **Why:** the user asked for the code to be pushed to the team's repository, and for all of it to be there.
 - **Installed:** Git was not on this machine. Portable Git (MinGit 2.56.1, the zip from the Git for Windows releases, checked

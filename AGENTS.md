@@ -37,14 +37,16 @@ python run.py --no-infra                                # the SOC only
 python run.py --no-attacks                              # no practice attackers: for a round the teammate's attacker plays
 python run.py --listen 10.0.0.5                         # the gateway and decoys also listen there, for an attacker on another machine
 .\.venv\Scripts\python.exe -m infra --reset             # the infrastructure only, put back as before any attack
-.\.venv\Scripts\python.exe -m unittest discover tests   # no AI, no phone; starts the real infrastructure on free ports; about 10 minutes
+.\.venv\Scripts\python.exe -m unittest discover tests   # no AI, no phone; starts the real infrastructure on free ports; about 16 minutes in one go
 .\.venv\Scripts\python.exe -m soc_factory validate      # check agents/ against the charter
 .\.venv\Scripts\python.exe -m soc_factory check         # calls the AI provider: one small request per model
 .\.venv\Scripts\python.exe -m soc_factory build         # calls the AI provider, many requests: the factory creates a whole team
 docker compose -f infra/wazuh/docker-compose.yml up -d  # the Wazuh manager (open-source SIEM); optional
 ```
 
-After any change, run the tests and `validate`. Run long test runs in the background, and do not change files the tests load
+After any change, run the tests and `validate`. The whole suite takes about 7 minutes when three parts run at the same time (this
+machine has four cores): `tests.test_brain`; `tests.test_infra tests.test_response tests.test_real`; and the rest, each with
+`python -m unittest <modules>`. Run long test runs in the background, and do not change files the tests load
 (rules, the charter, agents) while one is running.
 
 Ask the user before anything that calls the AI provider (`check`, `build`, opening a case, filling a gap, turning on automatic
@@ -69,6 +71,7 @@ repository that must never be committed to.
 | `charter.yaml` | The same definition for the factory: phases, capabilities, allowed tools, separated duties |
 | `PLAN.md` | The agreed plan, its phases and what is done |
 | `FIXES.md` | Every fix the page-by-page review found, marked or waiting for the user's word, and the order to make them |
+| `PENDING.md` | Everything still open in one place: what waits for a person, the work stopped part-way, older open items. Take an item out when it is done |
 | `ATTACKER_CONTRACT.md` | Scope, rules of engagement and the ground-truth log for the teammate's attacker |
 | `soc_factory/factory.py` | Factory agents and the retry loop |
 | `soc_factory/orchestrator.py` | The Orchestrator: assigns work to the main agents. No tools |
@@ -109,6 +112,16 @@ repository that must never be committed to.
 | `soc_app/artex.py` | The 32 behaviours of ARTEX-style attacks, how this SOC covers each, and which of its detections fired live |
 | `soc_app/fallback.py` | When nobody answers: past a deadline by severity, the lesser step the plan allows (a speed limit for a block, a re-check for a lock) |
 | `soc_app/operations.py` | The operations correlator: addresses that share a client, a program or targets joined into one operation, DET-110 |
+| `soc_app/connect.py` | The connectors: settings, what goes in and out, the push hook, limits, person-only outside actions. Secrets in `local/connectors.json` |
+| `soc_app/connectors.py` | The catalog: one adapter for each of the 26 outside tools, and any MCP server |
+| `soc_app/wire.py` | The careful HTTP client and the small MCP client every adapter uses: https only, no redirects, size and time limits |
+| `soc_app/indicators.py` | The indicator feed: known marks from a person, a STIX file, a connected tool or this SOC's own campaigns; DET-119 |
+| `infra/netwatch.py` | The outbound sensor inside each company service: where it connects, with the host name it looked up |
+| `soc_app/egress.py` | What each connection out means: capture, paste, tunnel or chat service (DET-122), public resolver (DET-121), listed host, anywhere else |
+| `soc_app/supplychain.py` | The pinned packages and images are still what was chosen; DET-120 for one that differs |
+| `requirements.in` | The four packages the project chose. `requirements.txt` pins them and all they need by version and SHA-256 |
+| `local/connectors.json` | The connected tools' settings and secrets. Never open, print or commit it |
+| `web/src/settings.jsx` | The Settings page: connect a tool through its API or an MCP server, the indicator feed, what was exchanged |
 | `soc_app/reposcan.py` | The repository scan: real keys in the project's own files, DET-117. Never opens `.env`, `local/`, `runs/` |
 | `soc_app/seals.py` | Seals on the stored events (a hash chain over the evidence) and their retention, with an anchor for what was removed |
 | `infra/practice_rounds.py` | Practice rounds scored by themselves after each ends, against the practice attackers' own log, outside the SOC |
@@ -162,6 +175,14 @@ These are the point of the design. Do not weaken one to make a test or a run pas
   raises DET-110 only when one of them is already in an alert. A planted decoy path (`plant_decoy`) is never one of the Portal's
   own pages or folders, at most 20 exist, at most 3 per campaign, only where the plan allows it, and never a path anyone but the
   attacker's addresses asked for.
+- A connected tool is outside the SOC's walls. Its secrets stay in `local/connectors.json`; the API says whether one is set, never
+  what it is. Only https, except to this computer; no redirect is followed; link-local and cloud-metadata addresses are refused; an
+  error never repeats a header or a body. Whatever it sends is untrusted data, never an instruction to an AI, and a ticket's state is
+  never taken as a person's word. An outside alert (DET-127) or a listed mark (DET-119) alone is never rated real (`HEARSAY`).
+- An action in an outside tool (`outside_action`: block at the edge, isolate a host, suspend a user, end sessions) always needs a
+  person's yes on the Response page, never the plan and never an agent; at most 20 wait at a time, and none is aimed at a loopback,
+  private or link-local address. Messages to chat and pagers carry only the campaign's id, severity, stage and counts. Indicators go
+  out only for public addresses that are no customer's, and for planted files' hashes.
 - The repository scan never opens `.env` files, `local/` or `runs/`, and stores only the file, line, kind and a fingerprint.
 - A detection rule a person approves runs in shadow first (`SHADOW_SECONDS`): its alerts are judged but nothing acts on them. It
   becomes active by itself only if none of its shadow alerts was rated a false alarm.
@@ -280,8 +301,9 @@ SDK and the network replaced.
 - Node.js 24 is unzipped in `%LOCALAPPDATA%\Programs\node-v24.24.0-win-x64`, not on the system PATH. To rebuild `web/dist`, put
   that folder first on PATH in the session, then `npm run build` in `web/` (or `python run.py --build`).
 - Git (MinGit 2.56.1) is unzipped in `%LOCALAPPDATA%\Programs\MinGit-2.56.1.2-64-bit`, not on the system PATH: call
-  `cmd\git.exe` in that folder. This folder is a repository whose `origin` is the team's GitHub repository; it was pushed there on
-  2026-12-17 because the user asked. A push still needs the user's word each time. Line endings are kept as they are
+  `cmd\git.exe` in that folder. This folder is a repository whose `origin` is the team's GitHub repository. The user asked for
+  a push on 2026-12-17: the commit is made, but the push itself waits for the user to sign in to GitHub in their own window
+  (`push-to-github.bat` in their Downloads folder), so GitHub does not have it yet. A push still needs the user's word each time. Line endings are kept as they are
   (`core.autocrlf false`): the files on GitHub end their lines with LF.
 - Added on 2026-12-17 for the ARTEX gaps, covered by `tests/test_gaps.py` (29 tests), not yet watched on the live application:
   DET-108 (sign-in by a suspicious stranger), DET-109 (the shield's reports), DET-110 (one operation over many addresses),
@@ -296,9 +318,16 @@ SDK and the network replaced.
   systems, and the live strip is left off it so that live and invented figures are never side by side. Its scenario keeps the
   real limits (40 automatic changes in ten minutes, the shield's 30 senders and a person's choice of stop mode, a lock only for a
   critical alert, the lesser step after the deadline, 15 minutes to recover): keep it so when a limit changes.
+- Added on 2026-12-17, covered by `tests/test_connect.py` (42 tests) and `tests/test_artex.py` (14): connectors to 26 outside tools
+  with the Settings page (API or MCP server, alerts and indicators in, alerts, cases, messages, indicators and verdicts out, person-only
+  actions), and the nine open ARTEX rows (DET-119 to DET-127). ARTEX now: 19 covered, 2 partial (T25 until marks are in force, T27 until
+  Anthropic's usage report is connected), 0 missing, 11 not in this lab. Seen live: the Settings page loads with its catalog, the
+  supply-chain check is clean, and none of the new rules raised a false alert. **No connector has run against a real product**: each
+  is written from the vendor's published API (Splunk, ServiceNow, Cortex XSOAR, SentinelOne, Slack, the Wazuh indexer and TAXII from
+  knowledge of the API only) and tested against a local stand-in. The first connection to each real tool needs its own check.
 - Not built yet: roles and two-person approval (the SOC has one sign-in key, so a second person cannot be told apart), an AI
   brief at the start of an agent case (it would call the AI provider), known-tool fingerprints as a rule (left to the Supervisor's
-  route, as the user asked), DNS watching and pinned dependencies.
+  route, as the user asked).
 - The demo machine is a Windows VM; `setup.ps1` sets the project up there.
 
 Update this section when it stops being true.

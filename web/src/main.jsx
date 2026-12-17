@@ -11,6 +11,7 @@ import { ThreatStrip, usePulse } from './pulse.jsx'
 import { Readiness } from './readiness.jsx'
 import { Resilience } from './resilience.jsx'
 import { Response } from './response.jsx'
+import { Settings } from './settings.jsx'
 import { Signals } from './signals.jsx'
 import { Simulation } from './simulation.jsx'
 import { api } from './store.js'
@@ -90,6 +91,8 @@ const PAGES = [
   'Engineering',
   ['detection', 'detect', 'Detection'],
   ['telemetry', 'monitor', 'Observability'],
+  'Setup',
+  ['settings', 'plug', 'Settings'],
 ]
 
 function App() {
@@ -145,6 +148,7 @@ function App() {
           : page === 'evaluation' ? <Evaluation />
           : page === 'detection' ? <Detection />
           : page === 'telemetry' ? <Telemetry />
+          : page === 'settings' ? <Settings />
           : <Command data={data} />}
       </main>
     </div>

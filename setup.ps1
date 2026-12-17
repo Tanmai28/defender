@@ -19,7 +19,7 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) {
     & python -m venv .venv
 }
 Say "Installing the Python packages..."
-& .\.venv\Scripts\python.exe -m pip install --quiet --disable-pip-version-check -r requirements.txt
+& .\.venv\Scripts\python.exe -m pip install --quiet --disable-pip-version-check --require-hashes -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw "Installing the Python packages failed. The reason is above." }
 
 # Node.js builds the web pages

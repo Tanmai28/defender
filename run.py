@@ -84,6 +84,7 @@ def main() -> None:
             raise SystemExit(f"Port {settings.ports['collector']} for the log collector is in use, perhaps by an earlier start.")
         app.attach(collector.store, collector, Controls(settings.ports, settings.secrets["control"]), ROOT / "runs" / "real_cases",
                    tuple(settings.decoy_ports))
+        app.telemetry.inventory.internal[args.port] = "soc page"  # this page is for this computer only: DET-125 if it ever is not
         app.telemetry.start()
         if not args.no_infra and not args.no_attacks:  # the practice attackers' rounds, scored by themselves outside the SOC
             from infra.practice_rounds import PracticeRounds

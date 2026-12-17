@@ -1,0 +1,4 @@
+anthropic>=2
+openai>=2
+pydantic>=2
+pyyaml>=6

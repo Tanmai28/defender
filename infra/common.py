@@ -12,6 +12,7 @@ import json
 import os
 import secrets
 import struct
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -20,6 +21,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+
+from . import netwatch
 
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN_GOOD = Path(__file__).resolve().parent / "site"  # the approved copy of the Portal's files, for rebuilds
@@ -192,6 +195,11 @@ class Service(ThreadingHTTPServer):
         self.control = settings.secrets["control"]  # only the SOC has it
         if log is None:
             beat(self.log, lambda: self.socket.fileno() != -1)
+            netwatch.install(self.log)
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            super().handle_error(request, client_address)  # a client that hangs up is not an error worth printing
 
 
 def beat(log: Log, alive: Any = lambda: True) -> None:
@@ -204,9 +212,6 @@ def beat(log: Log, alive: Any = lambda: True) -> None:
                 return
             time.sleep(HEARTBEAT)
     threading.Thread(target=loop, daemon=True).start()
-
-    def handle_error(self, request: Any, client_address: Any) -> None:
-        pass  # a client that hangs up is not an error worth printing
 
 
 class Handler(BaseHTTPRequestHandler):

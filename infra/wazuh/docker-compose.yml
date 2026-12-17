@@ -9,7 +9,8 @@
 # (github.com/wazuh/wazuh-docker). This file has not been run yet: Docker was not running where it was written.
 services:
   wazuh.manager:
-    image: wazuh/wazuh-manager:4.9.2
+    # Version 4.9.2, pinned by the digest Docker Hub gave for it on 2026-12-17, so that a changed image under the same name is not used.
+    image: wazuh/wazuh-manager:4.9.2@sha256:b906ebfc77d78446e9b676e1a0b3cd78e2bf3ac2341688f1726b09c29e0aa826
     hostname: wazuh.manager
     restart: unless-stopped
     ulimits:

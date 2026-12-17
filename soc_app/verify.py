@@ -24,6 +24,8 @@ from .telemetry import Store
 
 REAL, UNSURE, FALSE = "real", "unsure", "false_alarm"
 REAL_FROM, FALSE_UP_TO = 70, 35
+# What someone else says: a list's mark, another tool's alert. Without anything this SOC saw itself, such an alert is never rated real.
+HEARSAY = {"DET-119", "DET-127"}
 RECENT = 30 * 60        # seconds in which an alert that is not yet real is judged again at every step
 LONG_RECENT = 6 * 3600  # seconds in which an unsure alert is still judged again, every LONG_EVERY seconds: a slow attacker's evidence arrives late
 LONG_EVERY = 60
@@ -79,6 +81,15 @@ FIDELITY: dict[str, tuple[int, str]] = {
     "DET-116": (70, "A company service connecting out to a place nobody declared is how data leaves; an unrecorded update can do it too."),
     "DET-117": (85, "A real secret in the project's files is published with them."),
     "DET-118": (60, "The AI key used far beyond its pattern can be stolen or a loop gone wrong."),
+    "DET-119": (70, "A mark that was listed as an attack tool's; a list can be old or too broad, so who carries it still counts."),
+    "DET-120": (80, "A dependency that differs from the one pinned by its hash was changed after it was installed, or was never the pinned one."),
+    "DET-121": (55, "A service that asks a public resolver itself goes around the company's own; a library with its own resolver does that too."),
+    "DET-122": (85, "No company service has a reason to talk to a request-capture, paste or chat service."),
+    "DET-123": (55, "The same request repeated on a fixed or doubling schedule is a program's retry loop; a partner's integration retries too."),
+    "DET-124": (45, "Going silent at the first refusal, after a steady stream, is what a program does; a person who is refused also leaves."),
+    "DET-125": (70, "A service meant for this computer only that listens on a network address can be reached by others on that network."),
+    "DET-126": (35, "A new device is common on an office network; on a network of servers it is not."),
+    "DET-127": (55, "Another tool's alert is that tool's opinion; how reliable it is here is not yet measured."),
     **{f"DET-{n:03d}": (60, "Wazuh's own rules raised it, at its level 7 or more; how reliable each of them is here is not yet measured.")
        for n in range(24, 31)},
     "DET-031": (55, "Wazuh rates it high, but names no ATT&CK tactic, so what it means for this attack is open."),
@@ -228,16 +239,18 @@ class Verifier:
         for client, p in profiles.items():
             if p["established"]:
                 add(-25, f"{client} is an established customer: {p['sign_ins']} clean sign-ins as one account over {p['known_for'] // 60} minutes.")
-            elif p["known_for"] < 300 and a["rule"] != "DET-100":
+            elif p["known_for"] < 300 and a["rule"] not in ("DET-100", "DET-127"):
                 add(10, f"{client} was first seen {p['known_for']} seconds before this.")
             if p["decoys"] and a["rule"] not in ("DET-001", "DET-002", "DET-007", "DET-008"):
                 add(20, f"{client} also touched a decoy ({p['decoys']} times). No customer does.")
             if p["accounts_failed"] >= 3 and a["rule"] not in ("DET-005",):
                 add(10, f"{client} had failed sign-ins to {p['accounts_failed']} different accounts before this.")
 
+        seen_here: set[str] = set()  # this SOC's own rules in the same campaign
         if a.get("campaign"):
             rules, sources = self._sources(a["campaign"], a["rule"])
             feats["other_rules"], feats["sensors"] = min(3, len(rules)) / 3, min(3, len(sources)) / 3
+            seen_here = set(rules) - HEARSAY
             if rules:
                 add(min(24, 8 * len(rules)), f"{len(rules)} other rule(s) fired on the same client or file: {', '.join(sorted(rules)[:6])}.")
             if len(sources) >= 2:
@@ -289,6 +302,9 @@ class Verifier:
             except Exception:  # noqa: BLE001  the model is extra; the verdict stands without it
                 self.errors += 1
         score = max(0, min(100, sum(r["points"] for r in reasons)))
+        if a["rule"] in HEARSAY and score >= REAL_FROM and not seen_here and not back and not any(p["decoys"] or p["accounts_failed"] >= 3 for p in profiles.values()):
+            reasons.append({"points": REAL_FROM - 1 - score, "text": "Nothing this SOC saw itself supports it yet, so it is not called real on another's word."})
+            score = REAL_FROM - 1
         with self.store.lock, self.store.db:
             self.store.db.execute("INSERT INTO fp_features VALUES (?, ?, ?) ON CONFLICT (alert) DO UPDATE SET features = excluded.features, "
                                   "updated = excluded.updated", (a["id"], json.dumps(feats), time.time()))

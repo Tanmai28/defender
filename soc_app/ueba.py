@@ -57,6 +57,14 @@ GUESSES = 3               # failures on an account from a new address before sig
 VOLUME_CAP = 120          # requests a minute above which a client is always far faster than customers, however busy they become
 SPREAD_ADDRESSES = 4      # different addresses failing on one account within SPREAD_WINDOW: a distributed spray
 SPREAD_WINDOW = 1800
+RETRY_AT = 5              # times the same request was refused, with the same or a doubling wait between them
+RETRY_SPREAD = 0.12       # how far the waits may be from that schedule, as a share
+RETRY_GAP = 0.5           # seconds between tries at least: faster is a flood, which other rules count
+RETRY_LONGEST = 900       # seconds between tries at most
+REFUSED = (401, 403, 429, 503)
+STOP_BUSY = 20            # requests in the minute before the refusal: without that, going away means nothing
+STOP_AFTER = 30           # seconds of silence after the refusal
+STOP_GRACE = 2            # seconds in which requests already on their way may still arrive
 RELAY_LATE = 60           # seconds between the password and the finished second step after which a code may have been relayed
 WAVES_AT = 4              # bursts with steady quiet between them before they are a schedule
 WAVE_BURST = 5            # requests within WAVE_QUIET of each other that make a burst
@@ -74,6 +82,7 @@ TITLES = {
     "stranger": "Signed in after behaving like an attacker", "shield": "The gateway's shield recognized an attack",
     "spread_spray": "One account failed from many addresses", "relay": "Second step finished elsewhere or late",
     "headless": "A headless or automated browser", "waves": "Sends in timed waves",
+    "retries": "Retries on a program's schedule", "stopped": "Stopped the moment it was refused",
 }
 STRANGER_TEXT = ("{key} signed in to an account from an address it never used, and before that {why}. Valid credentials in the hands of a "
                  "client that behaved like an attacker.")
@@ -83,6 +92,9 @@ RELAY_TEXT = "{key} gave the right password from {first} and finished the second
 HEADLESS_TEXT = "{key} sends with a headless or automated browser ({program}). A person uses an ordinary browser."
 WAVES_TEXT = ("{key} sent in {value} bursts about {gap} seconds apart, varying by only {spread}%, and never signed in. A schedule, not a "
               "person.")
+RETRY_TEXT = ("{key} sent the same refused request {value} times, {how}. That is how a program tries again; it never signed in.")
+STOP_TEXT = ("{key} sent {value} requests in a minute, was refused, and sent nothing more from that moment. A program told to stay unseen "
+             "does that; it never signed in.")
 PACED_TEXT = ("{key} sent {value} requests spaced {gap} seconds apart, varying by only {spread}% of that. People reading pages do not keep a "
               "beat; a program on a timer does. It never signed in.")
 SLOW_SPRAY_TEXT = ("{key} failed to sign in to {value} different accounts within {minutes} minutes, slowly enough to stay under the "
@@ -118,6 +130,10 @@ class Client:
     waves: deque = field(default_factory=lambda: deque(maxlen=WAVES_AT + 1))  # (start, event) of its earlier bursts
     waves_told: float = 0
     ids: set = field(default_factory=set)              # the gateway's client ids it used (a few are enough)
+    refused: dict = field(default_factory=dict)        # request -> times (and events) it was refused, while never signed in
+    retry_told: float = 0
+    cut: dict | None = None                            # the refusal after which it has sent nothing more, and how busy it was before
+    last_refusal: float = 0
     at: float = 0                                      # when it was last seen
 
     def suspicious(self, name: str) -> str:
@@ -229,6 +245,7 @@ class Behavior:
             try:
                 while self.step() and not self.stopped.is_set():
                     pass
+                self.silences()
                 self.alerts()
                 self.expire()
             except Exception:  # noqa: BLE001  the next round tries again from the same event
@@ -308,6 +325,10 @@ class Behavior:
                 if not client.users:
                     self._beat(e, moment, address, client, quiet)
                     self._wave(e, moment, address, client, quiet)
+                    self._retry(e, moment, address, client, quiet)
+                    self._cut(e, moment, client, quiet)
+                else:
+                    client.cut = None
                 return
             if kind == "shield" and client is not None:
                 client.shielded.append(e["id"])
@@ -508,6 +529,58 @@ class Behavior:
         self.raise_(address, "waves", 25, f"{address} sent in {len(starts)} bursts about {round(mean)} seconds apart and never signed in.", e)
         self._in_code(WAVES_RULE, "client_address", address, e, [i for _, i in client.waves], len(starts),
                       WAVES_TEXT.replace("{gap}", str(round(mean))).replace("{spread}", str(spread)))
+
+    def _retry(self, e: dict[str, Any], moment: float, address: str, client: Client, quiet: bool) -> None:
+        """The same request, refused again and again with the same wait between tries, or a wait that doubles: a program's retry loop."""
+        if (e["status"] or 0) < 400:
+            return
+        what = f"{str(e['data'].get('method', ''))[:8]} {(e['path'] or '')[:160]}?{str(e['data'].get('query', ''))[:160]}"
+        if what not in client.refused and len(client.refused) >= 40:
+            client.refused.pop(next(iter(client.refused)))
+        tries = client.refused.setdefault(what, deque(maxlen=RETRY_AT))
+        tries.append((moment, e["id"]))
+        if quiet or len(tries) < RETRY_AT or moment - client.retry_told < 600:
+            return
+        waits = [b[0] - a[0] for a, b in zip(tries, list(tries)[1:])]
+        if min(waits) < RETRY_GAP or max(waits) > RETRY_LONGEST:
+            return
+        mean = statistics.mean(waits)
+        if all(abs(w - mean) <= RETRY_SPREAD * mean for w in waits):
+            how = f"about {mean:.1f} seconds apart each time"
+        elif all(abs(b / a - 2) <= 2 * RETRY_SPREAD for a, b in zip(waits, waits[1:])):
+            how = f"waiting twice as long each time, from {waits[0]:.1f} to {waits[-1]:.1f} seconds"
+        else:
+            return
+        client.retry_told = moment
+        from .detection import RETRY_RULE
+        self.raise_(address, "retries", 25, f"{address} sent the same refused request {len(tries)} times, {how}.", e)
+        self._in_code(RETRY_RULE, "client_address", address, e, [i for _, i in tries], len(tries), RETRY_TEXT.replace("{how}", how))
+
+    def _cut(self, e: dict[str, Any], moment: float, client: Client, quiet: bool) -> None:
+        """Remember the first refusal of a busy client. Whether it then falls silent is seen later (`silences`)."""
+        refused = e["status"] in REFUSED
+        if client.cut is not None and moment - client.cut["at"] > STOP_GRACE:
+            client.cut = None  # it went on: no sudden stop
+        if refused and not quiet and client.cut is None and moment - client.last_refusal > 60 and len(client.window) >= STOP_BUSY:
+            client.cut = {"at": moment, "event": e, "count": len(client.window)}
+        if refused:
+            client.last_refusal = moment
+
+    def silences(self, now: float | None = None) -> int:
+        """Clients that were busy, were refused, and have sent nothing since. Returns how many were found."""
+        now, count = time.time() if now is None else now, 0
+        with self.lock:
+            for address, client in self.clients.items():
+                if client.cut is None or now - client.at < STOP_AFTER:
+                    continue
+                cut, client.cut = client.cut, None
+                if client.users or now - cut["at"] > 10 * STOP_AFTER:  # long over: the SOC itself was away
+                    continue
+                count += 1
+                from .detection import STOP_RULE
+                self.raise_(address, "stopped", 10, f"{address} sent {cut['count']} requests in a minute, was refused, and fell silent at once.", cut["event"])
+                self._in_code(STOP_RULE, "client_address", address, cut["event"], [cut["event"]["id"]], cut["count"], STOP_TEXT)
+        return count
 
     def _spread(self, e: dict[str, Any], moment: float, name: str, address: str, quiet: bool) -> None:
         """One account failing from many addresses: a spray spread over addresses so that no one address fails often."""

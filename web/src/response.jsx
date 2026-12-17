@@ -135,6 +135,9 @@ function AttackTypes({ campaigns }) {
   )
 }
 
+/** An action in an outside tool says which tool and what it does there. */
+const did = (r) => (r.action === 'outside_action' ? `${String(r.args.action).replace(/_/g, ' ')} in ${r.args.connector}` : r.action)
+
 function Waiting({ waiting, act }) {
   return (
     <section className="card">
@@ -146,9 +149,9 @@ function Waiting({ waiting, act }) {
             <tbody>
               {waiting.map((w) => (
                 <tr key={w.id}>
-                  <td>{w.id} {clock(w.created)}{w.campaign && <> <a className="text-link" href={`#/trajectory/${w.campaign}`}>{w.campaign}</a></>}</td><td>{w.actor}</td><td>{w.action}</td><td>{w.target}</td><td>{w.reason}</td><td>{w.why}</td>
+                  <td>{w.id} {clock(w.created)}{w.campaign && <> <a className="text-link" href={`#/trajectory/${w.campaign}`}>{w.campaign}</a></>}</td><td>{w.actor}</td><td>{did(w)}</td><td>{w.target}</td><td>{w.reason}</td><td>{w.why}</td>
                   <td>
-                    <button onClick={() => act(`response/requests/${w.id}`, { approve: true }, `Approve ${w.action} on ${w.target}?`)}>Approve</button>{' '}
+                    <button onClick={() => act(`response/requests/${w.id}`, { approve: true }, `Approve ${did(w)} on ${w.target}?`)}>Approve</button>{' '}
                     <button className="quiet" onClick={() => act(`response/requests/${w.id}`, { approve: false })}>Deny</button>
                   </td>
                 </tr>
@@ -224,7 +227,7 @@ function Record({ actions, act }) {
             <tbody>
               {actions.map((a) => (
                 <tr key={a.number}>
-                  <td>{clock(a.time)}</td><td>{a.actor}</td><td>{a.action}</td><td>{a.target}</td><td>{a.approved_by}</td>
+                  <td>{clock(a.time)}</td><td>{a.actor}</td><td>{did(a)}</td><td>{a.target}</td><td>{a.approved_by}</td>
                   <td><span className={`status ${OUTCOME[a.outcome] ?? ''}`}><i />{a.outcome}</span></td>
                   <td>{a.ms == null ? '' : `${a.ms} ms`}</td><td>{a.alert ?? ''}</td>
                   <td><details><summary>{a.reason || 'Show'}</summary><pre>{shown(a.result)}</pre></details></td>

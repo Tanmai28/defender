@@ -22,6 +22,7 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -46,6 +47,8 @@ LIMIT_PER_MINUTE = 30  # block_behavior: more than a person sends, far less than
 SCRIPT_SUFFIXES = {".php", ".phtml", ".jsp", ".jspx", ".asp", ".aspx", ".py", ".sh", ".ps1", ".bat", ".cmd", ".exe", ".dll", ".js", ".vbs",
                    ".pl", ".cgi"}
 UNBLOCK = {"name": "unblock_indicator", "params": {"target": "Address or client id", "reason": "Why"}}
+# An action in a security tool outside the SOC (soc_app/connect.py). No plan can allow it: each one is a person's yes.
+OUTSIDE = {"name": "outside_action", "params": {"connector": "Which connector", "action": "What it does", "target": "Address, host or user", "reason": "Why"}}
 RELEASE_WITHIN = 60 * 60  # seconds: approving the plan runs the SOC's own waiting requests from this recent past
 DEFENDER = "soc defense"
 MAX_AUTOMATIC = 40    # changes the plan may make in ten minutes; beyond that a person must look (a runaway or a provoked SOC)
@@ -53,7 +56,7 @@ WINDOW = 600
 SHIELD_EVERY = 30     # seconds between telling the gateway's shield its mode and the established customers again
 SHIELD_MODES = ("watch", "stop")
 UNDO = {"block_indicator": "unblock", "block_behavior": "remove the limit", "disable_account": "unlock", "isolate_host": "reconnect",
-        "force_recheck": "stop requiring the second step", "virtual_patch": "lift the virtual patch"}
+        "force_recheck": "stop requiring the second step", "virtual_patch": "lift the virtual patch", "outside_action": "take back"}
 PLANT_PER_CAMPAIGN = 3   # decoy paths planted for one campaign at most
 DECOY_PATH = re.compile(r"/[A-Za-z0-9._\-/]{1,60}")
 PATCH_MINUTES = 24 * 60  # a virtual patch stands in for a real fix for a day at most; the self-scan lifts it once the fix is proven
@@ -165,6 +168,7 @@ class Responder:
         self.plan = plan or Plan()
         self.stopped, self.thread, self.errors = threading.Event(), None, 0
         self.verifier: Any = None  # soc_app/verify.py, when it runs: only alerts it rates as real set off the playbook
+        self.outside: Any = None  # soc_app/connect.py, when tools are connected
         self.busy = threading.Lock()  # one action at a time, so two never undo each other
         self.shield_told = 0.0
         with store.lock, store.db:
@@ -190,7 +194,7 @@ class Responder:
             "virtual_patch": self._virtual_patch, "plant_decoy": self._decoy,
             "clean_host": self._clean, "remove_persistence": self._remove, "reset_credentials": self._reset, "verify_repair": self._verify,
             "reconnect_host": self._reconnect, "block_behavior": self._limit, "force_recheck": self._recheck,
-            UNBLOCK["name"]: self._unblock}
+            UNBLOCK["name"]: self._unblock, OUTSIDE["name"]: self._outside}
 
     # --- The plan's approval ---
 
@@ -291,6 +295,8 @@ class Responder:
     def _check(self, action: str, args: Any) -> None:
         if action == UNBLOCK["name"]:
             params = UNBLOCK["params"]
+        elif action == OUTSIDE["name"]:
+            params = OUTSIDE["params"]
         elif action in self.tools and action in CATALOG:
             params = CATALOG[action].params
         else:
@@ -333,6 +339,8 @@ class Responder:
             return "Isolating or reconnecting the Records/Payments API always needs a person."
         if action == UNBLOCK["name"]:
             return "Lifting a block always needs a person."
+        if action == OUTSIDE["name"]:
+            return "An action in a security tool outside the SOC always needs a person."
         if action in REPAIRS and self.failed_checks(self._system(action, target)) >= MAX_FAILED_CHECKS:
             return f"The repair check of {self._system(action, target)} has failed {MAX_FAILED_CHECKS} times. A person must look first."
         if not CATALOG[action].needs_approval:
@@ -383,7 +391,8 @@ class Responder:
     def _run(self, action: str, args: dict[str, str], actor: str, approved_by: str, campaign: str | None = None, alert: str | None = None,
              request: str | None = None) -> dict[str, Any]:
         started = time.perf_counter()
-        with self.busy:
+        # An outside tool may take seconds to answer, and the SOC's own containment never waits for it.
+        with nullcontext() if action == OUTSIDE["name"] else self.busy:
             try:
                 result, outcome = self.tools[action](**args), "done"
             except Refused as e:
@@ -434,6 +443,11 @@ class Responder:
         found = indicator(target)
         self.controls.call("gateway", "unblock", {"target": found, "reason": reason})
         return f"The block on {found} was lifted."
+
+    def _outside(self, connector: str, action: str, target: str, reason: str) -> str:
+        if self.outside is None:
+            raise Refused("No outside tool is connected.")
+        return self.outside.perform(connector, action, target, reason)
 
     def _isolate(self, target: str, reason: str) -> str:
         service = self._service(target)
@@ -816,10 +830,15 @@ class Responder:
             raise Refused("This action cannot be taken back here.")
         action, target, reason = row["action"], row["target"], f"A person took back action {number} ({row['action']})."
         started = time.perf_counter()
-        with self.busy:
+        with nullcontext() if action == OUTSIDE["name"] else self.busy:
             try:
                 if action == "block_indicator":
                     result = self._unblock(target, reason)
+                elif action == OUTSIDE["name"]:
+                    if self.outside is None:
+                        raise Refused("No outside tool is connected.")
+                    args = json.loads(row["args"])
+                    result = self.outside.take_back(args["connector"], args["action"], target)
                 elif action == "block_behavior":
                     self.controls.call("gateway", "limit", {"target": indicator(target), "per_minute": 0, "reason": reason})
                     result = f"The speed limit on {indicator(target)} was removed."
@@ -939,6 +958,8 @@ class Responder:
         undone = {r["args"].get("number") for r in actions if r["action"] == "undo" and r["outcome"] == "done"}
         for r in actions:
             r["can_undo"] = UNDO.get(r["action"]) if r["outcome"] == "done" and str(r["number"]) not in undone else None
+            if r["action"] == OUTSIDE["name"] and (self.outside is None or not self.outside.can_take_back(r["args"].get("connector", ""), r["args"].get("action", ""))):
+                r["can_undo"] = None
         return {"plan": {"text": self.plan.text, "sha256": self.plan.sha256, "approval": self.approval()}, "waiting": waiting,
                 "shield": shield,
                 "kill_switch": self.kill_switch(), "limits": {"automatic_changes": self.automatic_changes(), "max": MAX_AUTOMATIC,
@@ -948,4 +969,4 @@ class Responder:
                 "running": bool(self.thread and self.thread.is_alive()),
                 "tools": {n: {"params": list(CATALOG[n].params) if n in CATALOG else list(UNBLOCK["params"]),
                               "description": CATALOG[n].description if n in CATALOG else "Lift a block at the gateway. Always needs a person."}
-                          for n in self.tools}}
+                          for n in self.tools if n != OUTSIDE["name"]}}

@@ -38,6 +38,7 @@ from .telemetry import COMPONENTS, Telemetry
 
 DIST = ROOT / "web" / "dist"
 MAX_BODY, MAX_TRUTH, MAX_RUNS = 10_000, 2_100_000, 30
+MAX_SETTINGS = 60_000  # a connector's settings can hold a certificate
 SESSION = "soc_session"
 MAX_FAILED_SIGNINS = 20  # a minute; after that, sign-in pauses for a minute
 POLICY = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
@@ -53,8 +54,9 @@ class App:
     """What the API does, without the web part."""
 
     def __init__(self, pace: float = 0, company: Company | None = None, phone_file: Path = ROOT / "local" / "ntfy.json",
-                 telemetry: Telemetry | None = None):
+                 telemetry: Telemetry | None = None, connectors_file: Path = ROOT / "local" / "connectors.json"):
         self.company, self.pace, self.phone_file, self.telemetry = company or Company(), pace, phone_file, telemetry
+        self.connectors_file = connectors_file  # the connected tools' settings and secrets
         self.real_case_parts: dict[str, Any] = {}  # what a run needs of the SOC: store, detector, responder and so on
         self.runs: OrderedDict[str, Run] = OrderedDict()
         self._lock = threading.Lock()
@@ -66,12 +68,15 @@ class App:
         from .activity import Activity
         from .arena import Arena
         from .assets import Inventory
+        from .connect import Connectors
+        from .egress import Egress
         from .fallback import Fallback
         from .operations import Operations
         from .reposcan import RepoScan
         from .seals import Sealer
         from .fpmodel import FalseAlarmModel
         from .guard import FloodGuard
+        from .indicators import Feed
         from .patching import Patcher
         from .recovery import RecoveryClock
         from .dataset import Dataset
@@ -81,6 +86,7 @@ class App:
         from .real import CaseDesk
         from .response import Responder
         from .supervisor import Supervisor
+        from .supplychain import SupplyChain
         from .ueba import Behavior
         from .verify import Verifier
         from .wazuh import Wazuh
@@ -103,6 +109,12 @@ class App:
         operations = Operations(store, behavior, detector)
         reposcan = RepoScan(store, detector)
         sealer = Sealer(store)
+        feed = Feed(store, detector, verifier, behavior)
+        egress = Egress(store, detector, feed)
+        supplychain = SupplyChain(store, detector)
+        connectors = Connectors(store, detector, responder, verifier, feed, guard, self.connectors_file)
+        if collector is not None:
+            collector.hook = connectors.push
         arena = Arena(store, detector, metrics)
         dataset = Dataset(store, folder.parent / "datasets")
         wazuh = Wazuh(store)  # follows the SIEM's alert file when there is one; says so when there is none
@@ -118,7 +130,7 @@ class App:
                                    metrics=metrics, arena=arena, supervisor=supervisor, activity=activity, dataset=dataset, wazuh=wazuh,
                                    inventory=inventory, patcher=patcher, recovery=recovery, guard=guard, fpmodel=fpmodel,
                                    fallback=fallback, operations=operations, reposcan=reposcan,
-                                   sealer=sealer)
+                                   sealer=sealer, feed=feed, egress=egress, supplychain=supplychain, connectors=connectors)
         return self.telemetry
 
     def part(self, name: str) -> Any:
@@ -146,7 +158,8 @@ class App:
             "created_agents": len(self.company.repository.created), "phone": self.phone_file.exists(), "ai": self.models(),
             "telemetry": self.telemetry is not None,
             "parts": {n: self.has(n) for n in ("detector", "responder", "verifier", "behavior", "predictor", "metrics", "arena", "supervisor", "desk",
-                                                "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer")},
+                                                "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer",
+                                                "feed", "egress", "supplychain", "connectors")},
         }
 
     def pulse(self) -> dict[str, Any]:
@@ -415,16 +428,21 @@ class App:
         return {"enabled": True, "patching": self.patching_overview(), "recovery": self.recovery_overview(), "assets": self.assets_overview(),
                 "audit": self.audit_overview(), "flood": self.flood_overview(), "fpmodel": self.fpmodel_overview(),
                 "fallback": self.fallback_overview(), "operations": self.operations_overview(), "reposcan": self.reposcan_overview(),
-                "practice": self._practice(),
+                "practice": self._practice(), "supplychain": self._overview_of("supplychain"), "egress": self._overview_of("egress"),
                 "warning": {k: speed.get(k) for k in ("warning", "stopped_before_exploit", "reached_exploit")},
                 "warning_campaigns": [c for c in speed.get("campaigns", []) if c.get("warning_seconds") is not None or c.get("stopped_before_exploit")][:20],
-                "gateway": self._gateway_patches(), "artex": artex.coverage(t.store)}
+                "gateway": self._gateway_patches(), "artex": artex.coverage(t.store, self._artex_facts())}
 
     def artex_coverage(self) -> dict[str, Any]:
         if self.telemetry is None:
             return {"enabled": False}
         from . import artex
-        return {"enabled": True, **artex.coverage(self.telemetry.store)}
+        return {"enabled": True, **artex.coverage(self.telemetry.store, self._artex_facts())}
+
+    def _artex_facts(self) -> dict[str, Any]:
+        """What the coverage map says only when it is so right now: which connectors are on, and how many marks are in force."""
+        on = {c["tool"] for c in self.telemetry.connectors.saved.values() if c["on"]} if self.has("connectors") else set()
+        return {"connected": on, "marks": self.telemetry.feed.in_force() if self.has("feed") else 0}
 
     def _gateway_patches(self) -> dict[str, Any]:
         if not self.has("responder"):
@@ -668,6 +686,54 @@ class App:
         except Refused as e:
             raise BadRequest(str(e)) from None
 
+    # --- Settings: the connected tools and the indicator feed ---
+
+    def connectors_overview(self) -> dict[str, Any]:
+        out = self._overview_of("connectors")
+        if out["enabled"]:
+            out["collector_port"] = self.telemetry.collector.server_port if self.telemetry.collector else None
+        return out
+
+    def connect(self, what: str, body: dict[str, Any]) -> dict[str, Any]:
+        """A person connects, tests, turns on or off, or removes a tool, or asks for an action in one (which then waits for a yes)."""
+        connectors, ident = self.part("connectors"), str(body.get("id", ""))
+        try:
+            if what == "save":
+                return connectors.save(body)
+            if what == "test":
+                return connectors.test(ident)
+            if what == "switch":
+                if not isinstance(body.get("on"), bool):
+                    raise BadRequest("Say on: true or false.")
+                return connectors.switch(ident, body["on"])
+            if what == "remove":
+                return connectors.remove(ident)
+            if what == "sync":
+                return {"done": connectors.sync(ident, force=True)}
+            return connectors.ask(body)
+        except Refused as e:
+            raise BadRequest(str(e)) from None
+
+    def indicators_overview(self) -> dict[str, Any]:
+        return self._overview_of("feed")
+
+    def indicators(self, what: str, body: dict[str, Any]) -> dict[str, Any]:
+        from .indicators import NotAMark, from_stix
+        feed = self.part("feed")
+        if what == "remove":
+            if type(body.get("number")) is not int or not feed.remove(body["number"]):
+                raise BadRequest("There is no such mark.")
+            return {"ok": True}
+        if what == "import":
+            marks = from_stix(body.get("bundle"))
+            if not marks:
+                raise BadRequest("No indicator in this bundle has a pattern the feed understands: an address, host, URL, SHA-256 or user agent.")
+            return feed.add_many(marks, "an imported bundle", by="person")
+        try:
+            return feed.add(str(body.get("kind", "")), body.get("value"), "a person", str(body.get("note", "")), by="person")
+        except NotAMark as e:
+            raise BadRequest(str(e)) from None
+
     # --- Phone ---
 
     def phone_setup(self, body: dict[str, Any]) -> dict[str, str]:
@@ -724,7 +790,8 @@ GET = {"/api/overview": "overview", "/api/pulse": "pulse", "/api/agents": "agent
        "/api/entities": "entities", "/api/trajectory": "trajectory", "/api/evaluation": "evaluation", "/api/supervisor": "supervisor",
        "/api/dataset": "dataset_overview", "/api/assets": "assets_overview", "/api/patching": "patching_overview",
        "/api/recovery": "recovery_overview", "/api/audit": "audit_overview", "/api/fpmodel": "fpmodel_overview", "/api/flood": "flood_overview", "/api/fallback": "fallback_overview", "/api/operations": "operations_overview", "/api/reposcan": "reposcan_overview",
-       "/api/readiness": "readiness_page", "/api/artex": "artex_coverage"}
+       "/api/readiness": "readiness_page", "/api/artex": "artex_coverage", "/api/connectors": "connectors_overview",
+       "/api/indicators": "indicators_overview"}
 EXPORTS = {"/api/dataset/file": "dataset", "/api/export/sigma": "sigma", "/api/export/stix": "stix", "/api/export/report": "report"}
 
 
@@ -812,7 +879,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "Send JSON."}, 415)
         size = self.headers.get("Content-Length", "")
         truth = re.fullmatch(r"/api/rounds/(R-\d{3,6})/truth", path)
-        if not size.isdecimal() or int(size) > (MAX_TRUTH if truth else MAX_BODY):
+        most = MAX_TRUTH if truth or path == "/api/indicators/import" else MAX_SETTINGS if path == "/api/connectors/save" else MAX_BODY
+        if not size.isdecimal() or int(size) > most:
             return self._json({"error": "Too large."}, 413)
         try:
             body = json.loads(self.rfile.read(int(size)) or b"{}")
@@ -837,6 +905,10 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(lambda: app.cases(path.rsplit("/", 1)[1], body))
         elif path in ("/api/supervisor/fill", "/api/supervisor/auto", "/api/supervisor/dismiss"):
             self._answer(lambda: app.supervise(path.rsplit("/", 1)[1], body))
+        elif m := re.fullmatch(r"/api/connectors/(save|test|switch|remove|sync|act)", path):
+            self._answer(lambda: app.connect(m[1], body))
+        elif m := re.fullmatch(r"/api/indicators/(add|remove|import)", path):
+            self._answer(lambda: app.indicators(m[1], body))
         elif path == "/api/response/patching":
             self._answer(lambda: app.set_patching(body))
         elif path == "/api/signals/verdict":

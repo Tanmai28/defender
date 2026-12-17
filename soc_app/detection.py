@@ -74,9 +74,27 @@ EGRESS_RULE = {"id": "DET-116", "name": "Unexpected outbound connection", "sever
 REPO_SECRET_RULE = {"id": "DET-117", "name": "Secret in the project's files", "severity": "high", "technique": "T1552.001", "stage": "credential_access"}
 # Raised by the AI spending guard (activity.py): the AI key used far beyond its pattern.
 AI_KEY_RULE = {"id": "DET-118", "name": "AI key used beyond its pattern", "severity": "high", "technique": "T1496", "stage": "defense_evasion"}
+# Raised by the indicator feed (indicators.py): a mark that a person, a connected tool or this SOC's own real campaigns listed.
+INDICATOR_RULE = {"id": "DET-119", "name": "Known mark of an attack tool", "severity": "high", "technique": "T1588.002", "stage": "reconnaissance"}
+# Raised by the supply-chain check (supplychain.py): an installed dependency is not the one that was pinned.
+DEPENDENCY_RULE = {"id": "DET-120", "name": "Dependency is not what was pinned", "severity": "high", "technique": "T1195.001", "stage": "persistence"}
+# Raised by the egress watch (egress.py) from what the company's own services report about their connections out.
+DNS_RULE = {"id": "DET-121", "name": "Direct DNS to a public resolver", "severity": "medium", "technique": "T1071.004", "stage": "collection"}
+DROP_RULE = {"id": "DET-122", "name": "Service talks to a capture, paste or chat service", "severity": "critical", "technique": "T1567",
+             "stage": "collection"}
+# Raised by behavior analytics (ueba.py) from timing alone: how a program answers a refusal.
+RETRY_RULE = {"id": "DET-123", "name": "Retries on a program's schedule", "severity": "medium", "technique": "T1595.002", "stage": "reconnaissance"}
+STOP_RULE = {"id": "DET-124", "name": "Stopped the moment it was refused", "severity": "low", "technique": "T1595.002", "stage": "reconnaissance"}
+# Raised by the asset inventory (assets.py): what can be reached from outside this computer, and what is on the network without a sensor.
+EXPOSED_RULE = {"id": "DET-125", "name": "Internal service answers from outside", "severity": "high", "technique": "T1133", "stage": "initial_access"}
+DEVICE_RULE = {"id": "DET-126", "name": "Device with no sensor on the network", "severity": "medium", "technique": "T1200", "stage": "initial_access"}
+# Raised by the connectors (connect.py): an alert of a connected security tool. Its severity and stage are that alert's own.
+OUTSIDE_RULE = {"id": "DET-127", "name": "Alert from a connected security tool", "severity": "medium", "technique": "T1190", "stage": "reconnaissance",
+                "link_user": True}
 IN_CODE = (SILENT_RULE, UNLIKE_RULE, NEW_SERVICE_RULE, NEW_ACCOUNT_RULE, PACED_RULE, SLOW_SPRAY_RULE, FLOOD_RULE, LEAK_RULE, STRANGER_RULE,
            SHIELD_RULE, OPERATION_RULE, SPREAD_SPRAY_RULE, WAVES_RULE, RELAY_RULE, HEADLESS_RULE, EGRESS_RULE, REPO_SECRET_RULE,
-           AI_KEY_RULE)  # shown beside the rules
+           AI_KEY_RULE, INDICATOR_RULE, DEPENDENCY_RULE, DNS_RULE, DROP_RULE, RETRY_RULE, STOP_RULE, EXPOSED_RULE, DEVICE_RULE,
+           OUTSIDE_RULE)  # shown beside the rules
 SHADOW_SECONDS = 600  # a rule a person approved first runs in shadow: it raises alerts that nothing acts on, then becomes active
 
 

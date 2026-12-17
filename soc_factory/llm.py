@@ -14,6 +14,7 @@ Not every model enforces a reply format through the API, so the format is reques
 prompt and checked here, for every model, instead of relying on the API to enforce it.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -225,6 +226,13 @@ def provider() -> dict[str, Any]:
     if base and os.environ.get("LLM_API_KEY"):
         return {"host": urlsplit(base).netloc, "agents": _names("LLM_MODELS"), "reviewer": _names("LLM_REVIEWER_MODELS") or _names("LLM_MODELS")}
     return {"host": "", "agents": [], "reviewer": []}
+
+
+def key_mark() -> str:
+    """A short fingerprint of the key in use, so that its age can be followed. Never the key: it cannot be worked back from this."""
+    load_env()
+    key = os.environ.get("LLM_API_KEY", "")
+    return hashlib.sha256(f"defender-soc key age {key}".encode()).hexdigest()[:12] if key else ""
 
 
 def models(role: str = "agents") -> list[Model]:

@@ -31,6 +31,7 @@ const PATHS = {
   eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z',
   clock: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2',
   predict: 'M12 2v4M12 18v4M2 12h4M18 12h4M12 8l3 4-3 4-3-4z',
+  plug: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4',
   command: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z',
 }
 

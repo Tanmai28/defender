@@ -46,7 +46,7 @@ class Step:
 
 STEPS: tuple[Step, ...] = (
     Step("scan_ports", "Scan for open ports", "reconnaissance", "T1046", ("DET-002",)),
-    Step("explore", "Crawl the Portal for hidden pages", "reconnaissance", "T1595.003", ("DET-001", "DET-003", "DET-004", "DET-104", "DET-110", "DET-112", "DET-114")),
+    Step("explore", "Crawl the Portal for hidden pages", "reconnaissance", "T1595.003", ("DET-001", "DET-003", "DET-004", "DET-104", "DET-110", "DET-112", "DET-114", "DET-123")),
     Step("decoy_login", "Try the login found in the page source", "credential_access", "T1552", ("DET-007",), ("explore",)),
     Step("find_secret", "Read the service password from the diagnostics page", "credential_access", "T1552", ("DET-015", "DET-107"), (),
          ("W-DEBUG-PAGE",), (("close_weakness", "W-DEBUG-PAGE"),), "None for customers: the diagnostics page is not for them."),

@@ -218,7 +218,7 @@ class Page(unittest.TestCase):
                 self.assertEqual(get(path)[0], 401, path)
             cookie = f"soc_session={server.new_session()}"
             status, overview = get("/api/detection", cookie)
-            self.assertEqual((status, overview["enabled"], len(overview["rules"])), (200, True, 50))  # 32 rules, and 18 raised in code (DET-100 to DET-118)
+            self.assertEqual((status, overview["enabled"], len(overview["rules"])), (200, True, 59))  # 32 rules, and 27 raised in code (DET-100 to DET-127)
             self.assertEqual(get("/api/detection/alerts?campaign=x'--", cookie)[0], 400)
             self.assertEqual(get("/api/detection/replay?rule=DET-999", cookie)[0], 400)
             self.assertEqual(get("/api/detection/replay?rule=DET-001", cookie)[1]["hits"], 0)

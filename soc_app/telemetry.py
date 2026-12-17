@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 # Every part of the infrastructure that writes a log, and those expected to report that they are alive.
-# soc: the SOC's own front door. wazuh: alerts of the open-source SIEM, stored by soc_app/wazuh.py.
-COMPONENTS = {"gateway", "gateway_admin", "portal", "records", "decoys", "host_sensor", "shipper", "soc", "wazuh"}
+# soc: the SOC's own front door. wazuh: alerts of the open-source SIEM, stored by soc_app/wazuh.py. connector: alerts of the tools
+# a person connected on the Settings page, stored by soc_app/connect.py.
+COMPONENTS = {"gateway", "gateway_admin", "portal", "records", "decoys", "host_sensor", "shipper", "soc", "wazuh", "connector"}
 SENSORS = {"gateway": "Gateway", "portal": "Customer Portal", "records": "Records/Payments API", "decoys": "Decoy ports",
            "host_sensor": "Host sensor (Portal files)", "shipper": "Log shipper"}
 SILENT_AFTER = 45     # seconds without a heartbeat before a sensor counts as silent: three missed reports
@@ -28,6 +29,8 @@ MAX_BATCH = 1_000     # events in one delivery
 MAX_DELIVERY = 4_000_000
 KIND = re.compile(r"[a-z_]{1,40}")
 CLIENT = re.compile(r"[0-9a-f]{0,32}")
+HOOK = re.compile(r"/hook/([a-z]{2,20}-\d{1,3})")
+MAX_PUSHED = 1_000_000  # bytes of one push by a connected tool
 
 
 def clean(raw: Any) -> dict[str, Any] | None:
@@ -155,6 +158,7 @@ class Collector(ThreadingHTTPServer):
     def __init__(self, port: int, store: Store, token: str, refused: Callable[[str, str], None] = lambda address, reason: None):
         super().__init__(("127.0.0.1", port), Delivery)
         self.store, self.token, self.refused = store, token, refused
+        self.hook: Callable[[str, str, Any], tuple[int, dict[str, Any]]] | None = None  # set by App.attach: takes what a connected tool pushes
 
 
 class Delivery(BaseHTTPRequestHandler):
@@ -164,6 +168,8 @@ class Delivery(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self.close_connection = True
+        if self.server.hook is not None and (pushed := HOOK.fullmatch(self.path)):
+            return self._pushed(pushed[1])
         if self.path != "/collect":
             return self._json({"error": "Not found."}, 404)
         if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), f"Bearer {self.server.token}".encode()):
@@ -180,6 +186,20 @@ class Delivery(BaseHTTPRequestHandler):
         if not isinstance(events, list) or not 1 <= len(events) <= MAX_BATCH:
             return self._json({"error": f"Send {{\"events\": [...]}} with 1 to {MAX_BATCH} events."}, 400)
         self._json(self.server.store.add(events))
+
+    def _pushed(self, connector: str) -> None:
+        """Alerts a connected tool sends by itself, with that connector's own token, never the shipper's."""
+        size = self.headers.get("Content-Length", "")
+        if self.headers.get_content_type() != "application/json" or not size.isdecimal() or int(size) > MAX_PUSHED:
+            return self._json({"error": "Send JSON, at most 1 MB."}, 400)
+        try:
+            body = json.loads(self.rfile.read(int(size)))
+        except (ValueError, RecursionError):
+            return self._json({"error": "Not valid JSON."}, 400)
+        status, answer = self.server.hook(connector, self.headers.get("Authorization", "").removeprefix("Bearer ").strip(), body)
+        if status == 401:
+            self.server.refused(self.client_address[0], "wrong or missing connector token")
+        self._json(answer, status)
 
     def do_GET(self) -> None:
         self._json({"error": "Not found."}, 404)
@@ -201,8 +221,8 @@ class Telemetry:
     """The store and everything that works on it, as the SOC application uses them. Each part is optional, so a test can
     run the few it needs."""
 
-    ORDER = ("wazuh", "detector", "verifier", "behavior", "responder", "predictor", "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer", "desk",
-             "supervisor")  # started in this order, stopped in reverse
+    ORDER = ("wazuh", "detector", "verifier", "behavior", "responder", "predictor", "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer", "feed", "egress", "supplychain",
+             "connectors", "desk", "supervisor")  # started in this order, stopped in reverse
 
     def __init__(self, store: Store, collector: Collector | None = None, detector: Any = None, responder: Any = None, desk: Any = None,
                  **more: Any):
@@ -213,6 +233,7 @@ class Telemetry:
         self.inventory, self.patcher, self.recovery = more.get("inventory"), more.get("patcher"), more.get("recovery")
         self.guard, self.fpmodel, self.fallback = more.get("guard"), more.get("fpmodel"), more.get("fallback")
         self.operations, self.reposcan, self.sealer = more.get("operations"), more.get("reposcan"), more.get("sealer")
+        self.feed, self.egress, self.supplychain, self.connectors = more.get("feed"), more.get("egress"), more.get("supplychain"), more.get("connectors")
 
     def start(self) -> None:
         if self.collector:
