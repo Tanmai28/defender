@@ -438,6 +438,138 @@ class Limits(Brain):
         self.assertEqual(self.ask("GET", "/", source=home)[0], 200)
 
 
+class UnlikeCustomers(Brain):
+    """An attack no rule names is still noticed, because the SOC knows what its customers do (DET-101)."""
+
+    def customers(self, count: int = 3) -> None:
+        rng = random.Random(1)
+        for name, own in list(self.secrets["customers"].items())[:count]:
+            Customer(self.settings, name, own).visit(rng, 0)
+        self.think()
+
+    def unlike(self) -> list[dict]:
+        return [a for a in self.detector.alerts(size=50) if a["rule"] == "DET-101"]
+
+    def test_requests_no_customer_sends_are_an_alert_though_no_rule_names_them(self):
+        self.customers()
+        for path in ("/help?ref=1", "/account?order=2", "/help?page=3"):  # nothing in them that a rule looks for
+            self.ask("GET", path, User_Agent=BROWSER)
+        self.think()
+        found = self.unlike()
+        self.assertEqual([(a["key"], a["subjects"], len(a["evidence"])) for a in found], [(ATTACKER, [f"address:{ATTACKER}"], 3)])
+        self.assertIn(f"{ATTACKER} did 3 things no customer does", found[0]["explanation"])
+        self.assertIn("3 kinds of request", found[0]["explanation"])
+        self.assertEqual({a["rule"] for a in self.detector.alerts(size=50)}, {"DET-101"})  # no rule saw anything, and no customer is named
+        self.assertIn(self.verdicts()["DET-101"]["verdict"], ("unsure", "real"))
+        self.assertEqual([a["kind"] for a in self.behavior.overview()["anomalies"] if a["entity"] == ATTACKER], ["unlike_customers"])
+        self.assertTrue(found[0]["campaign"])
+
+    def test_a_spray_slow_enough_to_stay_under_every_rule_still_adds_up(self):
+        self.customers()
+        for name in ("customer05", "customer09", "customer14"):
+            self.ask("POST", "/login", {"username": name, "password": "Summer2026!"}, User_Agent=BROWSER)
+        self.think()
+        found = self.unlike()
+        self.assertEqual(len(found), 1)
+        self.assertIn("failed sign-ins to 3 different accounts", found[0]["explanation"])
+        self.assertEqual({a["rule"] for a in self.detector.alerts(size=50)}, {"DET-101"})
+
+    def test_a_newcomer_who_makes_ordinary_mistakes_is_left_alone(self):
+        self.customers()
+        name, password, _ = self.customer(5)
+        for path in ("/", "/login", "/static/style.css", "/favicon.ico"):  # a real browser asks for these; one of them does not exist
+            self.ask("GET", path, source=OTHER, User_Agent=BROWSER)
+        self.ask("POST", "/login", {"username": name, "password": "a-typing-mistake"}, source=OTHER, User_Agent=BROWSER)
+        self.think()
+        self.assertEqual(self.unlike(), [])
+        self.assertEqual(len(self.behavior.clients[OTHER].strange), 2)
+        self.browse_in(name, password, OTHER)
+        self.think()
+        self.assertEqual(self.behavior.clients[OTHER].strange, {})  # it signed in: it is a customer, and what it asked for is what customers ask for
+        self.assertEqual(self.unlike(), [])
+
+    def test_nothing_is_called_unlike_the_customers_before_the_customers_are_known(self):
+        for path in ("/help?ref=1", "/account?order=2", "/help?page=3", "/nothing-here"):
+            self.ask("GET", path, User_Agent=BROWSER)
+        self.think()
+        self.assertEqual(self.unlike(), [])
+
+    def test_rated_real_it_is_a_persons_block_because_behavior_alone_is_only_medium(self):
+        self.approve()
+        self.customers()
+        for n in range(6):  # a program asking for pages that do not exist
+            self.ask("GET", f"/backup-{n}.zip", User_Agent="python-requests/2.32.3")
+        self.think()
+        self.think()
+        self.assertEqual(self.verdicts()["DET-101"]["verdict"], "real")
+        self.assertEqual(self.blocks(), set())  # the approved plan blocks by itself only from severity high
+        asked = [w for w in self.responder.overview()["waiting"] if (w["action"], w["target"]) == ("block_indicator", ATTACKER)]
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(self.responder.decide(asked[0]["id"], True)["outcome"], "done")
+        self.assertEqual(self.ask("GET", "/")[0], 403)
+        self.assertEqual(self.ask("GET", "/", source=self.customer(0)[2])[0], 200)
+
+
+class StopAtTheGateway(Brain):
+    """Stopping at the gateway is a person's switch in the SOC, with the SOC's limits around it."""
+
+    def mode(self) -> str:
+        return self.controls.call("gateway", "status")["shield"]["mode"]
+
+    def test_a_person_turns_stopping_on_and_an_attack_is_refused_at_its_first_request(self):
+        self.assertEqual(self.ask("GET", "/debug")[0], 200)  # until then the gateway only reports it
+        self.assertEqual(self.responder.overview()["shield"]["mode"], "watch")
+        self.assertEqual(self.responder.set_shield("stop")["mode"], "stop")
+        self.assertEqual(self.ask("GET", "/debug", source=OTHER)[0], 403)
+        self.assertEqual(self.ask("GET", "/", source=OTHER)[0], 403)  # and its sender is held
+        shield = self.responder.overview()["shield"]
+        self.assertEqual((shield["mode"], shield["held"], shield["counts"]["refused"]), ("stop", [f"address:{OTHER}"], 1))
+        self.assertTrue(shield["since"])
+        said = self.actions()[0]
+        self.assertEqual((said["action"], said["actor"], said["approved_by"], said["outcome"]), ("shield_stop", "person", "person", "done"))
+        self.think()
+        self.assertFalse([a for a in self.detector.alerts(size=50) if OTHER in a["subjects"]])  # stopped before the SOC had anything to add up
+
+    def test_the_stop_switch_puts_the_gateway_back_to_watching(self):
+        self.responder.set_shield("stop")
+        self.responder.set_kill_switch(True, "a person wants to look first")
+        self.assertEqual(self.mode(), "watch")
+        self.assertEqual(self.ask("GET", "/debug")[0], 200)
+        with self.assertRaises(Refused):
+            self.responder.set_shield("stop")
+        self.responder.set_kill_switch(False)
+        self.responder.tell_shield()
+        self.assertEqual(self.mode(), "watch")  # allowing automatic response again does not turn stopping on: a person does
+        record = [(a["action"], a["actor"]) for a in self.actions()]
+        self.assertIn(("shield_watch", "stop switch"), record)
+
+    def test_a_gateway_that_was_put_back_is_told_again_and_one_nobody_told_to_stop_is_set_to_watching(self):
+        self.controls.call("gateway", "shield", {"mode": "stop"})  # not through the SOC: no person's yes is on record
+        self.responder.tell_shield()
+        self.assertEqual(self.mode(), "watch")
+        self.responder.set_shield("stop")
+        self.controls.call("gateway", "shield", {"mode": "watch"})  # as after the company is put back
+        self.responder.tell_shield()
+        self.assertEqual(self.mode(), "stop")
+        with self.assertRaises(Refused):
+            self.responder.set_shield("everything")
+
+    def test_the_gateway_is_told_who_the_established_customers_are_and_never_holds_them(self):
+        name, password, home = self.customer()
+        with mock.patch("soc_app.verify.ESTABLISHED_AFTER", 0):
+            for _ in range(2):
+                self.browse_in(name, password, home)
+            self.detect()
+            time.sleep(0.05)
+            self.assertEqual(self.responder.established(), [home])
+            self.responder.set_shield("stop")
+        self.assertEqual(self.responder.overview()["shield"]["trusted"], 1)
+        self.assertEqual(self.ask("GET", "/debug", source=home)[0], 403)  # that request is refused
+        self.assertEqual(self.ask("GET", "/", source=home)[0], 200)       # the customer is not
+        self.assertEqual(self.ask("GET", "/debug")[0], 403)
+        self.assertEqual(self.ask("GET", "/")[0], 403)                    # anyone else is held
+
+
 class Rounds(Brain):
     def test_a_round_is_scored_against_the_attackers_own_log_only_after_it_ends(self):
         round_ = self.arena.start("Round one")["id"]

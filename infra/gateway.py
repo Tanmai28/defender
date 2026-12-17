@@ -3,6 +3,10 @@
 Every request is logged with who sent it. What the SOC blocks is refused here for real: a blocked
 address or client gets 403, a rate-limited one 429, and an isolated service 503.
 
+The gateway also has a shield (shield.py): it recognizes requests that are an attack whoever sends them, from the one
+request, before an application sees it. It only reports them until a person in the SOC turns stopping on; then it
+refuses them and their sender.
+
 Clients are told apart by their address and by a cookie the gateway gives them, because on one
 computer several clients can share an address. Only the SOC can change what is refused, through a
 separate admin port that needs the SOC's token.
@@ -20,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import HOST, Handler, Service, Settings, read_json, serve, settings_from_command_line, write_json
+from .shield import HOLD_MINUTES, MODES, SIGNATURES, Shield, content
 
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade",
        "content-length", "host"}
@@ -50,15 +55,16 @@ class Enforcement:
         self.limits: dict[str, int] = saved.get("limits", {})              # target -> requests per minute
         self.isolated: set[str] = set(saved.get("isolated", []))
         self.recent: dict[str, deque[float]] = defaultdict(deque)
+        self.shield = Shield(saved.get("shield", {}))
 
     def save(self) -> None:
-        write_json(self.file, {"blocks": self.blocks, "limits": self.limits, "isolated": sorted(self.isolated)})
+        write_json(self.file, {"blocks": self.blocks, "limits": self.limits, "isolated": sorted(self.isolated), "shield": self.shield.saved()})
 
     def status(self) -> dict[str, Any]:
         with self.lock:
             now = time.time()
             return {"blocks": {t: b for t, b in self.blocks.items() if not b["until"] or b["until"] > now}, "limits": dict(self.limits),
-                    "isolated": sorted(self.isolated)}
+                    "isolated": sorted(self.isolated), "shield": self.shield.status()}
 
     def refused(self, address: str, client: str) -> str:
         """Why this request is refused, or an empty string."""
@@ -95,7 +101,48 @@ class Public(Handler):
         if self.service in enforcement.isolated:
             self.outcome = "service isolated"
             return self.page(503, "Unavailable", "This service is temporarily unavailable.")
+        try:
+            sent = self.body() if self.headers.get("Content-Length") else None
+        except ValueError:
+            sent = None  # too large to read: the application refuses it as before
+        found = content(self.url.path, self.url.query, self.headers.get("User-Agent", ""), self.headers.get("Content-Type", "").lower(), sent)
+        if found and self._shield(found):
+            return
         self._forward()
+        if getattr(self, "status", 0) == 404 and enforcement.shield.guessed(self.peer):
+            self._shield("guessing", answered=True)
+
+    def _shield(self, signature: str, answered: bool = False) -> bool:
+        """Report what the shield recognized. In stop mode also refuse the request, unless it was `answered` already, and hold
+        the sender. True when the request was refused here."""
+        enforcement: Enforcement = self.server.enforcement
+        shield, what = enforcement.shield, SIGNATURES[signature][0]
+        with enforcement.lock:
+            stop = shield.mode == "stop"
+            kept = shield.may_hold(self.peer) if stop else ""
+            held = stop and not kept
+            if held:
+                until = time.time() + 60 * HOLD_MINUTES
+                for t in (f"address:{self.peer}", *([] if self.new_client else [f"client:{self.client}"])):
+                    now = enforcement.blocks.get(t)
+                    if not now or 0 < now["until"] < until:  # never shorten a block the SOC placed
+                        enforcement.blocks[t] = {"until": until, "reason": f"shield: {what}"[:300], "by": "shield"}
+                enforcement.save()
+            refused = stop and not answered
+            shield.counts["recognized"] += 1
+            shield.counts["refused"] += refused
+            shield.counts["senders_held"] += held
+        if not stop:
+            did = "let it through and reported it, because stopping at the gateway is not turned on"
+        else:
+            did = (("refused it" if refused else "had answered it already")
+                   + (f", and refuses everything from this sender for {HOLD_MINUTES} minutes" if held else f". The sender is not held: {kept}"))
+        self.server.log("shield", signature=signature, what=what, action="refused" if refused else "held" if held else "seen", held=held,
+                        did=did, mode=shield.mode, path=self.url.path[:300], **self.who())
+        if refused:
+            self.outcome = "refused by shield"
+            self.page(403, "Refused", "The security gateway refused this request.")
+        return refused
 
     def _client(self) -> str:
         try:
@@ -181,6 +228,17 @@ class Admin(Handler):
                 if t not in SERVICES:
                     raise ValueError
                 (enforcement.isolated.add if action == "isolate" else enforcement.isolated.discard)(t)
+            elif action == "shield":  # the mode, and the established customers the shield must never hold
+                mode, trusted = body.get("mode"), body.get("trusted", [])
+                if mode not in MODES or not isinstance(trusted, list) or len(trusted) > 5000:
+                    raise ValueError
+                known, t = {str(ipaddress.ip_address(a)) for a in trusted}, f"shield:{mode}"
+                changed, same = mode != enforcement.shield.mode, known == enforcement.shield.trusted
+                enforcement.shield.mode, enforcement.shield.trusted = mode, known
+                if not changed:  # the SOC sends its list of customers again and again: only a change of mode is news
+                    if not same:
+                        enforcement.save()
+                    return self.send_json({"ok": True, "action": action, "target": t})
             else:
                 return self.send_json({"error": "Not found."}, 404)
             enforcement.save()

@@ -56,6 +56,7 @@ FIDELITY: dict[str, tuple[int, str]] = {
     "DET-022": (75, "The SOC's own page never sends another site's name; a stale browser tab can."),
     "DET-023": (90, "The infrastructure's own log shipper always has the collector's token."),
     "DET-100": (40, "A sensor can fail by itself; it can also be stopped."),
+    "DET-101": (50, "Behaving like no customer is not proof of an attack: a lost visitor or a broken program can do the same."),
     **{f"DET-{n:03d}": (60, "Wazuh's own rules raised it, at its level 7 or more; how reliable each of them is here is not yet measured.")
        for n in range(24, 31)},
     "DET-031": (55, "Wazuh rates it high, but names no ATT&CK tactic, so what it means for this attack is open."),

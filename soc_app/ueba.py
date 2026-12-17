@@ -6,6 +6,11 @@ from a new address, one address signing in to several accounts, an account in tw
 second sign-in step, a first upload, a client far faster than customers are, a sign-in at an hour the account never
 keeps (once a full day of its sign-ins is known).
 
+It also learns what kinds of request the customers send. A client that has never signed in and does several things no
+customer does (requests of a kind no customer has sent, which fail or carry extra fields; failed sign-ins to different
+accounts) becomes an alert, DET-101, even when no detection rule names what it is doing. This needs no knowledge of the
+attack, only of the customers.
+
 Each unusual thing adds points to the risk of the account or address. The risk fades slowly (it halves every two
 hours), so an attacker who goes slowly still adds up. When an account looks taken over, the SOC does the force check:
 
@@ -23,6 +28,7 @@ import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import parse_qsl
 
 from soc_factory.tools import Refused
 
@@ -38,13 +44,17 @@ HOURS_AFTER = 24 * 3600   # seconds of an account's history before its hours are
 HOURS_SIGN_INS = 20       # sign-ins before its hours are judged
 HOURS_SHARE = 0.02        # an hour is unusual when it and the hours beside it hold less than this share of the sign-ins
 HOURS_AGAIN = 6 * 3600    # seconds before the same account is told about again for an unusual hour
+UNLIKE_AT = 3             # things no customer does, from a client that never signed in, before they are an alert
+UNLIKE_WINDOW = 2 * 3600  # seconds they count for: long, so that an attacker who spaces them out still adds up
+UNLIKE_KNOWN = 3          # customers that must be known before anything is called unlike them
+SHAPE_CUSTOMERS = 2       # customers who must have sent a kind of request before it counts as what customers do
 ALERT_POINTS = {"low": 5, "medium": 12, "high": 25, "critical": 40}
 TITLES = {
     "new_address": "Sign-in from a new address", "many_accounts": "One address, several accounts", "two_places": "One account in two places",
     "tool_agent": "Signed in with a program, not a browser", "guessed": "Sign-in after failures from a new address",
     "rare_action": "First time this account does this", "volume": "Far faster than customers", "rare_page": "Opened a page customers never open",
     "second_step": "Guessing at the second sign-in step", "alert": "A detection rule fired",
-    "odd_hour": "Sign-in at an hour this account never keeps",
+    "odd_hour": "Sign-in at an hour this account never keeps", "unlike_customers": "Behaves like no customer",
 }
 
 
@@ -62,6 +72,15 @@ class Client:
     tried: Counter = field(default_factory=Counter)    # accounts it failed to sign in to
     recent: deque = field(default_factory=deque)       # (time, account) of its sign-ins in the last ten minutes
     told: float = 0
+    shapes: set = field(default_factory=set)           # the kinds of request it sent before it ever signed in
+    strange: dict = field(default_factory=dict)        # what it did that no customer does -> (when, the event)
+    unlike: int = 0                                    # how many such things it had done when the SOC last said so
+
+
+def shape(e: dict[str, Any]) -> str:
+    """The kind of request: its method, its path and the names of its query fields, without their values."""
+    names = sorted({k for k, _ in parse_qsl(str(e["data"].get("query", "")), keep_blank_values=True)})
+    return f"{str(e['data'].get('method', ''))[:8]} {(e['path'] or '')[:120]}" + ("?" + "&".join(names)[:80] if names else "")
 
 
 @dataclass
@@ -107,6 +126,7 @@ class Behavior:
         self.clients: dict[str, Client] = {}
         self.users: dict[str, User] = {}
         self.risks: dict[str, tuple[float, float]] = {}  # name -> (points, when)
+        self.shapes: dict[str, set[str]] = {}            # a kind of request -> the customers' addresses that sent it (a few are enough)
         self.todo: list[tuple[str, str, str, str]] = []  # force checks to start once the profiles are free again
         state.prepare(store)
         with store.lock, store.db:
@@ -215,6 +235,7 @@ class Behavior:
                 if not quiet and len(client.window) > max(60, 4 * usual) and moment - client.told > 300:
                     client.told = moment
                     self.raise_(address, "volume", 30, f"{address} sent {len(client.window)} requests in one minute. Customers peak at about {usual}.", e)
+                self._shape(e, moment, address, client, quiet)
                 return
             # An account gets a profile at its first real sign-in. Names an attacker merely tried never do.
             if kind == "login_success" and name and not name.startswith("(") and client is not None:
@@ -231,12 +252,18 @@ class Behavior:
                 user.began = user.began or moment
                 user.addresses[address] += 1
                 client.users[name] += 1
+                if len(client.users) == 1:  # what it asked for before signing in is what a customer asks for
+                    for what in client.shapes:
+                        self._customers_send(what, address)
+                    client.strange.clear()
                 for seen, limit in ((user.recent, (moment, address)), (client.recent, (moment, name))):
                     seen.append(limit)
                     while seen and seen[0][0] < moment - 600:
                         seen.popleft()
             elif kind == "login_failure" and client is not None:
                 client.tried[name or "?"] += 1
+                if not client.users:
+                    self._strange(e, moment, address, client, f"account:{name or '?'}"[:80], quiet)
                 if user is not None:
                     user.failures += 1
                     user.failed.append((moment, address))
@@ -261,6 +288,45 @@ class Behavior:
                 user.actions[kind] += 1
             elif kind == "debug_page_viewed" and address and not quiet:
                 self.raise_(address, "rare_page", 20, f"{address} opened the diagnostics page. No customer journey leads there.", e)
+
+    def _customers_send(self, what: str, address: str) -> None:
+        if what in self.shapes or len(self.shapes) < 2000:
+            known = self.shapes.setdefault(what, set())
+            if len(known) < SHAPE_CUSTOMERS:
+                known.add(address)
+
+    def _shape(self, e: dict[str, Any], moment: float, address: str, client: Client, quiet: bool) -> None:
+        """Learn from a customer's request what customers send. For a client that never signed in, see whether customers send this."""
+        what = shape(e)
+        if client.users:
+            if len(client.users) == 1:  # one address signed in to several accounts is not what a customer looks like
+                self._customers_send(what, address)
+            return
+        if len(client.shapes) < 60:
+            client.shapes.add(what)
+        failed_or_extra = (e["status"] or 0) >= 400 or "?" in what  # a page that simply exists and was served is no sign of anything
+        if failed_or_extra and len(self.shapes.get(what, ())) < SHAPE_CUSTOMERS:
+            self._strange(e, moment, address, client, f"page:{what}", quiet)
+
+    def _strange(self, e: dict[str, Any], moment: float, address: str, client: Client, what: str, quiet: bool) -> None:
+        """One more thing no customer does, from a client that never signed in. UNLIKE_AT of them in UNLIKE_WINDOW are an alert."""
+        for old in [k for k, (at, _) in client.strange.items() if at < moment - UNLIKE_WINDOW]:
+            del client.strange[old]
+        client.unlike = min(client.unlike, len(client.strange))
+        if what in client.strange or len(client.strange) >= 40:
+            return
+        client.strange[what] = (moment, e["id"])
+        known = sum(1 for c in self.clients.values() if len(c.users) == 1)
+        if quiet or known < UNLIKE_KNOWN or len(client.strange) < client.unlike + UNLIKE_AT:
+            return
+        client.unlike = len(client.strange)
+        pages = sum(k.startswith("page:") for k in client.strange)
+        accounts = len(client.strange) - pages
+        self.raise_(address, "unlike_customers", 30, f"{address} did {len(client.strange)} things no customer does, without ever signing in: "
+                    f"{pages} kinds of request no customer has sent, and failed sign-ins to {accounts} different accounts. "
+                    f"Judged against the requests of {known} customers.", e)
+        if self.detector is not None:
+            self.detector.unlike_customers(address, e, [i for _, i in client.strange.values()], pages, accounts)
 
     def _sign_in(self, e: dict[str, Any], moment: float, name: str, user: User, address: str, client: Client) -> None:
         """What is unusual about a sign-in that just succeeded, judged against what was known before it."""

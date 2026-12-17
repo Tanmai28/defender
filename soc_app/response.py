@@ -8,6 +8,8 @@ decided here, in code:
 - A person's explicit yes on the Response page approves the plan. Actions inside an approved plan then run at once.
 - Anything outside the plan, or while the plan is not approved, waits for a person.
 - Some actions always wait for a person (ALWAYS_ASK), and reconnect_host is refused until the repair check passes.
+- The gateway's shield (infra/shield.py) refuses what it recognizes by itself only after a person turned that on here,
+  and the stop switch turns it off again.
 
 Every action and every decision is stored in the SOC's database. No secret is ever stored or returned.
 """
@@ -47,6 +49,8 @@ RELEASE_WITHIN = 60 * 60  # seconds: approving the plan runs the SOC's own waiti
 DEFENDER = "soc defense"
 MAX_AUTOMATIC = 40    # changes the plan may make in ten minutes; beyond that a person must look (a runaway or a provoked SOC)
 WINDOW = 600
+SHIELD_EVERY = 30     # seconds between telling the gateway's shield its mode and the established customers again
+SHIELD_MODES = ("watch", "stop")
 UNDO = {"block_indicator": "unblock", "block_behavior": "remove the limit", "disable_account": "unlock", "isolate_host": "reconnect",
         "force_recheck": "stop requiring the second step"}
 
@@ -154,6 +158,7 @@ class Responder:
         self.stopped, self.thread, self.errors = threading.Event(), None, 0
         self.verifier: Any = None  # soc_app/verify.py, when it runs: only alerts it rates as real set off the playbook
         self.busy = threading.Lock()  # one action at a time, so two never undo each other
+        self.shield_told = 0.0
         with store.lock, store.db:
             store.db.executescript("""
                 CREATE TABLE IF NOT EXISTS response_state (name TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -567,6 +572,12 @@ class Responder:
                 self.react()
             except Exception:  # noqa: BLE001  the playbook must keep running; the next round tries again from the same alert
                 self.errors += 1
+            if time.time() - self.shield_told >= SHIELD_EVERY:
+                self.shield_told = time.time()
+                try:
+                    self.tell_shield()
+                except Exception:  # noqa: BLE001  the gateway may be away: it is told again in SHIELD_EVERY seconds
+                    pass
             if self.detector:
                 self.detector.raised.wait(self.every)  # wakes as soon as detection stores an alert
             else:
@@ -643,9 +654,58 @@ class Responder:
             self._set_state("kill_switch", json.dumps(value))
         self._record("person", "kill_switch_on" if on else "kill_switch_off", "automatic response", {}, reason[:200], "person", "done",
                      "Every action that changes a system now waits for a person." if on else "The approved plan decides again.")
+        if on and (self.shield() or {}).get("mode") == "stop":
+            try:  # the gateway must not refuse anything by itself either; a person turns it on again
+                self.set_shield("watch", by="stop switch")
+            except Refused as e:
+                self._record("stop switch", "shield_watch", "gateway", {}, reason[:200], "person", "failed", str(e))
         if not on:
             self.release_waiting()
         return value
+
+    # --- Stopping at the gateway ---
+
+    def shield(self) -> dict[str, Any] | None:
+        """What a person last chose for the gateway's shield: the mode and when."""
+        with self.store.lock:
+            raw = self._state("shield")
+        return json.loads(raw) if raw else None
+
+    def set_shield(self, mode: str, by: str = "person") -> dict[str, Any]:
+        """A person turns stopping at the gateway on or off. With it on, the gateway refuses what it recognizes as an attack and
+        holds the sender, by itself and at the first request, inside the limits written in infra/shield.py."""
+        if mode not in SHIELD_MODES:
+            raise Refused("Say mode: watch or stop.")
+        if mode == "stop" and self.kill_switch():
+            raise Refused("The stop switch is on, so nothing may act by itself. Allow automatic response first.")
+        try:
+            self.controls.call("gateway", "shield", {"mode": mode, "trusted": self.established()})
+        except ControlError as e:
+            raise Refused(str(e)) from None
+        value = {"mode": mode, "time": stamp()}
+        with self.store.lock, self.store.db:
+            self._set_state("shield", json.dumps(value))
+        self._record(by, f"shield_{mode}", "gateway", {}, "", "person", "done",
+                     "The gateway now refuses a request it recognizes as an attack, and everything from its sender for a while, without asking."
+                     if mode == "stop" else "The gateway lets these requests through again and only reports them.")
+        return value
+
+    def tell_shield(self) -> None:
+        """Tell the gateway again what a person chose and who the established customers are now. A gateway that was restarted
+        or put back catches up this way, and one whose mode nobody here chose goes back to watching."""
+        chosen = self.shield()
+        mode = chosen["mode"] if chosen and not self.kill_switch() else "watch"
+        self.controls.call("gateway", "shield", {"mode": mode, "trusted": self.established()})
+
+    def established(self) -> list[str]:
+        """The addresses that are established customers now. The shield never holds them: that would need a person."""
+        if self.verifier is None:
+            return []
+        with self.store.lock:
+            seen = [r[0] for r in self.store.db.execute(
+                """SELECT client_address FROM events WHERE kind = 'login_success' AND client_address IS NOT NULL
+                   GROUP BY client_address HAVING COUNT(*) >= 2 ORDER BY COUNT(*) DESC LIMIT 500""")]
+        return [a for a in seen if self.verifier.established(a)]
 
     def automatic_changes(self) -> int:
         with self.store.lock:
@@ -758,9 +818,13 @@ class Responder:
         for r in [*actions, *waiting, *decided]:
             r["args"] = json.loads(r["args"])
         state: dict[str, Any] = {}
+        shield = None
         try:
             gateway, portal = self.controls.call("gateway", "status"), self.controls.call("portal", "status")
             records = self.controls.call("records", "status")
+            if "shield" in gateway:  # read from the gateway itself; `since` is the SOC's record of the person's yes
+                shield = {**gateway["shield"], "since": (self.shield() or {}).get("time", ""),
+                          "held": sorted(t for t, b in gateway["blocks"].items() if b.get("by") == "shield")}
             state = {"blocks": gateway["blocks"], "limits": gateway["limits"], "isolated": sorted(set(gateway["isolated"])
                      | ({"portal"} if portal["isolated"] else set()) | ({"records"} if records["isolated"] else set())),
                      "locked": portal["locked"], "weaknesses": portal["weaknesses"], "site": portal["site"],
@@ -772,6 +836,7 @@ class Responder:
         for r in actions:
             r["can_undo"] = UNDO.get(r["action"]) if r["outcome"] == "done" and str(r["number"]) not in undone else None
         return {"plan": {"text": self.plan.text, "sha256": self.plan.sha256, "approval": self.approval()}, "waiting": waiting,
+                "shield": shield,
                 "kill_switch": self.kill_switch(), "limits": {"automatic_changes": self.automatic_changes(), "max": MAX_AUTOMATIC,
                                                               "window_minutes": WINDOW // 60},
                 "decided": decided, "actions": actions, "state": state, "checks": checks, "errors": self.errors,

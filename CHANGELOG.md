@@ -5,6 +5,56 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Added: an alert for an attack that no rule names
+- **What:** the SOC now learns what kinds of request its customers send (the method, the path and the names of the query
+  fields; never the values), from clients that signed in to one account. A client that has never signed in and, within two hours,
+  does three things no customer does becomes an alert, DET-101 "Client behaves like no customer". What counts: a kind of request
+  no two customers have sent and that failed or carried extra fields, and a failed sign-in to one more account. It is raised by
+  behavior analytics in code, not by a rule that matches events, so it needs no knowledge of the attack. The alert gets a verdict, a
+  campaign and a place on the attack graph like any other. Its severity is medium: when the Verifier rates it real, the approved
+  plan asks a person before blocking, because the plan blocks by itself only from severity high.
+- **Why:** the user asked whether the SOC can detect an attack that is not in its rules. It could not: the practice attackers
+  showed three kinds that raised nothing (a scanning tool, injection text, a slow password spray), and unusual behavior of an
+  address only raised its risk score. The user had also objected to rules being written by hand for each missed attack. This is
+  not such a rule: nothing in it names an attack.
+- **Limits, said plainly:** nothing is called unlike the customers until three customers are known. An attacker who signs in with
+  a stolen password is a customer to this check; the account checks cover that. A page that exists and is served with no extra
+  fields never counts, so a visitor with a real browser is left alone.
+- **Files:** `soc_app/ueba.py`, `soc_app/detection.py` (`UNLIKE_RULE`, `Detector.unlike_customers`), `soc_app/verify.py` (its
+  starting reliability, 50), `web/src/detection.jsx`, `tests/test_brain.py` (5 tests).
+- **Checked:** the 5 new tests pass: requests no customer sends, a slow spray, a newcomer's ordinary mistakes left alone, nothing
+  raised before customers are known, and a person asked to block when it is rated real. The whole suite ran with these changes: 145 tests, 144 passed. The one failure was the count of rules on the Detection page
+  (33 expected, 34 now that DET-101 is listed); the expectation was corrected and that test passes.
+- **Not checked:** on the live application. Whether the three kinds the practice attackers showed as missed now raise this alert
+  there is not yet known: the user asked for the work to stop before the live run.
+
+### Added: the gateway stops an attack at its first request, when a person turns that on
+- **What:**
+  - `infra/shield.py` (new) and `infra/gateway.py`: the gateway recognizes seven kinds of request that are an attack whoever
+    sends them, from the one request: a scanning tool that names itself, eight requests in half a minute for pages that do not
+    exist, `../` in an address or a field, text made to be run by a database, a browser or a command line, a developers' page, an
+    upload of a script, and an upload whose file name holds a folder. Three of them cover planted weak points of the Portal
+    before the SOC has closed them. In **watch** mode, how it starts, the request goes through and the gateway logs a `shield`
+    event. In **stop** mode the request is refused before the Portal sees it, and everything from its sender is refused for 15
+    minutes.
+  - Limits in code: an address the SOC names as an established customer is never held (only that request is refused); at most 30
+    senders are held in ten minutes; a block the SOC placed is never shortened; a password field is never read.
+  - `soc_app/response.py`, `soc_app/server.py`, `web/src/response.jsx`: only a person turns stopping on, with the new card
+    "Stopping at the gateway" on the Response page. It is written into the record. The stop switch puts the gateway back to
+    watching, and stopping cannot be turned on while the stop switch is on. Every 30 seconds the SOC tells the gateway again what
+    a person chose and who the established customers are; a gateway in stop mode that no person chose here is set to watching.
+- **Why:** the user named this the biggest gap: the SOC assumed the attack had happened, and every block came after an alert, so
+  the first requests always landed. They asked three times for stopping before the SOC.
+- **Files:** `infra/shield.py` (new), `infra/gateway.py`, `soc_app/response.py`, `soc_app/server.py`, `web/src/response.jsx`,
+  `web/src/styles.css`, `web/dist/`, `tests/test_infra.py` (9 tests), `tests/test_brain.py` (4 tests), `README.md`, `AGENTS.md`.
+- **Checked:** 9 new tests at the gateway (what it recognizes and what it leaves alone, watch mode, refusal and hold, the planted
+  weak points covered, an established customer never held, guessing, a customer's whole visit passing, the limit of holds, the
+  mode surviving a restart) and 4 in the SOC (a person turns it on, the stop switch turns it off, a gateway put back is told
+  again, the established customers are told to the gateway). The whole suite ran with these changes: 145 tests, 144 passed. The one failure was the count of rules on the Detection page
+  (33 expected, 34 now that DET-101 is listed); the expectation was corrected and that test passes. The pages were built.
+- **Not checked:** on the live application, and the new card in a browser. The user asked for the work to stop before the live
+  end-to-end run; that run, with the live AI checks of a new agent, a new rule and a whole case, is still to be done.
+
 ### Stopped: the running application, because the AI agents were spending the key
 - **What:** the application started for the measurement below was stopped after 11.5 minutes. Automatic cases were on in it
   (a person had turned them on earlier), so the first campaigns of the practice attackers opened three cases by themselves:

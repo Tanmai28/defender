@@ -72,6 +72,42 @@ function Safety({ overview, act }) {
   )
 }
 
+function Shield({ shield, kill, act }) {
+  if (!shield) return null
+  const stop = shield.mode === 'stop'
+  const c = shield.counts
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2><Icon name="lock" />Stopping at the gateway</h2>
+        <span className={`status ${stop ? 'done' : 'waiting'}`}><i />{stop ? `Stopping since ${clock(shield.since)} UTC` : 'Watching only'}</span>
+      </div>
+      <p>The gateway recognizes {shield.signatures.length} kinds of request that are an attack whoever sends them. It needs only the one
+        request, so it acts before the Portal sees it and before the SOC has events to add up.{' '}
+        {stop
+          ? `Now it refuses such a request, and everything from its sender for ${shield.hold_minutes} minutes. A longer block stays the SOC's decision, under the plan.`
+          : `Now it lets them through and reports them. With stopping on, it refuses the request, and everything from its sender for ${shield.hold_minutes} minutes.`}</p>
+      <div className="controls">
+        {stop
+          ? <button className="quiet" onClick={() => act('response/shield', { mode: 'watch' }, 'Go back to watching only? The gateway will let these requests through again and only report them.')}>Back to watching only</button>
+          : <button disabled={!!kill} onClick={() => act('response/shield', { mode: 'stop' },
+              `Turn stopping on? The gateway will then refuse these requests by itself and hold each sender for ${shield.hold_minutes} minutes, without asking.`)}>Turn stopping on</button>}
+        {!stop && kill && <span className="note">Not while the stop switch is on.</span>}
+      </div>
+      <dl className="pairs">
+        <dt>Since the gateway started</dt>
+        <dd>{c.recognized} recognized, {c.refused} refused, {c.senders_held} senders held.</dd>
+        <dt>Held now</dt><dd>{shield.held.length ? shield.held.join(', ') : 'nobody'}</dd>
+        <dt>Limits, in code</dt>
+        <dd>An established customer is never held: only that one request is refused ({shield.trusted} such addresses now). At most {shield.max_holds} senders
+          are held in {shield.window_minutes} minutes. The stop switch puts the gateway back to watching only.</dd>
+        <dt>What it recognizes</dt>
+        <dd><ul className="recognized">{shield.signatures.map((s) => <li key={s.id}>{s.what}{s.covers ? ` (covers the weak point ${s.covers})` : ''}</li>)}</ul></dd>
+      </dl>
+    </section>
+  )
+}
+
 function AttackTypes({ campaigns }) {
   const seen = campaigns.filter((c) => c.types.length)
   return (
@@ -136,7 +172,7 @@ function State({ state, checks, act }) {
       <ul className="now">
         <li><b>Blocked at the gateway:</b>{' '}
           {blocks.length ? blocks.map(([t, b]) => (
-            <span key={t}>{t} {b.until ? `until ${new Date(b.until * 1000).toLocaleTimeString()}` : 'with no end'}{' '}
+            <span key={t}>{t} {b.until ? `until ${new Date(b.until * 1000).toLocaleTimeString()}` : 'with no end'}{b.by === 'shield' ? ', by the gateway itself' : ''}{' '}
               <button className="quiet" onClick={() => act('response/act', { action: 'unblock_indicator', args: { target: t, reason: 'Lifted by a person on the Response page' } },
                 `Lift the block on ${t}?`)}>Lift</button>{' '}
             </span>)) : 'nothing'}
@@ -230,6 +266,7 @@ export function Response() {
         <>
           {!overview.running && <p className="note">The playbook is not running.</p>}
           <Safety overview={overview} act={act} />
+          <Shield shield={overview.shield} kill={overview.kill_switch} act={act} />
           <Plan plan={overview.plan} act={act} />
           <AttackTypes campaigns={overview.attack_types ?? []} />
           <Waiting waiting={overview.waiting} act={act} />

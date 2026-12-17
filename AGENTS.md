@@ -82,6 +82,7 @@ repository that must never be committed to.
 | `infra/portal.py` | The Portal (sign-in, document upload) and its planted weak points (`WEAKNESSES`). Keep every weakness inside the Portal's folder |
 | `infra/traffic.py` | The 20 customers: own hours, browsers, documents, a phone for some (addresses 127.0.0.11 to .30, phones .111 to .130) |
 | `infra/intruders.py` | The practice attackers: 15 kinds of real attack from 127.66.x.y, held to about 15 of every 100 events. Their own record goes to `runs/infra/practice/` |
+| `infra/shield.py` | The gateway's shield: what it recognizes as an attack from one request (`SIGNATURES`), watch and stop mode, and its limits |
 | `infra/site/` | The approved copy of the Portal's files. Rebuilds restore it; the host sensor compares with it |
 | `infra/shipper.py` | Sends every log to the SOC's collector. Moves on only after the collector confirms |
 | `infra/wazuh/` | The Wazuh manager's compose file, configuration and rules for the infrastructure's logs. Not yet run |
@@ -92,7 +93,7 @@ repository that must never be committed to.
 | `soc_app/detections.yaml` | The detection rules. A new rule starts as `status: draft` and is replayed first; a person approves making it active |
 | `soc_app/detection.py` | Applies the rules in code to every stored event: alerts, evidence, campaigns, replay. No AI |
 | `soc_app/verify.py` | The Verifier: real, not clear or false alarm for every alert, with scored reasons. Holds and releases the response |
-| `soc_app/ueba.py` | Behavior of accounts and addresses, risk over time, the forced re-check and the question to the application's owner |
+| `soc_app/ueba.py` | Behavior of accounts and addresses, risk over time, the forced re-check and the question to the application's owner. Also what kinds of request customers send, and the alert DET-101 for a client that behaves like no customer |
 | `soc_app/predict.py` | The attack graph (`STEPS`), next-step predictions, their measured accuracy, hardening in advance |
 | `soc_app/response_plan.yaml` | The response plan a person approves: what the SOC may do by itself, and the playbook |
 | `soc_app/response.py` | The real response tools, the plan check, requests for a person, the record, repair checks, the stop switch, change limit and undo |
@@ -122,6 +123,10 @@ These are the point of the design. Do not weaken one to make a test or a run pas
   reconnecting the Records/Payments API, lifting a block, a repair that failed its check three times, new detection rules and
   lessons, anything while the stop switch is on, anything past 40 automatic changes in ten minutes, and blocking the address of an
   established customer (`_why_ask`). Never let the plan loosen these, and never store, log or return a new service password.
+- The gateway's shield refuses requests by itself only in stop mode, and only a person turns that on (`Responder.set_shield`,
+  the Response page). Its limits are in `infra/shield.py`: it never holds an established customer, holds at most 30 senders in
+  ten minutes, and a hold ends after 15 minutes. The stop switch puts it back to watching, and a gateway whose stop mode no
+  person chose in the SOC's record is set back to watching (`tell_shield`). It never reads a password. Do not loosen these.
 - Only alerts the Verifier rates real set off the playbook. Hardening in advance changes the application for everyone, so it
   runs only for a campaign rated real and still active.
 - An agent gets only tools its capabilities allow in `charter.yaml`. No agent may both judge an alert and contain it, or both
@@ -164,6 +169,8 @@ These are the point of the design. Do not weaken one to make a test or a run pas
   When an attack shows that the SOC lacks a rule, say so first and prefer the SOC's own route: the Supervisor finds the gap, the
   Rule Author writes the rule, it is replayed and reviewed, and a person approves it. The user objected on 2026-12-17 when rules
   were being written by hand for attacks the practice attackers had shown to be missed.
+- **Add something the gateway stops at the first request:** add it to `SIGNATURES` and `content` in `infra/shield.py`, with a case
+  in `tests/test_infra.py` for what it must catch and for the customer request most like it that it must leave alone.
 - **Add a step to the attack graph:** add a `Step` to `STEPS` with what it needs, the weak points it uses and what closes it.
 - **Add a capability:** add it to `charter.yaml` under one phase and give it to exactly one agent. Update the lifecycle table in
   `SOC_DEFINITION.md`.
@@ -216,12 +223,15 @@ SDK and the network replaced.
 - Not yet proven live: a case to its end, a new agent, a new rule.
 - The data is a mix: on a live run of 11.5 minutes, 84.4 of every 100 events came from the customers and 15.6 from the practice
   attackers; 11 rules raised 13 alerts, all on attackers.
-- Missed by today's rules, as the practice attackers show: a scanning tool that names itself, injection text in forms and
-  addresses, and a password spray slow enough to stay under the thresholds. Not fixed by hand, on purpose (see "Add a
-  detection rule").
+- The practice attackers showed three kinds no rule catches: a scanning tool that names itself, injection text in forms and
+  addresses, and a password spray slow enough to stay under the thresholds. No rule was written by hand for them. Two things
+  added on 2026-12-17 are meant to catch them: the alert DET-101 for a client that behaves like no customer, and the gateway's
+  shield. Both pass their tests. Neither has been watched on the live application yet.
+- Still to do, asked for by the user on 2026-12-17 and stopped at their request before it began: an end-to-end run of the live
+  application, with the live AI checks of a new agent, a new rule and a whole case.
 - Not yet run: the Wazuh manager (`infra/wazuh/`). The adapter is tested on alert lines in Wazuh's format.
 - Left to the user: phone notifications (to the team lead's phone), and the company's AI gateway.
-- Not built yet, from `PLAN.md`: virtual patching at the gateway (stopping an attack at its first request), decoys created during an attack, a self-scan, roles and
+- Not built yet, from `PLAN.md`: decoys created during an attack, a self-scan, roles and
   two-person approval, hash-chained events and retention, detection of noise sent to distract the SOC.
 - The demo machine is a Windows VM; `setup.ps1` sets the project up there.
 

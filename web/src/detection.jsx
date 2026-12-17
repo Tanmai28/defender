@@ -118,7 +118,7 @@ function Rules({ rules }) {
             {rules.map((r) => (
               <tr key={r.id}>
                 <td>{r.id} {r.name}</td><td>{r.kind}</td><td>{r.stage_label}</td><td>{r.technique}</td><td><Severity value={r.severity} /></td>
-                <td>{r.status}</td><td>{r.alerts}</td><td>{r.hits ?? 0}</td><td>{r.id === 'DET-100' ? '' : <Replay rule={r.id} />}</td>
+                <td>{r.status}</td><td>{r.alerts}</td><td>{r.hits ?? 0}</td><td>{['DET-100', 'DET-101'].includes(r.id) ? 'raised in code' : <Replay rule={r.id} />}</td>
               </tr>
             ))}
           </tbody>

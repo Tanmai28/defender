@@ -39,6 +39,12 @@ EVIDENCE = 20         # event ids kept with an alert
 BATCH = 500           # events read at a time
 WARM = 600            # seconds of past events read again at start, to refill the windows
 SILENT_RULE = {"id": "DET-100", "name": "Sensor went silent", "severity": "high", "technique": "T1562.001", "stage": "defense_evasion"}
+# Raised by behavior analytics (ueba.py), not by matching events: it needs no knowledge of the attack, only of the customers.
+UNLIKE_RULE = {"id": "DET-101", "name": "Client behaves like no customer", "severity": "medium", "technique": "T1595", "stage": "reconnaissance"}
+UNLIKE_TEXT = ("{key} did {value} things no customer does, without ever signing in: {pages} kinds of request that no customer has sent and "
+               "that failed or carried extra fields, and failed sign-ins to {accounts} different accounts. No rule names what it is doing; "
+               "it was noticed because it does not behave like the customers.")
+IN_CODE = (SILENT_RULE, UNLIKE_RULE)  # alerts raised in code, shown beside the rules
 
 
 @dataclass
@@ -370,6 +376,15 @@ class Detector:
             elif s["state"] == "reporting":
                 self.silent.discard(s["component"])
 
+    def unlike_customers(self, address: str, event: dict[str, Any], evidence: list[int], pages: int, accounts: int) -> None:
+        """Behavior analytics found a client that never signed in doing things no customer does. Stored like any alert, so it gets a
+        verdict, a campaign and, when it is rated real, the response."""
+        rule = Rule(**UNLIKE_RULE, kind="match", key="client_address", explain=UNLIKE_TEXT)
+        hit = Hit(rule, address, {**event, "client_address": address, "pages": pages, "accounts": accounts}, evidence[-EVIDENCE:], pages + accounts)
+        with self.store.lock, self.store.db:
+            self._save(hit)
+        self.raised.set()
+
     # --- Alerts and campaigns ---
 
     def _save(self, hit: Hit) -> None:
@@ -472,7 +487,7 @@ class Detector:
             pending = self.store.db.execute("SELECT COUNT(*) FROM events WHERE id > ?", (self.last,)).fetchone()[0]
         rules = [{"id": r.id, "name": r.name, "kind": r.kind, "severity": r.severity, "technique": r.technique, "stage": r.stage,
                   "stage_label": STAGES[r.stage], "status": r.status, "alerts": counts.get(r.id, (0, 0))[0], "hits": counts.get(r.id, (0, 0))[1]}
-                 for r in [*self.rules, Rule(**SILENT_RULE, kind="match", key="component", explain="")]]
+                 for r in [*self.rules, *(Rule(**raw, kind="match", key="component", explain="") for raw in IN_CODE)]]
         return {"rules": rules, "campaigns": self.campaigns(), "checked_up_to": self.last, "waiting": pending, "errors": self.errors,
                 "stages": STAGES, "running": bool(self.thread and self.thread.is_alive())}
 

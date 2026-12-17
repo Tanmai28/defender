@@ -517,6 +517,8 @@ class App:
                 if not isinstance(body.get("on"), bool):
                     raise BadRequest("Say on: true or false.")
                 return responder.set_kill_switch(body["on"], str(body.get("reason", ""))[:200])
+            if what == "shield":
+                return responder.set_shield(str(body.get("mode", "")))
             if what == "undo":
                 if type(body.get("number")) is not int:
                     raise BadRequest("Say which action, by its number.")
@@ -688,7 +690,7 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(app.phone_test)
         elif path in ("/api/response/plan/approve", "/api/response/plan/withdraw"):
             self._answer(lambda: app.response(path.rsplit("/", 1)[1] + "_plan", body))
-        elif path in ("/api/response/act", "/api/response/kill", "/api/response/undo"):
+        elif path in ("/api/response/act", "/api/response/kill", "/api/response/undo", "/api/response/shield"):
             self._answer(lambda: app.response(path.rsplit("/", 1)[1], body))
         elif path in ("/api/cases/open", "/api/cases/auto"):
             self._answer(lambda: app.cases(path.rsplit("/", 1)[1], body))

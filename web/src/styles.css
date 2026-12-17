@@ -124,6 +124,7 @@ tr.best td { background: var(--good-wash); font-weight: 600; } tr.best td:first-
 .stages { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; } .stages li { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 3px 8px; padding: 8px 4px; border-bottom: 3px solid var(--line); color: var(--muted); } .stages .done { border-color: var(--good); color: var(--ink); } .stages .active { border-color: var(--accent); background: var(--accent-wash); color: var(--ink); font-weight: 600; }
 .chain { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 8px 0; } .chain li { padding: 4px 10px; border-bottom: 3px solid var(--line); color: var(--muted); font-size: 13.5px; } .chain li.reached { border-color: var(--bad); color: var(--ink); font-weight: 600; }
 .now { display: grid; gap: 6px; padding-left: 18px; margin: 0; } .now b { color: var(--ink); }
+.recognized { display: grid; gap: 2px; padding-left: 18px; margin: 0; }
 .outcome { scroll-margin-top: 150px; } .outcome:empty { display: none; }
 .visits { display: grid; gap: 12px; } .visits > li { gap: 8px; } .working { border-color: var(--accent); }
 .tag { font-size: 13px; color: var(--muted); } .tag::first-letter { text-transform: uppercase; } .tag.malicious { color: var(--bad); font-weight: 600; } .tag.benign { color: var(--good); font-weight: 600; }

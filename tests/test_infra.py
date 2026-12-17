@@ -20,6 +20,7 @@ from infra.decoys import Decoys
 from infra.gateway import Enforcement
 from infra.host_sensor import HostSensor
 from infra.setup import WEAK_PASSWORD, prepare
+from infra.shield import HOLD_MINUTES, MAX_HOLDS, Shield, content
 from infra.intruders import BURSTS, NETWORK, PASSWORDS, SCENARIOS, Intruders
 from infra.traffic import Customer, Traffic, second_address
 
@@ -234,6 +235,119 @@ class Enforce(Company):
     def test_bad_targets_are_refused(self):
         for body in ({"target": "everyone"}, {"target": "client:short"}, {"target": "address:not-an-ip"}, {"target": "address:1.2.3.4", "minutes": 99999}):
             self.assertEqual(self.control("gateway", "block", body)[0], 400, body)
+
+
+class StopAtTheGateway(Company):
+    """The shield: what it recognizes from one request, that it only reports until stopping is turned on, and its limits."""
+
+    FORM, FILES = "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"
+
+    def stop(self, trusted: list[str] | None = None) -> None:
+        self.assertEqual(self.control("gateway", "shield", {"mode": "stop", "trusted": trusted or []})[0], 200)
+
+    def file(self, name: str) -> bytes:
+        return f'--x\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n\r\ndata\r\n--x--\r\n'.encode()
+
+    def test_what_it_recognizes_and_what_it_leaves_alone(self):
+        browser = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        for path, query, agent, kind, body, expected in (
+                ("/", "", browser, "", None, ""),
+                ("/account", "a=1&id=5", browser, "", None, ""),  # the & between two fields is not a command
+                ("/help", "q=delivery+times&page=2", browser, "", None, ""),
+                ("/debugging-guide", "", browser, "", None, ""),
+                ("/login", "", browser, self.FORM, b"username=customer07&password=%27+or+1%3D1", ""),  # a password is never read
+                ("/upload", "", browser, self.FILES, self.file("invoice-customer07.pdf"), ""),
+                ("/upload", "", browser, self.FILES, self.file("damage-photo-customer03.png"), ""),
+                ("/", "", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36", "", None, ""),
+                ("/", "", "sqlmap/1.8.4#stable (https://sqlmap.org)", "", None, "scanner"),
+                ("/", "", "Mozilla/5.0 (compatible; Nmap Scripting Engine)", "", None, "scanner"),
+                ("/static/..%2f..%2fetc/passwd", "", browser, "", None, "traversal"),
+                ("/static/%252e%252e/secret", "", browser, "", None, "traversal"),  # encoded twice
+                ("/help", "file=../../etc/passwd", browser, "", None, "traversal"),
+                ("/help", "q=<script>alert(1)</script>", browser, "", None, "injection"),
+                ("/help", "q=1+union+select+name,password+from+users", browser, "", None, "injection"),
+                ("/help", "q=x;cat+/etc/passwd", browser, "", None, "injection"),
+                ("/login", "", browser, self.FORM, b"username=admin%27+or+%271%27%3D%271&password=x", "injection"),
+                ("/debug", "", browser, "", None, "developer_page"),
+                ("/upload", "", browser, self.FILES, self.file("shell.php"), "script_upload"),
+                ("/upload", "", browser, self.FILES, self.file("../site/static/help-widget.js"), "upload_path")):
+            self.assertEqual(content(path, query, agent, kind, body), expected, (path, query, agent[:20]))
+
+    def test_until_stopping_is_turned_on_it_only_reports(self):
+        self.assertEqual(self.control("gateway", "status")[1]["shield"]["mode"], "watch")
+        self.assertEqual(self.ask("GET", "/debug")[0], 200)  # the planted weak point still answers
+        seen = self.eventually("gateway", "shield")
+        self.assertEqual([(e["signature"], e["action"], e["held"], e["mode"], e["client_address"]) for e in seen],
+                         [("developer_page", "seen", False, "watch", ATTACKER)])
+        self.assertIn("not turned on", seen[0]["did"])
+        self.assertEqual(self.ask("GET", "/")[0], 200)
+        self.assertEqual(self.control("gateway", "status")[1]["blocks"], {})
+
+    def test_with_stopping_on_the_first_request_is_refused_and_its_sender_held(self):
+        self.stop()
+        before = len(self.log("portal", "request"))
+        status, _, data = self.ask("GET", "/", User_Agent="sqlmap/1.8.4#stable (https://sqlmap.org)")
+        self.assertEqual(status, 403)
+        self.assertIn(b"The security gateway refused this request.", data)
+        self.assertEqual(len(self.log("portal", "request")), before)  # the Portal never saw it
+        self.assertEqual(self.ask("GET", "/")[0], 403)  # an ordinary request from the same sender, a moment later
+        self.assertEqual(self.ask("GET", "/", source=OTHER)[0], 200)
+        held = self.control("gateway", "status")[1]
+        block = held["blocks"][f"address:{ATTACKER}"]
+        self.assertEqual(block["by"], "shield")
+        self.assertAlmostEqual(block["until"], time.time() + 60 * HOLD_MINUTES, delta=30)
+        self.assertEqual(held["shield"]["counts"], {"recognized": 1, "refused": 1, "senders_held": 1})
+        event = self.log("gateway", "shield")[0]
+        self.assertEqual((event["signature"], event["action"], event["held"]), ("scanner", "refused", True))
+        self.assertEqual([e["outcome"] for e in self.log("gateway", "request")][:2], ["refused by shield", "blocked address"])
+
+    def test_the_planted_weak_points_are_covered_before_the_soc_closes_them(self):
+        self.stop()
+        self.assertEqual(self.ask("GET", "/debug")[0], 403)  # the service password is not shown
+        cookies = self.sign_in("j.doe", WEAK_PASSWORD, source=OTHER)
+        self.assertEqual(self.ask("GET", "/account", source=OTHER, cookies=cookies)[0], 200)
+        self.assertEqual(self.ask("POST", "/upload", source=OTHER, cookies=cookies, body=self.file("shell.php"), Content_Type=self.FILES)[0], 403)
+        self.assertFalse(self.control("portal", "status")[1]["uploads"])  # nothing reached the Portal's folder
+
+    def test_an_established_customer_is_refused_that_request_but_never_held(self):
+        self.stop(trusted=[OTHER])
+        self.assertEqual(self.ask("GET", "/debug", source=OTHER)[0], 403)
+        self.assertEqual(self.ask("GET", "/", source=OTHER)[0], 200)
+        event = self.log("gateway", "shield")[0]
+        self.assertEqual((event["action"], event["held"]), ("refused", False))
+        self.assertIn("established customer", event["did"])
+
+    def test_guessing_pages_that_do_not_exist_holds_the_sender(self):
+        self.stop()
+        answers = [self.ask("GET", f"/missing-{n}")[0] for n in range(9)]
+        self.assertEqual(answers, [404] * 8 + [403])  # the eighth was answered already; from then on the sender is held
+        event = self.log("gateway", "shield")[0]
+        self.assertEqual((event["signature"], event["action"], event["held"]), ("guessing", "held", True))
+
+    def test_a_customers_whole_visit_passes_with_stopping_on(self):
+        self.stop()
+        name, own = sorted(self.secrets["customers"].items())[0]
+        customer, rng = Customer(self.settings, name, own), __import__("random").Random(4)
+        customer.visit(rng, 0)
+        self.assertTrue(customer.sign_in(0))
+        self.assertEqual(customer.send_document(rng, 0), 200)
+        self.assertEqual(self.log("gateway", "shield"), [])
+        self.assertNotIn(403, [e["status"] for e in self.log("gateway", "request")])
+
+    def test_it_cannot_hold_more_senders_than_its_limit(self):
+        shield = Shield({"mode": "stop"})
+        self.assertEqual([shield.may_hold(f"10.0.0.{n}") for n in range(MAX_HOLDS)], [""] * MAX_HOLDS)
+        self.assertIn("its limit", shield.may_hold("10.0.1.1"))
+
+    def test_the_mode_survives_a_restart_and_only_the_soc_can_change_it(self):
+        self.stop(trusted=[OTHER])
+        again = Enforcement(self.settings.state / "gateway" / "enforcement.json")
+        self.assertEqual((again.shield.mode, again.shield.trusted), ("stop", {OTHER}))
+        self.assertEqual(self.control("gateway", "shield", {"mode": "watch"}, token="guess")[0], 403)
+        self.assertEqual(self.control("gateway", "shield", {"mode": "everything"})[0], 400)
+        self.assertEqual(self.control("gateway", "shield", {"mode": "stop", "trusted": ["not-an-address"]})[0], 400)
+        self.assertEqual(self.control("gateway", "status")[1]["shield"]["mode"], "stop")
+        self.assertEqual([e["target"] for e in self.log("gateway_admin", "control")], ["shield:stop"])  # said once: repeating a mode is no news
 
 
 class Decoy(Company):

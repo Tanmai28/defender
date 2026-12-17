@@ -92,6 +92,8 @@ The SOC never reads the attacker's log while a round runs. Only the scorer reads
 | The supervisor creates an agent when an attack needs one | [supervisor.py](soc_app/supervisor.py): a kind of alert or a weak point no agent covers becomes a gap; the factory writes the agent; a person approves. Agents page |
 | Agent authoring agent | Architect, Builder and Reviewer for agents; the Rule Author for detection rules, replayed on stored events before a person approves |
 | Predict the attack before it lands and stop it | [predict.py](soc_app/predict.py): the attack graph, the likely next steps, and closing the weak point before the attacker reaches it. Accuracy is measured on Evaluation |
+| Pre-empt: stop an attack at its first request, before the SOC has anything to add up | [shield.py](infra/shield.py) in the gateway: seven kinds of request that are an attack whoever sends them (a scanning tool, `../`, injection text, the diagnostics page, a script upload and so on) are refused before the Portal sees them, and their sender is held for 15 minutes. A person turns this on, on the Response page; until then the gateway only reports them |
+| An attack no rule names | [ueba.py](soc_app/ueba.py): the SOC learns what kinds of request the customers send. A client that never signed in and does three things no customer does is an alert (DET-101), with no knowledge of the attack. The Supervisor then finds what no rule watches, and the Rule Author writes the rule |
 | Is the attack real or fake | [verify.py](soc_app/verify.py): every alert rated real, not clear or false alarm, with the reasons and their weights. Only real alerts set off the response |
 | False-positive signals; focus on the actual signals | The Signals page: false alarms are kept and counted, and the queue puts what is real and risky first |
 | Customer application with sign-in and document upload | The Portal behind the gateway ([infra/portal.py](infra/portal.py)), used all the time by 20 made-up customers |
@@ -131,6 +133,20 @@ attacker is playing: see below. And the Portal's weak points, so that an attack 
 diagnostics page shows the Records API password, sign-in has no lockout and no second step, and one staff account has a common
 password. The SOC can close each one for real. They are contained: nothing uploaded is ever run, and every secret and customer
 is made up. Decoys are planted too: pages listed in `robots.txt`, a test login in a page comment, an API key in `/.env`.
+
+### Stopping at the gateway
+
+The SOC needs events to add up before it can judge; the gateway's shield needs one request. It knows seven kinds of request
+that are an attack whoever sends them: a scanning tool that names itself, eight requests in half a minute for pages that do
+not exist, an address that climbs out of its folder with `../`, text made to be run by a database, a browser or a command
+line, a developers' page, an upload of a script, and an upload whose file name holds a folder. Three of them cover planted weak
+points of the Portal before the SOC has closed them.
+
+It starts in **watch** mode: the request goes through, and the gateway reports what it saw. A person turns **stopping** on, on
+the Response page. Then the request is refused before the Portal sees it, and everything from its sender is refused for 15
+minutes; a longer block stays the SOC's decision under the response plan. The limits are in code: an established customer is
+never held (only that one request is refused), at most 30 senders are held in ten minutes, and the stop switch puts the gateway
+back to watching. A password is never read.
 
 ### The practice attackers
 
