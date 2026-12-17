@@ -5,6 +5,17 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Recorded: the review of every other page
+- **What:** `PLAN.md`, section "Review, page by page", now lists what is wrong on Users and Entities, Response, Cases, Agents,
+  Business Resilience, Evaluation, Detection, Observability and the Command Center, and a closing list of what stands between the
+  application and an agentic SOC. The Signals findings are marked as agreed. No code changed.
+- **Why:** the user asked for every page to be checked in the same way, against the goal of a SOC that decides by itself with
+  little human help, works on new attacks, and has agents that create agents.
+- **Files:** `PLAN.md`.
+- **How checked:** each page's own code (`Behavior`, `Metrics`, `Verifier`, `Detector`, the gap finder) was run on copies of the
+  live database kept outside the project, and its result compared with the stored events, the response record, the AI call
+  record and the practice attackers' addresses. Pages were not looked at in a browser. No test was run: nothing the tests load changed.
+
 ### Recorded: what the page-by-page review found
 - **What:** `PLAN.md` has a new section, "Review, page by page". It lists seven fixes for the Attack Trajectory page, which the
   user marked, and eight findings on the Signals page, which wait for the user's word. No code changed.
