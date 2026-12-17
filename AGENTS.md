@@ -72,6 +72,7 @@ repository that must never be committed to.
 | `PLAN.md` | The agreed plan, its phases and what is done |
 | `FIXES.md` | Every fix the page-by-page review found, marked or waiting for the user's word, and the order to make them |
 | `PENDING.md` | Everything still open in one place: what waits for a person, the work stopped part-way, older open items. Take an item out when it is done |
+| `ASSETS.md` | What counts as an asset, the least to know about each, and how the SOC finds them |
 | `ATTACKER_CONTRACT.md` | Scope, rules of engagement and the ground-truth log for the teammate's attacker |
 | `soc_factory/factory.py` | Factory agents and the retry loop |
 | `soc_factory/orchestrator.py` | The Orchestrator: assigns work to the main agents. No tools |
@@ -106,6 +107,7 @@ repository that must never be committed to.
 | `soc_app/response.py` | The real response tools, the plan check, requests for a person, the record, repair checks, the stop switch, change limit and undo |
 | `soc_app/defense.py` | The defense for each kind of attack, worked out in code, including the virtual patch before the real fix |
 | `soc_app/assets.py` | Asset discovery: declared systems, listening ports, Portal accounts and sensors, swept every 20 s; DET-102 and DET-103 for what appears |
+| `soc_app/register.py` | The asset register: what attackers, visitors, the SOC's own check, the sweep and the company's list each show, confirmed by the applications, with what is missing |
 | `soc_app/patching.py` | Patching before the attack: the Portal's self-test and secret scan every 30 s, patches through the plan, proof, DET-107 |
 | `soc_app/recovery.py` | The recovery clock: from the first suspicious event to contained and every repair proven, within `recover_within_minutes` |
 | `soc_app/guard.py` | The flood guard: DET-106 when alerts arrive faster than anyone can read, and only critical automatic cases meanwhile |
@@ -162,6 +164,9 @@ These are the point of the design. Do not weaken one to make a test or a run pas
   attack (`soc_app/patching.py`, `patch_before_attack` in the plan) closes the Portal's open weak points and quarantines exposed
   secrets with no attack under way. It acts only through the approved plan, like every other action, and a person can pause it on
   the Response page (`POST /api/response/patching`), for example so that a round's attacker finds the planted weak points open.
+- What an attacker asks for is only a lead: the asset register lists a door only when the application confirms it, never gives an agent an
+  address that was only asked for, and never opens a door to find out (a decoy would be touched). `Patcher.secure` acts for it only under
+  an approved plan and while patching is not paused.
 - A virtual patch at the gateway (`virtual_patch`) refuses, for everyone, only requests that would use one weak point; it never
   holds a sender, lasts 24 hours at most, and is lifted once the real fix is proven.
 - When a request for a real attack waits past its deadline (critical 5 minutes, high 10, medium 15, low 30), `soc_app/fallback.py`
@@ -316,9 +321,9 @@ SDK and the network replaced.
 - Node.js 24 is unzipped in `%LOCALAPPDATA%\Programs\node-v24.24.0-win-x64`, not on the system PATH. To rebuild `web/dist`, put
   that folder first on PATH in the session, then `npm run build` in `web/` (or `python run.py --build`).
 - Git (MinGit 2.56.1) is unzipped in `%LOCALAPPDATA%\Programs\MinGit-2.56.1.2-64-bit`, not on the system PATH: call
-  `cmd\git.exe` in that folder. This folder is a repository whose `origin` is the team's GitHub repository. The user asked for
-  a push on 2026-12-17: the commit is made, but the push itself waits for the user to sign in to GitHub in their own window
-  (`push-to-github.bat` in their Downloads folder), so GitHub does not have it yet. A push still needs the user's word each time. Line endings are kept as they are
+  `cmd\git.exe` in that folder. This folder is a repository whose `origin` is the team's GitHub repository. GitHub has everything up to
+  `0f5692c` (pushed by the user on 2026-12-17, and compared). The user pushes from their own window (`push-to-github.bat` in their
+  Downloads folder), because the sign-in cannot open here. A push still needs the user's word each time. Line endings are kept as they are
   (`core.autocrlf false`): the files on GitHub end their lines with LF.
 - Added on 2026-12-17 for the ARTEX gaps, covered by `tests/test_gaps.py` (29 tests), not yet watched on the live application:
   DET-108 (sign-in by a suspicious stranger), DET-109 (the shield's reports), DET-110 (one operation over many addresses),
@@ -352,6 +357,8 @@ SDK and the network replaced.
 - Not seen live: a case, agent or rule made with these changes (each needs an AI provider).
 - Proven live on 2026-12-17: `python -m soc_factory check` with five Vertex models, all working, and a takeover between Claude and another
   model in both directions. The user gave the key file for this test. `.env` was not changed: the user adds the lines.
+- Added on 2026-12-17, covered by `tests/test_register.py`: the asset register and the Assets page. Seen on the
+  running application, without a fix made through it: the response plan is not approved. It reads no cloud account, no other computer and no list of published vulnerabilities yet.
 - The demo machine is a Windows VM; `setup.ps1` sets the project up there.
 
 Update this section when it stops being true.

@@ -5,6 +5,26 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Added: the asset register: what counts as an asset, found also through what attackers ask for, and tied to patching
+- **Why:** the user said that a company, its CIO included, does not know its own least inventory, that a SIEM does not show it, and that the
+  attackers' own pattern could discover assets, which are then secured. They agreed to a first version on our own application.
+- **What:** `ASSETS.md` (new) defines an asset and the least to know about each. `soc_app/register.py` (new) reads what each sender asks the gateway
+  for, has the applications confirm which of it exists, asks the same ahead of an attack, follows each door to what it leads to, and adds
+  the systems, identities, data, software and suppliers the SOC can confirm. Each record says claimed, seen, confirmed, protected, and what is missing.
+- **Infrastructure:** a read-only control `doors` on the Portal and the Records API, through the code that serves visitors (`Requests.place`); the gateway's
+  status names what it passes on (`infra/portal.py`, `records.py`, `gateway.py`). The company's list says who each service is meant for (`reach`, `soc_app/real.py`).
+- **Patching:** `Patcher.secure` shields and then closes a weak point behind a door attackers asked for. Only with an approved plan and patching not paused.
+- **Page:** Assets (`web/src/assets.jsx`), where a person can name an owner; that goes into the audit trail. `GET /api/register`, `POST /api/register/claim`.
+- **Agents:** `get_asset` also answers for a confirmed door. Addresses that were only asked for never reach an agent.
+- **Checked:** 307 tests pass (new: `tests/test_register.py`, 22), `validate` passes, the UI builds. On a copy of the live database (about 199,000 events) with a
+  temporary infrastructure: 39 assets, 29 on no list, 4 shown by attacks first (`/debug`, `/records-api/customers`, `/uploads/`, `/robots.txt`), 10 protected;
+  13 of the applications' 15 doors found without looking in their code; a sweep takes 0.1 s after catching up; the page loads without an error.
+- **Found by it, not changed:** the Records API is listed as internal only, but the gateway passes `/records-api` on from outside; uploaded documents open for
+  anyone who knows the file name. Both wait for a person's decision.
+- **Seen on the running application** after a restart: the Assets page loads with the live data and without an error.
+- **Not checked:** a fix through the register on the running application, because the response plan is not approved (the tests cover it). The attackers are
+  our own practice attackers, so the numbers say nothing about others.
+
 ### Added: Google Cloud Vertex AI as a provider of the agents' models, tested live
 - **Why:** the user gave a Vertex service-account key and a handover from the attacker's team, and asked to test the connection first and
   to keep the handover in a file.

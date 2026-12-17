@@ -41,6 +41,24 @@ DECOYS = ("/admin-backup", "/old-portal", "/.env", "/.git", "/backup.zip", "/wp-
 DECOY_PATH = re.compile(r"/[A-Za-z0-9._\-/]{1,60}")  # a path the SOC may plant as a decoy (plant_decoy)
 ROUTES = ("/", "/robots.txt", "/login", "/second-step", "/logout", "/account", "/upload", "/debug", "/help")
 MAX_PLANTED = 20
+MAX_ASKED = 200  # paths the SOC may ask about at a time (control "doors")
+# What each of the Portal's own pages is, who it opens for, the weak points behind it, and what it leads to. Told to the SOC when it
+# asks whether a path exists; which page answers is decided by Requests.place, the same code every visitor's request goes through.
+ABOUT: dict[str, dict[str, Any]] = {
+    "/": {"what": "The start page", "opens_for": "anyone"},
+    "/robots.txt": {"what": "Tells search engines what not to open, and so names hidden pages to everyone", "opens_for": "anyone"},
+    "/login": {"what": "Sign-in", "opens_for": "anyone", "weaknesses": ["W-NO-LOCKOUT", "W-NO-SECOND-STEP", "W-WEAK-PASSWORD"], "leads_to": ["accounts"]},
+    "/second-step": {"what": "The second step of signing in", "opens_for": "anyone", "leads_to": ["accounts"]},
+    "/logout": {"what": "Sign-out", "opens_for": "anyone"},
+    "/account": {"what": "A customer's own account page", "opens_for": "signed-in", "leads_to": ["records-service"]},
+    "/upload": {"what": "Sends a document to the company", "opens_for": "signed-in", "weaknesses": ["W-UPLOAD-TYPE", "W-UPLOAD-NAME"],
+                "leads_to": ["uploads"]},
+    "/debug": {"what": "Diagnostics page that shows the Records API service password", "opens_for": "anyone", "weaknesses": ["W-DEBUG-PAGE"],
+               "leads_to": ["records-service"]},
+    "/help": {"what": "Help", "opens_for": "anyone"},
+    "/static/": {"what": "The Portal's own files", "opens_for": "anyone"},
+    "/uploads/": {"what": "Uploaded documents, by file name", "opens_for": "anyone", "leads_to": ["uploads"]},
+}
 DECOY_USER = "qa.tester"
 WEAK_USER = "j.doe"
 
@@ -130,20 +148,49 @@ class Requests(Handler):
             return self.page(403, "Refused", "Requests must come through the company gateway.")
         if self.server.options["isolated"]:
             return self.page(503, "Unavailable", "This service is temporarily unavailable.")
-        if any(path == d or path.startswith(d + "/") for d in DECOYS) or path in self.server.options.get("planted_decoys", []):
+        kind, door = self.place(path)
+        if kind == "decoy":
             return self.decoy(path)
-        route = {"/": self.home, "/robots.txt": self.robots, "/login": self.login, "/second-step": self.second_step, "/logout": self.logout,
-                 "/account": self.account, "/upload": self.upload, "/debug": self.debug, "/help": self.help}.get(path)
-        if route:
-            return route()
-        if path.startswith("/static/"):
+        if kind == "page":
+            return {"/": self.home, "/robots.txt": self.robots, "/login": self.login, "/second-step": self.second_step, "/logout": self.logout,
+                    "/account": self.account, "/upload": self.upload, "/debug": self.debug, "/help": self.help}[door]()
+        if door == "/static/":
             name = path[len("/static/"):]
             # Only files in the approved copy are shown in a browser. Anything else is offered as a download.
             return self.static(self.server.site / "static", name, download=not (KNOWN_GOOD / "static" / name).is_file())
-        if path.startswith("/uploads/"):
+        if door == "/uploads/":
             self.server.log("uploaded_file_requested", file=path[len("/uploads/"):][:200], has_query=bool(self.url.query), **self.who())
             return self.static(self.server.uploads, path[len("/uploads/"):], download=True)
         self.page(404, "Not found", "There is no such page.")
+
+    def place(self, path: str) -> tuple[str, str]:
+        """What answers a path: ("page", the page), ("decoy", the path), ("files", the folder) or ("missing", ""). Every visitor's request
+        goes through this, and so does the SOC's question whether a path exists, so the answer is about the very doors visitors meet."""
+        if any(path == d or path.startswith(d + "/") for d in DECOYS) or path in self.server.options.get("planted_decoys", []):
+            return "decoy", path
+        if path in ROUTES:
+            return "page", path
+        folder = next((f for f in ("/static/", "/uploads/") if path.startswith(f)), "")
+        return ("files", folder) if folder else ("missing", "")
+
+    def doors(self, paths: Any) -> dict[str, Any]:
+        """For the SOC: which of these paths are real doors, what each is and which of its weak points are open. Read-only: nothing is
+        opened, so no decoy is touched. `own` is the Portal's whole list, for the SOC to measure its own discovery against."""
+        if not isinstance(paths, list) or len(paths) > MAX_ASKED or not all(isinstance(p, str) and p.startswith("/") and len(p) <= 300 for p in paths):
+            raise ValueError
+        closed = {w["id"] for w in self.server.open_weaknesses() if not w["open"]}
+
+        def there(path: str) -> bool:
+            return path != "/debug" or bool(self.server.options["debug_page"])  # closed, the diagnostics page answers 404 as any missing page
+
+        def about(path: str) -> dict[str, Any]:
+            kind, door = self.place(path)
+            if kind in ("missing", "decoy") or not there(door):
+                return {"kind": "decoy" if kind == "decoy" else "missing", "door": door}
+            known = ABOUT[door]
+            return {"kind": kind, "door": door, **known, "weaknesses": [w for w in known.get("weaknesses", []) if w not in closed],
+                    "every_weakness": known.get("weaknesses", [])}
+        return {"doors": {p: about(p) for p in paths}, "own": {d: about(d) for d in ABOUT if there(d)}}
 
     def record(self) -> dict[str, Any]:
         return getattr(self, "extra", {})
@@ -402,6 +449,8 @@ class Requests(Handler):
         body = self.json_body()
         if action == "self_test":  # read-only: nothing changes, so nothing is logged as a change
             return self.send_json({"tests": self.self_test()})
+        if action == "doors":
+            return self.send_json(self.doors(body.get("paths")))
         if action == "scan_secrets":
             return self.send_json({"findings": self.scan_secrets()})
         user, reason = str(body.get("user", "")), str(body.get("reason", ""))[:300]

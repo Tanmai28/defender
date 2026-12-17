@@ -79,6 +79,7 @@ class App:
         from .indicators import Feed
         from .patching import Patcher
         from .recovery import RecoveryClock
+        from .register import Register
         from .dataset import Dataset
         from .detection import Detector
         from .metrics import Metrics
@@ -113,6 +114,7 @@ class App:
         egress = Egress(store, detector, feed)
         supplychain = SupplyChain(store, detector)
         connectors = Connectors(store, detector, responder, verifier, feed, guard, self.connectors_file)
+        register = Register(store, controls, inventory, patcher, supplychain, lambda: self.suppliers(connectors))
         if collector is not None:
             collector.hook = connectors.push
         arena = Arena(store, detector, metrics)
@@ -125,13 +127,19 @@ class App:
         if activity.llm not in ai.listeners:
             ai.listeners.append(activity.llm)
         self.real_case_parts = {"store": store, "detector": detector, "responder": responder, "folder": folder, "finished": desk.finished,
-                                "verifier": verifier, "behavior": behavior, "predictor": predictor, "metrics": metrics, "supervisor": supervisor}
+                                "verifier": verifier, "behavior": behavior, "predictor": predictor, "metrics": metrics, "supervisor": supervisor, "register": register}
         self.telemetry = Telemetry(store, collector, detector, responder, desk, verifier=verifier, behavior=behavior, predictor=predictor,
                                    metrics=metrics, arena=arena, supervisor=supervisor, activity=activity, dataset=dataset, wazuh=wazuh,
                                    inventory=inventory, patcher=patcher, recovery=recovery, guard=guard, fpmodel=fpmodel,
                                    fallback=fallback, operations=operations, reposcan=reposcan,
-                                   sealer=sealer, feed=feed, egress=egress, supplychain=supplychain, connectors=connectors)
+                                   sealer=sealer, feed=feed, egress=egress, supplychain=supplychain, connectors=connectors, register=register)
         return self.telemetry
+
+    def suppliers(self, connectors: Any) -> list[tuple[str, str]]:
+        """The outside services in use, for the asset register: the AI provider's host and each connected tool. Never a key or an address."""
+        host = self.models()["host"]
+        tools = sorted({c["tool"] for c in connectors.saved.values() if c["on"]})
+        return ([(host, "The AI provider: it receives what the agents read.")] if host else []) + [(t, "A security tool connected to this SOC.") for t in tools]
 
     def part(self, name: str) -> Any:
         found = self.telemetry and getattr(self.telemetry, name, None)
@@ -159,7 +167,7 @@ class App:
             "telemetry": self.telemetry is not None,
             "parts": {n: self.has(n) for n in ("detector", "responder", "verifier", "behavior", "predictor", "metrics", "arena", "supervisor", "desk",
                                                 "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer",
-                                                "feed", "egress", "supplychain", "connectors")},
+                                                "feed", "egress", "supplychain", "connectors", "register")},
         }
 
     def _count_events(self, store: Any) -> int:
@@ -459,6 +467,22 @@ class App:
         if not isinstance(body.get("paused"), bool):
             raise BadRequest("Say paused: true or false.")
         return self.part("patcher").set_paused(body["paused"], "person")
+
+    def register_overview(self) -> dict[str, Any]:
+        return {"enabled": True, **self.telemetry.register.overview()} if self.has("register") else {"enabled": False}
+
+    def claim_asset(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A person puts an asset on the company's list. Kept in the audit trail like every other word of a person."""
+        register = self.part("register")
+        if not all(isinstance(body.get(k), str) for k in ("id", "owner", "importance")):
+            raise BadRequest("Say which asset, its owner and its importance.")
+        try:
+            done = register.claim(body["id"][:200], body["owner"], body["importance"])
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+        if self.has("responder"):
+            self.telemetry.responder._record("person", "asset_claimed", done["id"], {}, "", "person", "done", f"Owner {done['owner']}, importance {done['importance']}.")
+        return done
 
     def readiness_page(self) -> dict[str, Any]:
         """Everything the Readiness page shows, in one answer: before, during and after an attack."""
@@ -836,7 +860,7 @@ GET = {"/api/overview": "overview", "/api/pulse": "pulse", "/api/agents": "agent
        "/api/dataset": "dataset_overview", "/api/assets": "assets_overview", "/api/patching": "patching_overview",
        "/api/recovery": "recovery_overview", "/api/audit": "audit_overview", "/api/fpmodel": "fpmodel_overview", "/api/flood": "flood_overview", "/api/fallback": "fallback_overview", "/api/operations": "operations_overview", "/api/reposcan": "reposcan_overview",
        "/api/readiness": "readiness_page", "/api/artex": "artex_coverage", "/api/connectors": "connectors_overview",
-       "/api/indicators": "indicators_overview"}
+       "/api/indicators": "indicators_overview", "/api/register": "register_overview"}
 EXPORTS = {"/api/dataset/file": "dataset", "/api/export/sigma": "sigma", "/api/export/stix": "stix", "/api/export/report": "report"}
 
 
@@ -956,6 +980,8 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(lambda: app.connect(m[1], body))
         elif m := re.fullmatch(r"/api/indicators/(add|remove|import)", path):
             self._answer(lambda: app.indicators(m[1], body))
+        elif path == "/api/register/claim":
+            self._answer(lambda: app.claim_asset(body))
         elif path == "/api/response/patching":
             self._answer(lambda: app.set_patching(body))
         elif m := re.fullmatch(r"/api/detection/rules/(DET-S\d{2,4})", path):

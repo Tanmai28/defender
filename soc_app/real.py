@@ -32,12 +32,12 @@ CHANGES = {"isolate_host", "disable_account", "clean_host", "remove_persistence"
 
 # What the SOC knows about the systems it protects. Accounts come from the Portal itself.
 INVENTORY: dict[str, dict[str, str]] = {
-    "gateway": {"type": "security gateway", "department": "Security", "owner": "IT operations", "criticality": "high",
+    "gateway": {"type": "security gateway", "department": "Security", "owner": "IT operations", "criticality": "high", "reach": "internet",
                 "purpose": "The only way in from outside. Logs every request with who sent it, and enforces blocks and limits."},
-    "portal": {"type": "web application", "department": "Customer services", "owner": "Customer services", "criticality": "high",
+    "portal": {"type": "web application", "department": "Customer services", "owner": "Customer services", "criticality": "high", "reach": "internet",
                "purpose": "The Customer Portal: sign-in, account pages and document uploads. Calls the Records/Payments API with the "
                           "records-service password."},
-    "records": {"type": "API", "department": "Payments", "owner": "Payments", "criticality": "critical",
+    "records": {"type": "API", "department": "Payments", "owner": "Payments", "criticality": "critical", "reach": "company network",
                 "purpose": "The Records/Payments API: every customer record and payment. Answers only from inside the company network, "
                            "with the records-service password. Isolating it stops payments."},
     SERVICE_ACCOUNT: {"type": "service account", "department": "Payments", "owner": "Payments", "criticality": "critical",
@@ -177,6 +177,8 @@ class RealEnvironment:
             return {"type": f"Portal account ({accounts[name]})", "department": department, "criticality": criticality,
                     "purpose": "Decoy account: nobody legitimate uses it." if accounts[name] == "decoy" else f"A {accounts[name]} account on the Portal.",
                     "locked": name in status["locked"], "sessions": status["sessions_by_user"].get(name, 0)}
+        if (register := self.parts.get("register")) and (known := register.get(name)):
+            return known  # a door, data, software or supplier that the SOC's own check confirmed (soc_app/register.py)
         with self.store.lock:
             try:  # what the SOC's own sweep found (soc_app/assets.py): ports, sensors, accounts, with when they appeared
                 row = self.store.db.execute("SELECT * FROM assets WHERE name = ? OR name = ?", (name, f"port:{name}")).fetchone()

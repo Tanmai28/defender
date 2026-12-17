@@ -10,9 +10,8 @@ and, where it says so, seen on the live application.
 
 Nobody but a person can do these.
 
-1. **Push to GitHub.** The work is in local commits; the team's repository is still at `435f525`. Double-click
-   `push-to-github.bat` in your Downloads folder and sign in to GitHub in the window that opens. After it, compare GitHub's `main`
-   with this folder. Later work is in newer local commits; the same file pushes them too.
+1. **Push newer work to GitHub.** GitHub had everything up to `0f5692c` on 2026-12-17. Later work is in local commits: `push-to-github.bat` in your
+   Downloads folder pushes them.
 2. **Approve the response plan** on the Response page. It was approved at 05:21 UTC on 2026-12-17 and the plan changed later that day
    (the decoy step), which ends an approval. Until it is approved again the SOC detects and judges but changes nothing by itself.
 3. **Add the Vertex lines to `.env`** (`VERTEX.md`, "Set it up"), then **say yes to a live run that uses the AI models:** a case to its end, a new agent, a new rule. It was asked for on 2026-12-17 and
@@ -22,6 +21,11 @@ Nobody but a person can do these.
    so it cannot tell people apart.
 6. **The 3 findings of `FIXES.md` still open** (a case to its end, agents that act, an agent the factory created) need the live run of
    item 3. Ten more are partly made; `FIXES.md` says what is left of each.
+
+7. **Two doors the asset register found** (Assets page): should the gateway pass `/records-api` on from outside at all, and should uploaded documents
+   need a sign-in? Both change the application, so a person decides.
+8. **The next sources for the asset register** (`ASSETS.md`): reading the Google Cloud project this machine runs in (read-only, with its owner's yes), and
+   Trivy to compare software with published vulnerabilities (a download). Asked on 2026-12-17, not answered yet.
 
 ## 2. Connectors: what is left
 

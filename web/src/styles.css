@@ -525,3 +525,15 @@ i.viz-fill-1 { background: var(--viz-1); } i.viz-fill-2 { background: var(--viz-
 .cx-token { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--warn); border-radius: 6px; background: var(--warn-wash); } .cx-token code { overflow-wrap: anywhere; }
 .cx-file { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--soft); } .cx-wrap { overflow-wrap: anywhere; }
 @media (max-width: 760px) { .cx-flows li { grid-template-columns: 46px minmax(0, 1fr); } .cx-flows li > small { grid-column: 2; } }
+
+/* Assets: one door and its way from found to proven. */
+.asset { display: grid; gap: 8px; padding: 14px 0; border-top: 1px solid var(--line); } .asset:first-of-type { border-top: 0; }
+.asset h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; } .asset p { margin: 0; }
+.chain { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; } .chain > span { display: inline-flex; align-items: center; gap: 6px; } .chain small { margin-right: 4px; }
+.way { display: grid; gap: 4px; }
+.way ol { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
+.way li { display: grid; gap: 1px; padding: 6px 10px; border: 1px solid var(--line); border-top: 3px solid var(--edge); border-radius: 4px; font-size: 13.5px; }
+.way li.done { border-top-color: var(--good); } .way li.wait { border-top-color: var(--warn); }
+.mark-cell { color: var(--muted); } .mark-cell.on { color: var(--good); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }

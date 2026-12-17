@@ -73,7 +73,8 @@ class Enforcement:
             now = time.time()
             return {"blocks": {t: b for t, b in self.blocks.items() if not b["until"] or b["until"] > now}, "limits": dict(self.limits),
                     "isolated": sorted(self.isolated), "shield": self.shield.status(),
-                    "patches": {w: p for w, p in self.patches.items() if p["until"] > now}, "patchable": sorted(PATCHABLE)}
+                    "patches": {w: p for w, p in self.patches.items() if p["until"] > now}, "patchable": sorted(PATCHABLE),
+                    "routes": {"/": "portal", RECORDS_PREFIX: "records"}}  # what the gateway passes on from outside, and to whom
 
     def patched(self, weakness: str) -> bool:
         patch = self.patches.get(weakness)

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Agents } from './agents.jsx'
+import { Assets } from './assets.jsx'
 import { Cases } from './cases.jsx'
 import { Command } from './command.jsx'
 import { Detection } from './detection.jsx'
@@ -81,6 +82,7 @@ const PAGES = [
   ['signals', 'funnel', 'Signals'],
   ['entities', 'user', 'Users and Entities'],
   'Defense',
+  ['assets', 'server', 'Assets'],
   ['readiness', 'predict', 'Readiness'],
   ['response', 'protect', 'Response'],
   ['cases', 'heal', 'Cases'],
@@ -140,6 +142,7 @@ function App() {
           : page === 'trajectory' ? <Trajectory campaign={first} />
           : page === 'signals' ? <Signals />
           : page === 'entities' ? <Entities />
+          : page === 'assets' ? <Assets />
           : page === 'readiness' ? <Readiness />
           : page === 'response' ? <Response />
           : page === 'cases' ? <Cases runId={first} />

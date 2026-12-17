@@ -13,6 +13,13 @@ from typing import Any
 from .common import Handler, Service, Settings, read_json, same, serve, settings_from_command_line, write_json
 
 PAGE_SIZE = 100
+# The API's own doors, for the SOC when it asks whether a path exists. /customers/ stands for one customer by number.
+ABOUT: dict[str, dict[str, Any]] = {
+    "/health": {"what": "Says that the Records/Payments API works", "opens_for": "anyone"},
+    "/customers": {"what": "Every customer record", "opens_for": "service password", "leads_to": ["customer-records"]},
+    "/customers/": {"what": "One customer's record", "opens_for": "service password", "leads_to": ["customer-records"]},
+    "/payments": {"what": "Makes a payment", "opens_for": "service password", "leads_to": ["payments"]},
+}
 
 
 class Records(Service):
@@ -83,6 +90,16 @@ class Requests(Handler):
     def record(self) -> dict[str, Any]:
         return getattr(self, "extra", {})
 
+    def doors(self, paths: Any) -> dict[str, Any]:
+        """For the SOC: which of these paths are real doors, and who each opens for. Read-only."""
+        if not isinstance(paths, list) or len(paths) > 200 or not all(isinstance(p, str) and p.startswith("/") and len(p) <= 300 for p in paths):
+            raise ValueError
+
+        def about(path: str) -> dict[str, Any]:
+            door = path if path in ABOUT else "/customers/" if path.startswith("/customers/") else ""
+            return {"kind": "page", "door": door, **ABOUT[door], "weaknesses": [], "every_weakness": []} if door else {"kind": "missing", "door": ""}
+        return {"doors": {p: about(p) for p in paths}, "own": {d: about(d) for d in ABOUT}}
+
     def control(self, action: str) -> None:
         records = self.server
         if not self.from_soc():
@@ -93,6 +110,8 @@ class Requests(Handler):
                                    "service_credential": hashlib.sha256(records.credential.encode()).hexdigest()[:10]})
         if self.command != "POST":
             return self.send_json({"error": "Not found."}, 404)
+        if action == "doors":
+            return self.send_json(self.doors(self.json_body().get("paths")))
         reason, result = str(self.json_body().get("reason", ""))[:300], {}
         with records.lock:
             if action in ("isolate", "reconnect"):

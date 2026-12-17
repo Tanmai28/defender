@@ -60,8 +60,9 @@ _ACT = {"target": "Exact system, account, address or client id", "reason": "Why,
 
 CATALOG: dict[str, Tool] = {t.name: t for t in [
     # Identify
-    Tool("get_asset", "Get the owner, purpose and criticality of a system (gateway, portal, records) or a Portal account.",
-         {"name": "Exact system or account name"}),
+    Tool("get_asset", "Get the owner, purpose and criticality of a system (gateway, portal, records) or a Portal account, or what the asset "
+         "register knows of a web address of the company: who it opens for, what it leads to and what is wrong with it.",
+         {"name": "Exact system or account name, or a path such as /login"}),
     Tool("list_assets", "List a department's systems and accounts with their criticality.", {"department": "Such as Payments"}),
     Tool("list_weaknesses", "List known, open weak points of a system.", {"target": "Exact system name, such as portal"}),
     Tool("get_lessons", "Get lessons that people approved after earlier cases.", {}),

@@ -36,6 +36,7 @@ class Patcher:
         self.store, self.responder, self.detector, self.every = store, responder, detector, every
         self.stopped, self.thread, self.errors = threading.Event(), None, 0
         self.last: dict[str, Any] = {}
+        self.busy = threading.RLock()  # the scan and the asset register may both want to patch
         state.prepare(store)
         with store.lock, store.db:
             store.db.executescript("""
@@ -83,6 +84,32 @@ class Patcher:
     # --- The scan ---
 
     def step(self) -> dict[str, Any]:
+        with self.busy:
+            return self._step()
+
+    def secure(self, weaknesses: list[str], why: str) -> list[str]:
+        """Called by the asset register for a door that attackers asked for: shield its open weak points at the gateway at once, then close
+        them. Only while patching before an attack is on and a person has approved the plan; without that, the self-scan asks a person.
+        Every step is a request to the plan like any other. The next self-scan proves the fix and lifts the shield."""
+        if not self.enabled() or self.responder.approval() is None:
+            return []
+        with self.busy:
+            tests = self.responder.controls.call("portal", "self_test", {})["tests"]
+            gateway = self.responder.controls.call("gateway", "status")
+            done = []
+            for weakness in weaknesses:
+                if not tests.get(weakness, {}).get("open"):
+                    continue
+                if weakness in gateway.get("patchable", []) and weakness not in gateway.get("patches", {}) and \
+                        not self._recorded(weakness, "virtual_patch", None, None, since=time.time() - 300):
+                    reason = f"{why}: shielded while the fix goes in."
+                    shield = self.responder.request("virtual_patch", {"target": "portal", "weakness_id": weakness, "reason": reason}, ACTOR, "high")
+                    self._note(weakness, "attackers_asked", "virtual_patch", shield["outcome"], shield.get("request"), reason)
+                self._patch(weakness, tests[weakness]["proof"], "attackers_asked", why)
+                done.append(weakness)
+            return done
+
+    def _step(self) -> dict[str, Any]:
         started = time.perf_counter()
         tests = self.responder.controls.call("portal", "self_test", {})["tests"]
         findings = self.responder.controls.call("portal", "scan_secrets", {})["findings"]
@@ -100,15 +127,15 @@ class Patcher:
         self.last = {"time": state.stamp(), "tests": tests, "findings": findings, "open": opened}
         return self.last
 
-    def _patch(self, weakness: str, proof: str) -> None:
-        reason = f"Self-scan: {proof}. Closed before any attack uses it."
+    def _patch(self, weakness: str, proof: str, how: str = "before_attack", why: str = "") -> None:
+        reason = f"{why}: {proof}." if why else f"Self-scan: {proof}. Closed before any attack uses it."
         if self._recorded(weakness, "close_weakness", "refused", None, since=time.time() - 300) or \
                 self._recorded(weakness, "close_weakness", "failed", None, since=time.time() - 300):
             return  # tried a moment ago and it did not work: the record shows why; try again in a few minutes, not every scan
         result = self.responder.request("close_weakness", {"target": "portal", "weakness_id": weakness, "reason": reason}, ACTOR, "high")
         if result["outcome"] == "waiting" and self._recorded(weakness, "close_weakness", "waiting", result.get("request")):
             return  # already shown as waiting for a person; asking again would only repeat it
-        self._note(weakness, "before_attack", "close_weakness", result["outcome"], result.get("request"), reason)
+        self._note(weakness, how, "close_weakness", result["outcome"], result.get("request"), reason)
 
     def _leak(self, finding: dict[str, Any]) -> None:
         """A real secret where the Portal serves files: an alert, the file quarantined, and the service password changed if it is that."""
