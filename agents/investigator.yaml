@@ -29,15 +29,16 @@ sub_agents:
     instructions: |
       Search for the host, then the account, then each address or file that appears. Report the
       events in time order, and mark the earliest sign of the attacker.
-  - name: process_analyst
-    title: Process Analyst
-    mission: Works out which program started what, and what starts by itself.
-    tools: [get_process_tree, list_persistence]
+  - name: foothold_analyst
+    title: Foothold Analyst
+    mission: Works out what the attacker left behind to come back, and when it got there.
+    tools: [list_persistence, search_logs]
     effort: medium
     instructions: |
-      Use process ancestry to tell cause from coincidence. An office program starting a shell
-      matters more than either event alone. List startup items on affected systems, and report any
-      that were created during the attack or run from a temporary folder.
+      List what was planted on each affected system or account: files that are not in the approved
+      copy, scripts among the uploads, sessions still open. For each one, search the events for when
+      it appeared and which address and account brought it. There is no process monitoring here, so
+      say what started a program only when an event shows it.
   - name: scope_tracer
     title: Scope Tracer
     mission: Finds every other host and account the attack touched.

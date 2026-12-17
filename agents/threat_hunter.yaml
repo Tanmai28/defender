@@ -32,7 +32,7 @@ sub_agents:
   - name: hidden_item_hunter
     title: Hidden Item Hunter
     mission: Searches every computer for the attacker's startup items.
-    tools: [find_persistence, get_process_tree]
+    tools: [find_persistence]
     effort: medium
     instructions: |
       Search the whole company for each suspicious startup item or mail rule by name. Report every

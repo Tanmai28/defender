@@ -154,6 +154,7 @@ function Detail({ data, title, act, close }) {
             <dt>Created because</dt><dd>{a.created.need}</dd>
             <dt>Asked for by</dt><dd>{a.created.requested_by}{a.created.gap ? `, for the gap ${a.created.gap}` : ''}{a.created.time ? ` at ${day(a.created.time)} UTC` : ''}</dd>
             {a.created.models && <><dt>Written and reviewed by</dt><dd className="mono">{a.created.models.written_by} · reviewed by {a.created.models.reviewed_by}</dd></>}
+            {a.created.worth && <><dt>What it was worth</dt><dd>{a.created.worth.advice}{a.created.worth.cases ? ` ${num(a.created.worth.tools)} tool calls, ${num(a.created.worth.reports)} reports, ${num(a.created.worth.errors)} errors; ${num(a.created.worth.closed)} of its cases closed, ${num(a.created.worth.needs_person)} went to a person.` : ''}</dd></>}
             {a.created.supports && <><dt>Works under</dt><dd>{String(a.created.supports)}</dd></>}
           </>
         )}
@@ -331,13 +332,14 @@ export function Agents({ runId }) {
         {created.length ? (
           <div className="table-wrap" tabIndex={0} role="region" aria-label="Created agents">
             <table>
-              <thead><tr><th>Agent</th><th>Phase</th><th>Created because</th><th>Asked for by</th><th>Written by / reviewed by</th><th>When (UTC)</th></tr></thead>
+              <thead><tr><th>Agent</th><th>Phase</th><th>Created because</th><th>Asked for by</th><th>Written by / reviewed by</th><th>Worth so far</th><th>When (UTC)</th></tr></thead>
               <tbody>
                 {created.map((a) => (
                   <tr key={a.name}>
                     <td><button className="link" onClick={() => setPicked(a.title)}><b>{a.title}</b></button></td><td>{data.phases.find((p) => p.id === a.phase)?.title}</td>
                     <td>{a.created.need}</td><td>{a.created.requested_by}{a.created.gap && <small> {a.created.gap}</small>}</td>
-                    <td className="mono">{a.created.models ? `${a.created.models.written_by} / ${a.created.models.reviewed_by}` : '–'}</td><td className="short">{day(a.created.time)}</td>
+                    <td className="mono">{a.created.models ? `${a.created.models.written_by} / ${a.created.models.reviewed_by}` : '–'}</td>
+                    <td>{a.created.worth?.unused ? <span className="chip warn">{a.created.worth.advice}</span> : a.created.worth?.advice ?? '–'}</td><td className="short">{day(a.created.time)}</td>
                   </tr>
                 ))}
               </tbody>

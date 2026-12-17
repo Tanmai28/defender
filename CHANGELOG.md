@@ -5,6 +5,50 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Added: Google Cloud Vertex AI as a provider of the agents' models, tested live
+- **Why:** the user gave a Vertex service-account key and a handover from the attacker's team, and asked to test the connection first and
+  to keep the handover in a file.
+- **What:** `VERTEX_KEY_FILE` in `.env` turns it on. `soc_factory/vertex.py` (new) signs in with Python's standard library, so no package was
+  installed. `soc_factory/llm.py` sends Claude through Anthropic's SDK and the other models through Vertex's OpenAI-style address. Gemini's
+  signature on a tool call goes back with it, and Claude and the others can carry on each other's conversation.
+- **Also:** `VERTEX.md` (new: the handover without account details), `.env.example`, `.gitignore` (service-account keys), `AGENTS.md`, `PENDING.md`; two
+  tests in `tests/test_infra.py` waited too little for a log line and now wait for it.
+- **Checked:** `python -m soc_factory check` with the real key: Claude Sonnet 4.6, GLM 5.2, DeepSeek V4.1 Flash, Gemini 3.5 Flash-Lite and
+  GPT-OSS 120B all use a tool and answer. A takeover in the middle of a conversation works from Claude to GLM and from Gemini to Claude.
+  `tests/test_vertex.py` (6 tests) needs no network.
+- **Not checked:** a whole case, a new agent or a new rule on these models. `.env` was not touched.
+
+### Fixed: the findings of the page-by-page review (`FIXES.md`): 44 of 57 made, 10 partly, 3 open for a live AI run
+- **Why:** the user asked for everything pending to be built and fixed first. `FIXES.md` now says the state of every finding.
+- **Attack Trajectory:** alerts that are no step of the graph are shown as what they are; warning time is measured to the attacker's
+  request; only the campaign's own sender counts as stopped; blocked senders say so; every campaign can be opened
+  (`soc_app/predict.py`, `defense.py`, `web/src/trajectory.jsx`, `command.jsx`).
+- **Signals and Response:** every alert says where it stands and the queue follows that; each word of a person is kept, and a "false
+  alarm" puts the lifting of a block before a person; a cause is not counted twice; requests nobody decides end (a block when the sender
+  has been gone for an hour, a lock or re-check after a day; repairs never); one funnel whose figures agree (`verify.py`, `response.py`,
+  `metrics.py`, `detection.py`, `server.py`, `web/src/signals.jsx`).
+- **Users and Entities** (`ueba.py`, `infra/portal.py`): an owner who passes the second step settles the question alone, and the extra
+  step is lifted; small findings add up to a check; a person is asked about a bare address only where an owner can know, three at a
+  time; a risky browser does not start clean at its next address.
+- **Cases** (`real.py`, `runs.py`, `soc_factory/soc.py`, `llm.py`): a case starts with what the code worked out; a case cut off by a stop is
+  marked and can be taken up again; at most 4 tasks a visit in Identify and Monitor and 8 tool calls a task; `LLM_LOOKUP_MODELS`, an
+  optional cheaper model for sub-agents that only read; a person can let automatic cases take alerts that stay unclear.
+  `get_process_tree` is removed, and the Process Analyst is now the Foothold Analyst (`charter.yaml`, `agents/`, `tools.py`).
+- **Agents and Detection** (`supervisor.py`, `detection.py`, `activity.py`): attacks that only behavior analytics noticed are a gap; a rule
+  may use the answer's status and a true-or-false field; the replay tells attackers, customers and unknown senders apart; a
+  reviewed rule is kept over a restart and can be decided on the Detection page; a created agent's worth is counted.
+- **Business Resilience, Evaluation, Observability** (`metrics.py`, `arena.py`, `telemetry.py`, `infra/common.py`): what attacks achieved; caught
+  and missed for each technique; a source that is alive but stopped sending raises DET-100; the SOC's own status questions are not logged.
+- **Found by looking at the live application, and fixed:** a practice round was lost at every restart and blocked all later ones, so no
+  round had ever been scored (`infra/practice_rounds.py`); the Supervisor said nothing watches the shield, which DET-109 does; a time
+  missing on the Command Center.
+- **Checked:** 285 tests pass (new: `tests/test_fixes.py`, and additions to `test_brain.py`, `test_gaps.py`, `test_llm.py`), run in parallel
+  parts; `validate` passes; the UI builds. On the live application every changed page loads without an error; 414 old requests ended by
+  themselves (479 waiting before, 90 after); none of the SOC's own status questions is stored; the first practice round was scored: 3,211 of
+  3,311 actions caught (97.0%), 99.7% of the alerts about the attackers.
+- **Not checked:** anything that needs the AI key: a case, an agent or a rule with these changes. The practice attackers are our own, so
+  97% says nothing about a different attacker. The response plan was not approved during the look, so no block or repair was seen live.
+
 ### Added: connectors to 26 security tools with a Settings page, results exchanged both ways, and the nine open ARTEX rows closed
 - **Why:** the user asked for the pending work to be built first: close the 3 missing ARTEX rows and finish the 6 partial ones,
   connectors to the prominent SOC tools on a Settings page (through an API or an MCP server), and results to and fro.

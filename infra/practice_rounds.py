@@ -5,10 +5,12 @@ part of the SOC, runs rounds back to back while the practice attackers play: it 
 only then hands the attackers' actions from inside the round to the arena's scoring (`Arena.upload`), the same way a person
 uploads a real attacker's log on the Evaluation page. The catch rate of each round is then on the Readiness and Evaluation pages.
 
-It leaves alone any round it did not start: a person's round for a real attacker always comes first.
+It leaves alone any round it did not start: a person's round for a real attacker always comes first. Its own rounds it knows by their
+name, so that one left running or not yet scored when the application stopped is ended and scored at the next start.
 """
 
 import json
+import re
 import threading
 import time
 from datetime import datetime
@@ -24,8 +26,18 @@ class PracticeRounds:
     def __init__(self, arena: Any, folder: Path, minutes: float = ROUND_MINUTES, every: float = 15, settle: float = SETTLE):
         self.arena, self.folder, self.minutes, self.every, self.settle = arena, folder, minutes, every, settle
         self.stopped, self.thread, self.errors = threading.Event(), None, 0
+        self.fresh = True  # nothing looked at yet since the application started
         self.current: dict[str, Any] | None = None  # the round this scorer is running: id and when it started
         self.ended: list[tuple[str, float, float, float]] = []  # rounds ended and not yet scored: id, started, ended, when to hand over
+
+    def leftover(self, now: float) -> None:
+        """This scorer's rounds from before a restart: end the one still marked as running, and score those that ended without it."""
+        for r in self.arena.overview()["rounds"]:
+            if not re.fullmatch(NAME + r" \d\d:\d\d", r["name"] or "") or r["status"] == "scored":
+                continue
+            if r["status"] == "running":
+                self.arena.end(r["id"])
+            self.ended.append((r["id"], r["started_at"], r["ended_at"] or now, now))
 
     def start(self) -> None:
         self.thread = threading.Thread(target=self._loop, daemon=True)
@@ -43,6 +55,9 @@ class PracticeRounds:
 
     def step(self, now: float | None = None) -> None:
         now = time.time() if now is None else now
+        if self.fresh:
+            self.leftover(now)
+            self.fresh = False
         running = self.arena.overview()["running"]
         if self.current and running != self.current["id"]:  # a person ended it: it is scored all the same
             self.ended.append((self.current["id"], self.current["started"], now, now + self.settle))

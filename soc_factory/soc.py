@@ -21,6 +21,8 @@ from .tools import CATALOG, Environment, Refused, function_schema
 MAX_HANDOFFS = 30
 MAX_VISITS = 3  # per agent, so a repair that keeps failing goes to a person after three rounds
 MAX_TASKS = 10  # sub-agent tasks per visit
+FEW_TASKS = 4   # in Identify and Monitor: the case already brings what the SOC's code worked out, so these phases only fill holes
+MAX_CALLS = 8   # tool calls per sub-agent task
 
 # Asks a person; returns True only on an explicit yes.
 Approver = Callable[[str, str, dict[str, str]], bool]
@@ -41,6 +43,9 @@ AGENT_RULES = COMMON_RULES + """
 - You have no tools of your own. Your sub-agents do the work: give each one a clear, complete \
 task. They see the alert and earlier reports, but not your reasoning or each other's work. You \
 may ask again if an answer is incomplete.
+- The alert already holds what the SOC's code worked out: verdicts with reasons, risk, the steps seen and expected, the open \
+weak points, silent sensors, and what was already done. Start from it. Ask only for what is missing or what you doubt, because \
+the attacker does not wait.
 - Choose `next` from the options given. Choose `human` when you are stuck, when evidence \
 conflicts, or when the decision is not yours to make.
 
@@ -96,10 +101,11 @@ class Case:
 class SOC:
     def __init__(self, llm: LLM, charter: Charter, specs: list[AgentSpec],
                  env: Environment, approve: Approver, log: Callable[[str], None] = print,
-                 phone: Ntfy | None = None, orchestrator: Orchestrator | None = None):
+                 phone: Ntfy | None = None, orchestrator: Orchestrator | None = None, lookup: LLM | None = None):
         if issues := check_specs(specs, charter):
             raise ValueError("Agent team fails policy:\n- " + "\n- ".join(issues))
         self.llm, self.charter, self.env = llm, charter, env
+        self.lookup = lookup or llm  # for sub-agents that only read
         self.approve, self.log, self.phone, self.orchestrator = approve, log, phone, orchestrator
         self.agents = {s.name: s for s in specs}
         self.entry = next(s.name for s in specs if charter.entry in s.capabilities)
@@ -250,12 +256,14 @@ class SOC:
         task = args.get("task") if isinstance(args, dict) else None
         if not isinstance(task, str) or not task.strip():
             return "Give the sub-agent a task.", True
-        if len(work) >= MAX_TASKS:
-            return f"No more tasks: the limit is {MAX_TASKS}. Report with what you have.", True
+        limit = FEW_TASKS if self.charter.phase_of(spec) in ("identify", "monitor") else MAX_TASKS
+        if len(work) >= limit:
+            return f"No more tasks: the limit is {limit}. Report with what you have.", True
 
         entry: dict[str, Any] = {"agent": sub.name, "task": task, "steps": []}
         work.append(entry)
-        report = self.llm.ask(
+        llm = self.llm if any(CATALOG[t].needs_approval for t in sub.tools) else self.lookup
+        report = llm.ask(
             system=SUB_AGENT_RULES.format(title=sub.title, lead=spec.title, mission=sub.mission,
                                           instructions=sub.instructions),
             prompt=f"Your task: {task}\n\n{self._case_data(case)}",
@@ -275,6 +283,8 @@ class SOC:
             case.record("tool_refused", **who, reason=reason)
             return reason, True
 
+        if len(steps) >= MAX_CALLS:
+            return refuse(f"No more tool calls: the limit is {MAX_CALLS} per task. Report with what you have.")
         if name not in sub.tools:
             return refuse(f"{sub.name} is not allowed to use {name}.")
         tool = CATALOG[name]

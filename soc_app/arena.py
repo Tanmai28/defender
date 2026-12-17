@@ -11,6 +11,7 @@ a round cannot take it while it is still running.
 """
 
 import json
+import re
 import time
 from typing import Any
 
@@ -88,18 +89,22 @@ class Arena:
             self.store.db.execute("UPDATE rounds SET truth = ? WHERE id = ?", (json.dumps(truth), ident))
         return {"id": ident, "actions": len(truth), "score": self.score(ident)}
 
-    def score(self, ident: str) -> dict[str, Any]:
-        found = state.rows(self.store, "SELECT * FROM rounds WHERE id = ?", ident)
-        if not found or found[0]["status"] == "running":
-            raise Refused("Only a round that has ended can be scored.")
-        r = found[0]
-        start, end = r["started_at"], r["ended_at"] + AFTER  # alerts for the round's last actions may be stored just after it ends
+    def _alerts(self, start: float, end: float) -> list[dict[str, Any]]:
         alerts = state.rows(self.store, """SELECT a.id, a.rule, a.name, a.severity, a.stage, a.first_time, a.last_time, a.created, a.subjects, a.campaign,
                                                   v.verdict, c.subjects AS linked FROM alerts a LEFT JOIN verdicts v ON v.alert = a.id
                                            LEFT JOIN campaigns c ON c.id = a.campaign WHERE a.created >= ? AND a.created <= ? ORDER BY a.number""", start, end)
         for a in alerts:
             a["addresses"] = set(state.addresses(json.loads(a["subjects"]))) | set(state.addresses(json.loads(a["linked"] or "[]")))
             a["from"], a["to"] = seconds(a["first_time"]), seconds(a["last_time"])
+        return alerts
+
+    def score(self, ident: str) -> dict[str, Any]:
+        found = state.rows(self.store, "SELECT * FROM rounds WHERE id = ?", ident)
+        if not found or found[0]["status"] == "running":
+            raise Refused("Only a round that has ended can be scored.")
+        r = found[0]
+        start, end = r["started_at"], r["ended_at"] + AFTER  # alerts for the round's last actions may be stored just after it ends
+        alerts = self._alerts(start, end)
         actions = state.rows(self.store, "SELECT time, action, target, outcome, approved_by, actor FROM actions WHERE time >= ? AND time <= ? AND outcome = 'done'",
                              state.stamp(start), state.stamp(end))
         score: dict[str, Any] = {"alerts": len(alerts), "real": sum(a["verdict"] == "real" for a in alerts),
@@ -124,7 +129,7 @@ class Arena:
 
     def _against(self, truth: list[dict[str, Any]], alerts: list[dict[str, Any]], actions: list[dict[str, Any]]) -> dict[str, Any]:
         sources = {t["source"] for t in truth if t["source"]}
-        rows, by_stage, delays = [], {}, []
+        rows, by_stage, by_technique, delays = [], {}, {}, []
         for t in truth:
             stage = SAME.get(t["stage"], t["stage"])
             near = [a for a in alerts if a["from"] - AFTER <= t["time"] <= a["to"] + BEFORE and (not t["source"] or t["source"] in a["addresses"])]
@@ -135,6 +140,9 @@ class Arena:
                 delays.append(delay)
             s = by_stage.setdefault(stage, {"stage": stage, "label": STAGES.get(stage, stage), "actions": 0, "caught": 0, "stage_right": 0,
                                             "succeeded": 0, "blocked": 0})
+            k = by_technique.setdefault(t["technique"], {"stage": stage, "actions": 0, "caught": 0})
+            k["actions"] += 1
+            k["caught"] += bool(near)
             s["actions"] += 1
             s["caught"] += bool(near)
             s["stage_right"] += bool(exact)
@@ -165,7 +173,24 @@ class Arena:
                 "seconds_to_first_block": round(blocks[0] - first_action, 1) if blocks else None,
                 "actions_after_first_block": len(after), "succeeded_after_first_block": sum(t["result"] == "success" for t in after),
                 "attacker_addresses": len(sources), "by_stage": sorted(by_stage.values(), key=lambda s: ORDER.index(s["stage"]) if s["stage"] in ORDER else 99),
-                "actions": rows[:300]}
+                "by_technique": by_technique, "actions": rows[:300]}
+
+    def techniques(self, days: float = 30) -> dict[str, dict[str, Any]]:
+        """Per technique, what attackers did in scored rounds and how much of it raised an alert."""
+        out: dict[str, dict[str, Any]] = {}
+        for r in state.rows(self.store, "SELECT id, score, truth, started_at, ended_at FROM rounds WHERE status = 'scored' AND ended_at >= ?",
+                            time.time() - days * 86400):
+            score = json.loads(r["score"] or "{}")
+            if "by_technique" not in score and r["truth"]:  # scored before this was counted: counted once now, from the same log and alerts
+                score["by_technique"] = self._against(json.loads(r["truth"]), self._alerts(r["started_at"], r["ended_at"] + AFTER), [])["by_technique"]
+                with self.store.lock, self.store.db:
+                    self.store.db.execute("UPDATE rounds SET score = ? WHERE id = ?", (json.dumps(score), r["id"]))
+            for technique, n in score.get("by_technique", {}).items():
+                if re.fullmatch(r"T\d{4}(\.\d{3})?", technique):
+                    found = out.setdefault(technique, {"actions": 0, "caught": 0, "stage": n["stage"]})
+                    found["actions"] += n["actions"]
+                    found["caught"] += n["caught"]
+        return out
 
     def overview(self) -> dict[str, Any]:
         rounds = state.rows(self.store, "SELECT number, id, name, started, started_at, ended, ended_at, status, score, truth IS NOT NULL AS has_truth "

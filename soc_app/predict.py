@@ -10,10 +10,15 @@ For every campaign the Predictor works out, in code:
 - the hardening that closes the most likely next steps. It is requested through the response plan like any other
   action, so the plan and the code rules decide whether it runs or waits for a person.
 
-Every prediction is stored and later marked against what really happened, so the hit rate shown is measured, not claimed.
+Every prediction is stored and later marked against what really happened, so the hit rate shown is measured, not claimed. A
+prediction counts as right only when it was made before the attacker's own request, and the warning time runs to that request.
+
+An alert whose rule no step names (a client unlike the customers, a flood, a bait key, another tool's alert, a rule the agents wrote)
+is shown as what it is. It is no step, so nothing is predicted from it and no door is closed because of it.
 """
 
 import json
+import sqlite3
 import statistics
 import threading
 import time
@@ -28,6 +33,7 @@ from .telemetry import Store
 
 QUIET = 30 * 60     # seconds after which a campaign's open predictions end: the attack went no further
 HARDEN_FROM = 0.25  # probability from which a predicted step is closed in advance
+SHOWN = 12          # campaigns on the page, newest first; any other is shown when it is asked for
 PRIOR = 2.0         # how much the graph's order counts against observed history
 
 
@@ -46,7 +52,7 @@ class Step:
 
 STEPS: tuple[Step, ...] = (
     Step("scan_ports", "Scan for open ports", "reconnaissance", "T1046", ("DET-002",)),
-    Step("explore", "Crawl the Portal for hidden pages", "reconnaissance", "T1595.003", ("DET-001", "DET-003", "DET-004", "DET-104", "DET-110", "DET-112", "DET-114", "DET-123")),
+    Step("explore", "Crawl the Portal for hidden pages", "reconnaissance", "T1595.003", ("DET-001", "DET-003")),
     Step("decoy_login", "Try the login found in the page source", "credential_access", "T1552", ("DET-007",), ("explore",)),
     Step("find_secret", "Read the service password from the diagnostics page", "credential_access", "T1552", ("DET-015", "DET-107"), (),
          ("W-DEBUG-PAGE",), (("close_weakness", "W-DEBUG-PAGE"),), "None for customers: the diagnostics page is not for them."),
@@ -61,7 +67,7 @@ STEPS: tuple[Step, ...] = (
          ("take_account",), ("W-UPLOAD-NAME",), (("close_weakness", "W-UPLOAD-NAME"),), "None: honest file names are unaffected."),
     Step("drive_script", "Call the uploaded file", "persistence", "T1505.003", ("DET-012",), ("upload_script", "plant_file")),
     Step("use_service_password", "Call the Records API with the service password", "lateral_movement", "T1550.001",
-         ("DET-016", "DET-018", "DET-008"), ("find_secret",), (), (("reset_credentials", "records-service"),),
+         ("DET-016",), ("find_secret",), (), (("reset_credentials", "records-service"),),
          "None: the Portal receives the new service password in the same step."),
     Step("take_data", "Read customer records in bulk", "collection", "T1213", ("DET-017",), ("use_service_password",), (),
          (("reset_credentials", "records-service"),), "None: the Portal receives the new service password in the same step."),
@@ -73,9 +79,9 @@ BY_RULE = {r: s.id for s in STEPS for r in s.rules}
 TARGET = "take_data"  # what the attacker is after: every customer's records
 
 
-def step_of(rule: str, stage: str) -> str | None:
-    """The step an alert shows. A rule the graph does not know, such as one agents deployed, counts by its stage."""
-    return BY_RULE.get(rule) or next((s.id for s in STEPS if s.stage == stage), None)
+def step_of(rule: str) -> str | None:
+    """The step an alert shows, or None: a rule that says less, or something else, than a step of the graph is never taken for one."""
+    return BY_RULE.get(rule)
 
 
 class Predictor:
@@ -83,6 +89,8 @@ class Predictor:
         self.store, self.detector, self.responder, self.verifier, self.every = store, detector, responder, verifier, every
         self.stopped, self.thread, self.errors = threading.Event(), None, 0
         self._portal: tuple[float, dict[str, Any]] = (0.0, {})
+        self._gateway: tuple[float, dict[str, Any]] = (0.0, {})
+        self._history: tuple[Any, Any] = (None, None)
         state.prepare(store)
         with store.lock, store.db:
             store.db.executescript("""
@@ -95,6 +103,10 @@ class Predictor:
                     number INTEGER PRIMARY KEY, time TEXT NOT NULL, campaign TEXT NOT NULL, alert TEXT, step TEXT NOT NULL, rank INTEGER NOT NULL,
                     probability REAL, lead_seconds REAL);
             """)
+            try:  # outcomes from before the lead was measured to the attacker's request are kept, and not counted
+                store.db.execute("ALTER TABLE prediction_outcomes ADD COLUMN measured TEXT NOT NULL DEFAULT 'alert'")
+            except sqlite3.OperationalError:
+                pass
 
     # --- Running ---
 
@@ -127,6 +139,23 @@ class Predictor:
             self._portal = (time.time(), value)
         return value
 
+    def refused_now(self) -> set[str]:
+        """Who the gateway refuses at this moment, as it says itself: 'address:...' and 'client:...'."""
+        at, value = self._gateway
+        if self.responder is not None and time.time() - at > 4:
+            try:
+                value = self.responder.controls.call("gateway", "status")
+            except Exception:  # noqa: BLE001  the gateway may be restarting; the last answer is used
+                pass
+            self._gateway = (time.time(), value)
+        return set(value.get("blocks", {}))
+
+    def senders(self, subjects: list[str]) -> dict[str, Any]:
+        """The campaign's addresses, and whether the gateway refuses every one of them now."""
+        mine, refused = [s for s in subjects if s.startswith("address:")], self.refused_now()
+        free = [s.split(":", 1)[1] for s in mine if s not in refused]
+        return {"refused": [s.split(":", 1)[1] for s in mine if s in refused][:50], "free": free[:50], "all_refused": bool(mine) and not free}
+
     def open_weaknesses(self) -> set[str] | None:
         found = self.portal().get("weaknesses")
         return None if found is None else {w["id"] for w in found if w["open"]}
@@ -134,24 +163,47 @@ class Predictor:
     def seen(self, campaign: str) -> list[dict[str, Any]]:
         """The campaign's steps in the order they were first seen."""
         steps: dict[str, dict[str, Any]] = {}
-        for a in state.rows(self.store, "SELECT id, rule, name, stage, severity, first_time, last_time, created, hits FROM alerts WHERE campaign = ? "
-                            "ORDER BY number", campaign):
-            ident = step_of(a["rule"], a["stage"])
+        for a in state.rows(self.store, "SELECT id, rule, name, stage, severity, first_time, last_time, created, hits, evidence FROM alerts "
+                            "WHERE campaign = ? ORDER BY number", campaign):
+            ident = step_of(a["rule"])
             if ident is None:
                 continue
             found = steps.setdefault(ident, {"step": ident, "title": BY_ID[ident].title, "stage": BY_ID[ident].stage, "time": a["first_time"],
-                                             "created": a["created"], "alert": a["id"], "alerts": [], "severity": a["severity"]})
+                                             "created": a["created"], "alert": a["id"], "alerts": [], "severity": a["severity"],
+                                             "evidence": json.loads(a["evidence"]), "rule": a["rule"]})
             found["alerts"].append(a["id"])
             found["last_time"] = a["last_time"]
         return list(steps.values())
 
+    def others(self, campaign: str) -> list[dict[str, Any]]:
+        """The campaign's alerts that show no step of the graph, each as what it is."""
+        return [{**a, "stage_label": STAGES.get(a["stage"], a["stage"])} for a in
+                state.rows(self.store, "SELECT id, rule, name, stage, severity, first_time, last_time, hits FROM alerts WHERE campaign = ? "
+                           "ORDER BY number", campaign) if step_of(a["rule"]) is None]
+
+    def happened(self, came: dict[str, Any]) -> float:
+        """When the attacker took a step: the time of its first request, by the sensor's own clock. A rule that waits for a second thing after
+        a first one (failures, then a sign-in) is about the second, which is the alert's own time."""
+        rule = next((r for r in self.detector.rules if r.id == came["rule"]), None)
+        ids = [i for i in came["evidence"] if isinstance(i, int)]
+        if not ids or rule is not None and rule.kind == "sequence":
+            return seconds(came["time"])
+        found = state.rows(self.store, f"SELECT time FROM events WHERE id IN ({','.join('?' * len(ids))})", *ids)
+        return min([seconds(came["time"]), *(seconds(r["time"]) for r in found)])
+
     def history(self) -> tuple[dict[str, Counter], dict[tuple[str, str], list[float]], int]:
-        """What followed what in every campaign this SOC has stored: counts, and the seconds between."""
+        """What followed what in every campaign this SOC has stored: counts, and the seconds between. Worked out again when an alert is new."""
+        newest = state.rows(self.store, "SELECT MAX(number) AS n FROM alerts")[0]["n"]
+        if self._history[0] != (newest,):
+            self._history = ((newest,), self._learn())
+        return self._history[1]
+
+    def _learn(self) -> tuple[dict[str, Counter], dict[tuple[str, str], list[float]], int]:
         follows: dict[str, Counter] = defaultdict(Counter)
         gaps: dict[tuple[str, str], list[float]] = defaultdict(list)
         order: dict[str, list[tuple[str, str]]] = defaultdict(list)
-        for a in state.rows(self.store, "SELECT campaign, rule, stage, first_time FROM alerts WHERE campaign IS NOT NULL ORDER BY number"):
-            ident = step_of(a["rule"], a["stage"])
+        for a in state.rows(self.store, "SELECT campaign, rule, first_time FROM alerts WHERE campaign IS NOT NULL ORDER BY number"):
+            ident = step_of(a["rule"])
             if ident and ident not in [s for s, _ in order[a["campaign"]]]:
                 order[a["campaign"]].append((ident, a["first_time"]))
         for steps in order.values():
@@ -180,6 +232,8 @@ class Predictor:
     def next_steps(self, campaign: str, seen: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """The steps now possible for this campaign, most likely first."""
         seen = self.seen(campaign) if seen is None else seen
+        if not seen:
+            return []  # nothing on the graph was seen: whatever came next would be a guess
         done, weak = {s["step"] for s in seen}, self.open_weaknesses()
         last = seen[-1]["step"] if seen else ""
         follows, gaps, campaigns = self.history()
@@ -237,14 +291,17 @@ class Predictor:
         open_ = state.rows(self.store, "SELECT * FROM predictions WHERE campaign = ? AND status = 'open' ORDER BY rank", campaign)
         if not open_:
             return  # the campaign's first step: nothing was predicted before it
-        hit = next((p for p in open_ if p["step"] == came["step"]), None)
-        lead = max(0.0, came["created"] - hit["at"]) if hit else None
+        when = self.happened(came)
+        named = next((p for p in open_ if p["step"] == came["step"]), None)
+        hit = named if named and named["at"] < when else None  # named only after the attacker had begun: no prediction
+        lead = round(when - hit["at"], 3) if hit else None
         with self.store.lock, self.store.db:
-            self.store.db.execute("INSERT INTO prediction_outcomes (time, campaign, alert, step, rank, probability, lead_seconds) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            self.store.db.execute("INSERT INTO prediction_outcomes (time, campaign, alert, step, rank, probability, lead_seconds, measured) "
+                                  "VALUES (?, ?, ?, ?, ?, ?, ?, 'request')",
                                   (state.stamp(), campaign, came["alert"], came["step"], hit["rank"] if hit else 0, hit["probability"] if hit else None, lead))
             for p in open_:
                 self.store.db.execute("UPDATE predictions SET status = ?, resolved = ?, lead_seconds = ? WHERE number = ?",
-                                      ("came_true" if p is hit else "something_else_came", state.stamp(), lead if p is hit else None, p["number"]))
+                                      ("came_true" if p is hit else "named_too_late" if p is named else "something_else_came", state.stamp(), lead if p is hit else None, p["number"]))
 
     def _predict(self, c: dict[str, Any], seen: list[dict[str, Any]]) -> None:
         found = self.next_steps(c["id"], seen)[:5]
@@ -323,7 +380,7 @@ class Predictor:
                                                for r in self.routes()]}
 
     def accuracy(self) -> dict[str, Any]:
-        found = state.rows(self.store, "SELECT rank, lead_seconds FROM prediction_outcomes")
+        found = state.rows(self.store, "SELECT rank, lead_seconds FROM prediction_outcomes WHERE measured = 'request'")
         leads = [r["lead_seconds"] for r in found if r["rank"] and r["lead_seconds"] is not None]
         made = state.rows(self.store, "SELECT status, COUNT(*) AS n FROM predictions GROUP BY status")
         return {"checked": len(found), "first_choice_right": sum(r["rank"] == 1 for r in found), "in_top_three": sum(1 <= r["rank"] <= 3 for r in found),
@@ -331,36 +388,51 @@ class Predictor:
                 "predictions": {r["status"]: r["n"] for r in made}}
 
     def prevented(self) -> list[dict[str, Any]]:
-        """Hardening the Predictor asked for, and what the attacker's later attempts ran into. Counted from real events."""
+        """Hardening the Predictor asked for, and what the campaign's own senders ran into there afterwards. Counted from real events: what
+        customers meet at the same door, such as the second sign-in step, is no attack stopped."""
         refusals = {"W-UPLOAD-TYPE": ("kind = 'upload_refused'", "uploads refused"), "W-UPLOAD-NAME": ("kind = 'upload_refused'", "uploads refused"),
                     "W-NO-LOCKOUT": ("kind IN ('account_locked', 'login_blocked')", "sign-ins stopped by the lockout"),
                     "W-DEBUG-PAGE": ("component = 'portal' AND kind = 'request' AND path = '/debug' AND status = 404", "requests for the closed page"),
-                    "W-NO-SECOND-STEP": ("kind IN ('second_step_failure', 'login_password_ok')", "sign-ins stopped at the second step"),
+                    "W-NO-SECOND-STEP": ("kind IN ('second_step_failure', 'login_password_ok')", "right passwords that the second step stopped"),
                     "W-WEAK-PASSWORD": ("kind = 'login_failure' AND username = 'j.doe'", "failed sign-ins with the old password"),
                     "records-service": ("component = 'records' AND kind = 'auth_failure'", "calls refused with the old service password")}
-        out = []
+        out: list[dict[str, Any]] = []
+        senders: dict[str, list[str]] = {}
         for p in state.rows(self.store, "SELECT * FROM predictions WHERE hardening LIKE '%\"outcome\": \"done\"%' ORDER BY number DESC LIMIT 40"):
             for h in json.loads(p["hardening"]):
                 if h.get("outcome") != "done" or h.get("what") not in refusals:
                     continue
                 where, words = refusals[h["what"]]
-                with self.store.lock:
-                    count = self.store.db.execute(f"SELECT COUNT(*) FROM events WHERE {where} AND time > ?", (h["time"],)).fetchone()[0]
+                if p["campaign"] not in senders:
+                    found = self.detector.campaign(p["campaign"])
+                    senders[p["campaign"]] = state.addresses(found["subjects"]) if found else []
+                mine = senders[p["campaign"]]
+                count = state.rows(self.store, f"SELECT COUNT(*) AS n FROM events WHERE client_address IN ({','.join('?' * len(mine))}) AND {where} "
+                                   "AND time > ?", *mine, h["time"])[0]["n"] if mine else 0
                 out.append({"campaign": p["campaign"], "step": BY_ID[p["step"]].title, "closed": h["what"], "time": h["time"],
                             "probability": p["probability"], "attempts_stopped": count, "what": words, "came": p["status"]})
         return out
 
-    def overview(self) -> dict[str, Any]:
+    def overview(self, asked: str = "") -> dict[str, Any]:
+        """The newest campaigns, and the one asked for however old it is."""
         weak = self.open_weaknesses()
-        campaigns = []
-        for c in self.detector.campaigns()[:12]:
-            seen = self.seen(c["id"])
-            if not seen:
+        campaigns, shown = [], self.detector.campaigns()[:SHOWN]
+        if asked and not any(c["id"] == asked for c in shown) and (older := self.detector.campaign(asked)):
+            shown.append(older)
+        with self.store.lock:
+            followed = self.store.db.execute("SELECT COUNT(*) FROM campaigns WHERE status != 'joined'").fetchone()[0]
+            moving = self.store.db.execute("SELECT COUNT(*) FROM campaigns WHERE status NOT IN ('joined', 'closed') AND last_time > ?",
+                                           (state.stamp(time.time() - QUIET),)).fetchone()[0]
+        for c in shown:
+            seen, others = self.seen(c["id"]), self.others(c["id"])
+            if not seen and not others:
                 continue
             done = {s["step"] for s in seen}
             active = c["status"] != "closed" and bool(c["last_time"]) and time.time() - seconds(c["last_time"]) < QUIET
+            for s in seen:
+                del s["evidence"]
             campaigns.append({"id": c["id"], "status": c["status"], "severity": c["severity"], "first_time": c["first_time"], "last_time": c["last_time"],
-                              "subjects": c["subjects"][:8], "active": active, "seen": seen,
+                              "subjects": c["subjects"][:8], "active": active, "seen": seen, "others": others, "senders": self.senders(c["subjects"]),
                               "next": self.next_steps(c["id"], seen)[:5] if c["status"] != "closed" else [],
                               "closed_off": [{"step": s.id, "title": s.title, "why": why} for s in STEPS
                                              if s.id not in done and (why := self.closed_off(s, done, weak, c["id"])).startswith("closed")],
@@ -373,6 +445,6 @@ class Predictor:
                                      "needs": list(s.needs), "weakness": list(s.weakness), "rules": list(s.rules),
                                      "open": not (s.weakness and weak is not None and not set(s.weakness) <= weak)} for s in STEPS],
                           "stages": list(STAGES), "stage_labels": STAGES, "target": TARGET},
-                "campaigns": campaigns, "routes": self.routes(), "accuracy": self.accuracy(), "prevented": self.prevented(),
+                "campaigns": campaigns, "followed": followed, "moving": moving, "routes": self.routes(), "accuracy": self.accuracy(), "prevented": self.prevented(),
                 "learned_from": {"campaigns": learned, "transitions": sum(sum(c.values()) for c in follows.values())},
                 "harden_from": HARDEN_FROM, "running": bool(self.thread and self.thread.is_alive()), "errors": self.errors}

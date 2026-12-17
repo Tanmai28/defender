@@ -79,6 +79,8 @@ repository that must never be committed to.
 | `soc_factory/soc.py` | Runs a case: agents, sub-agents, approvals, evidence, rules for closing |
 | `soc_factory/tools.py` | Tool catalog: names, parameters, `needs_approval` |
 | `soc_factory/llm.py` | The only module that calls an AI model: Claude through Anthropic's SDK, or any OpenAI-compatible provider, from `.env` |
+| `soc_factory/vertex.py` | Google Cloud Vertex AI: the sign-in with a service-account key file, and the region of each model |
+| `VERTEX.md` | How to set up Vertex AI, which of its models work, and what to know |
 | `soc_factory/scripted.py` | Scripted model replies, used by the tests only |
 | `soc_factory/notify.py` | Messages to a phone through ntfy |
 | `.env` | The AI provider's address, key and models. Never open, print, copy or commit it. `.env.example` explains it |
@@ -189,6 +191,13 @@ These are the point of the design. Do not weaken one to make a test or a run pas
 - The false-alarm model (`soc_app/fpmodel.py`) is used only when trusted (enough labels of each kind, measured precision of at
   least 0.9, and at least 10 alerts rated by a person), moves a score by at most 15 points, never for a decoy rule or a critical alert on the Records/Payments data, and
   never against a person's word. Its labels never come from the Verifier's own verdicts. Do not loosen these.
+- A request nobody decides ends by itself: a block when its sender has been gone for an hour, a lock, re-check, lifting or outside
+  action after a day (`expire_requests`). Repairs and the questions of a running case never end. An end changes nothing on any system.
+- The forced re-check is lifted without a person only when the very address in question passed the second step (`Behavior.proven`, from
+  the Portal's own `second_step` field): never on a password alone, nor for an address in an attack, a possible relay or after a
+  person's "not expected".
+- A rule that passed its review is kept in the database (`reviewed_rules`) and needs a person's yes, on the Agents or the Detection
+  page. Kept is not turned on, and after the yes it still runs in shadow first.
 - An agent gets only tools its capabilities allow in `charter.yaml`. No agent may both judge an alert and contain it, or both
   repair a system and verify the repair. Agents the factory creates get read-only tools from one existing capability
   (`extend_team`). Do not widen that.
@@ -206,9 +215,11 @@ These are the point of the design. Do not weaken one to make a test or a run pas
 - The practice attackers send only to this application's own ports and upload only a harmless marker. Never give them an
   attack that could harm the machine, and never let them reach anything but the gateway, the decoy ports and, for the one
   attack that goes around the gateway, the Portal, the Records API and the gateway's controls.
+- Only the SOC's own successful status questions, with its token and from this computer, are left out of the logs (`own_poll`). Never
+  widen that: refusals and everyone else's questions are evidence.
 - The SOC's API needs a signed-in session, and a request that changes something must come from the SOC's own page. Never log
   the sign-in key or a session. The SOC's own front door is watched by rules DET-021 to DET-023.
-- AI spending is limited in code: the hourly budget, at most 3 pieces of work an hour started by the Supervisor, and limits on
+- AI spending is limited in code: 4 tasks for an agent's visit in Identify and Monitor and 10 elsewhere, 8 tool calls a task, the hourly budget, at most 3 pieces of work an hour started by the Supervisor, and limits on
   automatic cases. The Supervisor and automatic cases are off until a person turns them on.
 - The infrastructure's weak points are planted on purpose and must stay contained: nothing uploaded is ever run, a file name may
   reach only the Portal's served files, and browsers run only the approved script. Its controls need the SOC's token. Its logs
@@ -246,9 +257,13 @@ Add a test for each new policy rule or failure path. Tests use scripted model re
 ## AI models
 
 `soc_factory/llm.py` is set in `.env`: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODELS` (in order; the next carries on when one
-fails), `LLM_REVIEWER_MODELS` (another model, so that no model approves its own work), `LLM_MAX_PER_MINUTE`, `LLM_TIMEOUT`,
-`LLM_MAX_PER_HOUR`, `LLM_MAX_TOKENS`. It knows two kinds of provider:
+fails), `LLM_REVIEWER_MODELS` (another model, so that no model approves its own work), `LLM_LOOKUP_MODELS` (optional: a cheaper model for the
+sub-agents that only read; one that can change a system never uses it), `LLM_MAX_PER_MINUTE`, `LLM_TIMEOUT`,
+`LLM_MAX_PER_HOUR`, `LLM_MAX_TOKENS`. It knows three kinds of provider:
 
+- **Google Cloud Vertex AI**, when `VERTEX_KEY_FILE` is the path of a service-account key file (`VERTEX.md`). Never open, print, copy or
+  commit that file, and keep the project's id and the account's name out of committed files. Claude goes through Anthropic's SDK, every
+  other model through Vertex's OpenAI-style address, and they can take over from each other inside one conversation.
 - **Claude**, when `LLM_BASE_URL` is `https://api.anthropic.com`: Anthropic's own SDK and Messages API (the class `Claude`). The
   user said on 2026-12-17 that the key in `.env` is a Claude key and asked for this, which replaces the earlier rule against the Anthropic SDK. Now the
   agents run on `claude-opus-5-5` and the Reviewer on `claude-sonnet-5-5`: two models of one family, which is weaker than two
@@ -325,9 +340,18 @@ SDK and the network replaced.
   supply-chain check is clean, and none of the new rules raised a false alert. **No connector has run against a real product**: each
   is written from the vendor's published API (Splunk, ServiceNow, Cortex XSOAR, SentinelOne, Slack, the Wazuh indexer and TAXII from
   knowledge of the API only) and tested against a local stand-in. The first connection to each real tool needs its own check.
-- Not built yet: roles and two-person approval (the SOC has one sign-in key, so a second person cannot be told apart), an AI
-  brief at the start of an agent case (it would call the AI provider), known-tool fingerprints as a rule (left to the Supervisor's
+- Not built yet: roles and two-person approval (the SOC has one sign-in key, so a second person cannot be told apart), known-tool fingerprints as a rule (left to the Supervisor's
   route, as the user asked).
+- Added on 2026-12-17, covered by `tests/test_fixes.py` and additions to `tests/test_brain.py`: the 57 findings of `FIXES.md` gone
+  through, 44 made, 10 partly, 3 open for a live AI run. New behavior to know: every alert says where it stands (`_stands`); every
+  person's word on an alert is kept; questions about a bare address only for `OWNER_KNOWS`, three at a time; small findings add up;
+  a browser is followed over addresses; a case starts with a brief from the code (`RealEnvironment._brief`), is marked `interrupted`
+  when the SOC stopped, and can be opened for alerts that stay unclear (a person turns that on); the gap `nameless:gateway/request`
+  for attacks only behavior noticed; DET-100 also for a source that is alive but stopped sending (`check_volumes`). The tool
+  `get_process_tree` is gone, and the Process Analyst is now the Foothold Analyst.
+- Not seen live: a case, agent or rule made with these changes (each needs an AI provider).
+- Proven live on 2026-12-17: `python -m soc_factory check` with five Vertex models, all working, and a takeover between Claude and another
+  model in both directions. The user gave the key file for this test. `.env` was not changed: the user adds the lines.
 - The demo machine is a Windows VM; `setup.ps1` sets the project up there.
 
 Update this section when it stops being true.

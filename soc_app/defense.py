@@ -127,7 +127,7 @@ def plan_for(alert: dict[str, Any], portal: dict[str, Any], patched: set[str] | 
         reset_accounts()
     elif found.id in ("secret_exposure", "data_theft"):
         close("W-DEBUG-PAGE")
-        if alert.get("rule") != "DET-008":  # the decoy key is fake: nothing real leaked
+        if alert.get("rule") not in ("DET-008", "DET-018"):  # a bait key is fake, and whoever still guesses the password does not have it
             out.steps.append(Step("reset_credentials", {"target": SERVICE_ACCOUNT, "reason": reason}, f"reset:{SERVICE_ACCOUNT}"))
             out.prove.append(SERVICE_ACCOUNT)
     return out

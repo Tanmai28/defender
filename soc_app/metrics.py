@@ -2,8 +2,9 @@
 
 - The funnel: how many events became signals, alerts, real attacks, campaigns and cases.
 - Speed: for each campaign, how long from the first suspicious event to the alert, to containment and to a proven repair.
-- Business resilience: what customers experienced while the SOC defended. Every gateway request is counted as a
-  customer's or an attacker's, and as served, refused by the SOC, or unavailable.
+- Business resilience: what customers experienced while the SOC defended, and what the attackers achieved. Every gateway request is
+  counted as a customer's (an address an account has signed in from as its own), an attacker's, or a stranger's, and as served,
+  refused by the SOC, or unavailable.
 - Deadlines: how long each question for a person has waited, against the charter's response times.
 """
 
@@ -12,6 +13,8 @@ import statistics
 import time
 from typing import Any
 
+from soc_factory.tools import CATALOG
+
 from . import state
 from .state import seconds
 from .telemetry import Store
@@ -19,8 +22,16 @@ from .telemetry import Store
 # Routine by themselves: ordinary traffic and housekeeping. Everything else is a signal. Rules still count these where it matters.
 QUIET_KINDS = ("heartbeat", "request", "control", "decoy_port_ready", "delivery_restored", "login_success", "login_password_ok", "records_read",
                "payment_created", "signin")
+# What the gateway says about a request it did not pass on because of the SOC, rather than because something was broken.
+REFUSALS = ("blocked", "rate limited", "virtual patch", "refused by shield")
+CHANGING = tuple(sorted(n for n, t in CATALOG.items() if t.needs_approval))
 CONTAINING = ("block_indicator", "disable_account", "isolate_host", "block_behavior", "force_recheck")
 EXPLOITING = ("initial_access", "persistence", "lateral_movement", "collection")  # past looking and guessing: the attack got something
+# Kinds of event that show what a sender got (True) or was refused (False).
+GOT = (("records_read", "customer records read", True), ("login_success", "sign-ins that worked", True), ("file_uploaded", "files uploaded", True),
+       ("debug_page_viewed", "views of the page that shows the service password", True), ("payment_created", "payments created", True),
+       ("upload_refused", "uploads refused", False), ("login_blocked", "sign-ins stopped by the lockout", False),
+       ("second_step_failure", "sign-ins stopped at the second step", False), ("auth_failure", "calls to the Records API refused", False))
 SLA = {"critical": 15 * 60, "high": 60 * 60, "medium": 4 * 3600, "low": 24 * 3600}  # the charter's response times, in seconds
 
 
@@ -53,27 +64,35 @@ class Metrics:
 
     def funnel(self, minutes: int = 60) -> dict[str, Any]:
         since = time.time() - 60 * minutes
-        with self.store.lock:
+        with self.store.lock:  # one pass over the window, so that every figure below counts the same thing as a signal
             db = self.store.db
-            events = db.execute("SELECT COUNT(*) FROM events WHERE received >= ? AND kind != 'heartbeat'", (since,)).fetchone()[0]
-            signals = db.execute(f"""SELECT COUNT(*) FROM events WHERE received >= ? AND (kind NOT IN ({','.join('?' * len(QUIET_KINDS))})
-                                     OR (kind = 'request' AND component = 'gateway' AND status >= 400))""", (since, *QUIET_KINDS)).fetchone()[0]
+            pool = db.execute("SELECT component, kind, kind = 'request' AND component = 'gateway' AND status >= 400 AS refused, COUNT(*) AS n "
+                              "FROM events WHERE received >= ? AND kind != 'heartbeat' GROUP BY 1, 2, 3", (since,)).fetchall()
             alerts = db.execute("SELECT COUNT(*), COALESCE(SUM(hits), 0) FROM alerts WHERE created >= ?", (since,)).fetchone()
             verdicts = {r[0]: r[1] for r in db.execute("SELECT v.verdict, COUNT(*) FROM verdicts v JOIN alerts a ON a.id = v.alert WHERE a.created >= ? "
                                                        "GROUP BY v.verdict", (since,))}
             campaigns = db.execute("SELECT COUNT(*) FROM campaigns WHERE created >= ? AND status != 'joined'", (since,)).fetchone()[0]
             cases = db.execute("SELECT COUNT(*) FROM actions WHERE action = 'open_case' AND time >= ?", (state.stamp(since),)).fetchone()[0]
-            actions = db.execute("SELECT COUNT(*) FROM actions WHERE outcome = 'done' AND actor != 'person' AND action NOT IN ('hold_response', "
-                                 "'release_response', 'verify_repair') AND time >= ?", (state.stamp(since),)).fetchone()[0]
-            sources = [dict(r) for r in db.execute(f"""SELECT component, COUNT(*) AS events, SUM(kind NOT IN ({','.join('?' * len(QUIET_KINDS))})) AS signals
-                                                        FROM events WHERE received >= ? AND kind != 'heartbeat' GROUP BY component
-                                                        ORDER BY events DESC""", (*QUIET_KINDS, since))]
-            kinds = [dict(r) for r in db.execute(f"""SELECT component, kind, COUNT(*) AS count FROM events WHERE received >= ?
-                                                     AND kind NOT IN ({','.join('?' * len(QUIET_KINDS))}) GROUP BY component, kind ORDER BY count DESC LIMIT 40""",
-                                                 (since, *QUIET_KINDS))]
+            actions = db.execute(f"SELECT COUNT(*) FROM actions WHERE outcome = 'done' AND approved_by = 'plan' AND action IN "
+                                 f"({','.join('?' * len(CHANGING))}) AND time >= ?", (*CHANGING, state.stamp(since))).fetchone()[0]
+        sources: dict[str, dict[str, Any]] = {}
+        kinds = []
+        for r in pool:
+            signal = bool(r["refused"]) or r["kind"] not in QUIET_KINDS
+            s = sources.setdefault(r["component"], {"component": r["component"], "events": 0, "signals": 0})
+            s["events"] += r["n"]
+            if signal:
+                s["signals"] += r["n"]
+                kinds.append({"component": r["component"], "kind": "refused_request" if r["refused"] else r["kind"], "count": r["n"]})
+        events, signals = sum(s["events"] for s in sources.values()), sum(s["signals"] for s in sources.values())
         return {"minutes": minutes, "events": events, "signals": signals, "alerts": alerts[0], "matches": alerts[1],
                 "real": verdicts.get("real", 0), "unsure": verdicts.get("unsure", 0), "false_alarm": verdicts.get("false_alarm", 0),
-                "campaigns": campaigns, "cases": cases, "actions": actions, "sources": sources, "kinds": kinds}
+                "campaigns": campaigns, "cases": cases, "actions": actions,
+                "sources": sorted(sources.values(), key=lambda s: -s["events"]), "kinds": sorted(kinds, key=lambda k: -k["count"])[:40]}
+
+    def recent_funnel(self, minutes: int = 60) -> dict[str, Any]:
+        """The funnel for a page that asks every few seconds: worked out again at most every 5 seconds, a day's every 30."""
+        return self.cached(f"funnel{minutes}", 30 if minutes > 180 else 5, lambda: self.funnel(minutes))
 
     # --- Speed ---
 
@@ -116,18 +135,23 @@ class Metrics:
         return self.cached(f"resilience{minutes}", 4, lambda: self._resilience(minutes))
 
     def _resilience(self, minutes: int) -> dict[str, Any]:
-        since, attackers = time.time() - 60 * minutes, self.attackers()
+        since, attackers, customers_at = time.time() - 60 * minutes, self.attackers(), self.customer_addresses()
         found = state.rows(self.store, """SELECT CAST(received / 60 AS INTEGER) AS minute, client_address AS address, json_extract(data, '$.outcome') AS outcome,
                                                  status, COUNT(*) AS n FROM events WHERE component = 'gateway' AND kind = 'request' AND received >= ?
                                           GROUP BY 1, 2, 3, 4""", since)
         timeline: dict[int, dict[str, int]] = {}
         totals = {"customers_served": 0, "customers_refused": 0, "customers_unavailable": 0, "attackers_served": 0, "attackers_refused": 0}
         hurt: dict[str, int] = {}
+        strangers: dict[str, Any] = {"addresses": set(), "served": 0, "refused": 0}  # neither: no own account, and in no campaign
         for r in found:
-            who = "attackers" if r["address"] in attackers else "customers"
+            who = "attackers" if r["address"] in attackers else "customers" if r["address"] in customers_at else "strangers"
             outcome = str(r["outcome"] or "")
-            how = ("refused" if outcome.startswith(("blocked", "rate limited", "virtual patch")) else
+            how = ("refused" if outcome.startswith(REFUSALS) else
                    "unavailable" if outcome != "forwarded" or (r["status"] or 0) >= 500 else "served")
+            if who == "strangers":
+                strangers["addresses"].add(r["address"])
+                strangers["served" if how == "served" else "refused"] += r["n"]
+                continue
             key = f"{who}_{'refused' if who == 'attackers' and how != 'served' else how}"
             bucket = timeline.setdefault(r["minute"], dict.fromkeys(totals, 0))
             bucket[key] += r["n"]
@@ -151,12 +175,33 @@ class Metrics:
                           "customer_blocks": [t for t in gateway["blocks"] if t.startswith("address:") and t[8:] not in attackers]}
             except Exception as e:  # noqa: BLE001  shown on the page as it is
                 status = {"error": f"The infrastructure did not answer ({type(e).__name__})."}
-        return {"minutes": minutes, "series": series, "totals": totals,
+        achieved = self._achieved(since, attackers, customers_at)
+        return {"minutes": minutes, "series": series, "totals": totals, "strangers": {**strangers, "addresses": len(strangers["addresses"])},
+                "achieved": achieved,
                 "customers_served_share": round(100 * totals["customers_served"] / customers, 2) if customers else None,
                 "customers_served_under_attack": round(100 * sum(s["customers_served"] for s in under) / under_total, 2) if under_total else None,
                 "minutes_under_attack": len(under), "attack_refused_share": round(100 * totals["attackers_refused"] / attack, 2) if attack else None,
                 "customers_affected": [{"address": a, "requests": n} for a, n in sorted(hurt.items(), key=lambda x: -x[1])[:10]],
                 "attackers": len(attackers), "status": status}
+
+    def customer_addresses(self) -> set[str]:
+        """Addresses an account has signed in from as its own. A sign-in that followed an attacker's behavior does not count."""
+        if self.behavior is not None:
+            with self.behavior.lock:
+                return {a for a, c in self.behavior.clients.items() if c.users}
+        return {r["a"] for r in state.rows(self.store, "SELECT DISTINCT client_address AS a FROM events WHERE kind = 'login_success'")}
+
+    def _achieved(self, since: float, attackers: set[str], customers: set[str]) -> list[dict[str, Any]]:
+        """What attackers, and addresses that are nobody's, really got or did, from the services' own logs, and what was refused to them."""
+        kinds = [k for k, _, _ in GOT]
+        out = {k: {"kind": k, "what": what, "got": got, "attackers": 0, "strangers": 0} for k, what, got in GOT}
+        for r in state.rows(self.store, f"SELECT kind, client_address AS a, COUNT(*) AS n, SUM(CASE WHEN kind = 'records_read' THEN "
+                            f"COALESCE(json_extract(data, '$.count'), 1) ELSE 1 END) AS amount FROM events WHERE received >= ? AND kind IN "
+                            f"({','.join('?' * len(kinds))}) GROUP BY 1, 2", since, *kinds):
+            who = "attackers" if r["a"] in attackers else "strangers" if r["a"] and r["a"] not in customers else None
+            if who:
+                out[r["kind"]][who] += r["amount"]
+        return list(out.values())
 
     # --- Deadlines for people ---
 
@@ -195,7 +240,7 @@ class Metrics:
         return {"stages": list(stages.values()), "rules": len(self.detector.rules), "techniques": len({r.technique for r in self.detector.rules})}
 
     def overview(self) -> dict[str, Any]:
-        return {"funnel": self.funnel(), "speed": self.speed(), "resilience": self.resilience(), "deadlines": self.deadlines(),
+        return {"funnel": self.recent_funnel(), "speed": self.speed(), "resilience": self.resilience(), "deadlines": self.deadlines(),
                 "coverage": self.coverage(), "ai": self.activity.usage() if self.activity else None,
                 "prediction": self.predictor.accuracy() if self.predictor else None,
                 "recovery": self.recovery.overview() if self.recovery is not None else None}

@@ -247,7 +247,7 @@ class Requests(Handler):
         if code in (totp(user["totp"]), totp(user["totp"], time.time() - 30)):
             with portal.lock:
                 portal.pending.pop(token, None)
-            return self.start_session(waiting["user"], waiting["user"])
+            return self.start_session(waiting["user"], waiting["user"], second_step=True)
         with portal.lock:
             waiting["tries"] += 1
             if waiting["tries"] >= 5:
@@ -255,11 +255,11 @@ class Requests(Handler):
         portal.log("second_step_failure", username=waiting["user"], **self.who())
         self.show(401, "Second step", '<p class="notice bad">That code is not right.</p><p><a class="button" href="/second-step">Try again</a></p>', narrow=True)
 
-    def start_session(self, name: str, shown: str) -> None:
+    def start_session(self, name: str, shown: str, second_step: bool = False) -> None:
         session = secrets.token_hex(16)
         with self.server.lock:
             self.server.sessions[session] = {"user": name, "since": time.time()}
-        self.server.log("login_success", username=shown, role=self.server.users[name]["role"], **self.who())
+        self.server.log("login_success", username=shown, role=self.server.users[name]["role"], second_step=second_step, **self.who())
         self.send(303, "", headers={"Location": "/account", "Set-Cookie": f"portal_session={session}; Path=/; HttpOnly; SameSite=Lax"})
 
     def logout(self) -> None:

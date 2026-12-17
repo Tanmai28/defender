@@ -164,13 +164,13 @@ class Use(Company):
 
     def test_every_request_is_logged_with_who_sent_it(self):
         self.ask("GET", "/")
-        line = self.log("gateway", "request")[-1]
+        line = self.eventually("gateway", "request")[-1]
         self.assertEqual((line["client_address"], line["outcome"], line["status"]), (ATTACKER, "forwarded", 200))
         self.assertRegex(line["client_id"], r"^[0-9a-f]{16}$")
 
     def test_a_client_cannot_pretend_to_be_someone_else(self):
         self.ask("GET", "/help", X_Client_Address="10.9.9.9", X_Network_Secret="guess", X_Via="portal")
-        line = self.log("portal", "request")[-1]
+        line = self.eventually("portal", "request")[-1]
         self.assertEqual((line["client_address"], line["via"]), (ATTACKER, "gateway"))
 
     def test_going_around_the_gateway_is_refused_and_reported(self):

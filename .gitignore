@@ -14,5 +14,9 @@ Azure-CLI-Portable-Setup/
 Azure-CLI-Portable-Setup.zip
 tests/test_soc_factory.py
 
+# Google service-account keys. They belong outside this folder; this is in case one lands here
+gc-*.json
+*service-account*.json
+
 # LLM provider settings and key. Never commit.
 .env

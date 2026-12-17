@@ -21,7 +21,7 @@ import yaml
 from infra.setup import WEAK_PASSWORD
 from infra.traffic import Customer
 from soc_app.activity import Activity
-from soc_app import exports
+from soc_app import exports, state
 from soc_app.arena import Arena
 from soc_app.dataset import Dataset, safe
 from soc_app.detection import Detector, check_rule, load_rules, said
@@ -223,6 +223,76 @@ class Verdicts(Brain):
         self.assertEqual(self.behavior.overview()["waiting"], 0)
 
 
+    def test_every_word_is_kept_and_a_block_for_a_false_alarm_is_put_before_a_person(self):
+        self.approve()
+        self.ask("GET", "/admin-backup/")
+        self.think()
+        alert = self.verdicts()["DET-001"]
+        self.assertEqual((self.blocks(), alert["stand"]["state"]), ({f"address:{ATTACKER}"}, "contained"))
+        self.verifier.say(alert["id"], False, "An analyst")
+        self.assertIn(("unblock_indicator", ATTACKER, "soc verifier"), self.waiting())
+        self.assertEqual(self.blocks(), {f"address:{ATTACKER}"})  # lifting it is a person's decision
+        self.assertEqual(self.verdicts()["DET-001"]["stand"]["focus"], False)
+        self.verifier.say(alert["id"], True, "An analyst")
+        self.assertEqual([o["said"] for o in self.verifier.overview()["overrides"]], ["real", "false_alarm"])
+
+    def test_an_unclear_alert_says_where_it_stands_and_leaves_the_queue_when_nobody_can_tell(self):
+        self.flood()
+        self.think()
+        alert = self.verdicts()["DET-004"]
+        self.assertEqual(alert["stand"]["state"], "asked")
+        with self.store.lock, self.store.db:
+            self.store.db.execute("UPDATE checks SET at = at - 3600")
+        self.behavior.expire()
+        self.assertIn("Nobody answered", self.verdicts()["DET-004"]["stand"]["text"])
+        self.assertEqual(self.verifier.unclear_now(), 1)
+        with self.store.lock, self.store.db:
+            self.store.db.execute("UPDATE alerts SET created = created - 7 * 3600")
+        overview = self.verifier.overview()
+        self.assertEqual((overview["queue"], overview["unclear_now"], overview["alerts"][0]["stand"]["state"]), ([], 0, "unresolved"))
+
+    def test_a_cause_is_not_counted_twice_as_risk(self):
+        self.behavior.raise_(ATTACKER, "unlike_customers", 80, "its own finding")
+        alert = {"id": "AL-000001", "rule": "DET-101", "evidence": []}
+        self.assertGreater(self.behavior.risk(ATTACKER), 75)
+        self.assertEqual(self.behavior.risk_from_elsewhere(ATTACKER, alert), 0)
+        self.behavior.raise_(ATTACKER, "rare_page", 20, "something else")
+        self.assertAlmostEqual(self.behavior.risk_from_elsewhere(ATTACKER, alert), 20, delta=1)
+
+
+class Asking(Brain):
+    def age(self, hours: float) -> None:
+        with self.store.lock, self.store.db:
+            for table, column in (("requests", "created"), ("campaigns", "last_time")):
+                for r in self.store.db.execute(f"SELECT number, {column} AS t FROM {table}").fetchall():
+                    self.store.db.execute(f"UPDATE {table} SET {column} = ? WHERE number = ?", (state.stamp(state.seconds(r["t"]) - 3600 * hours), r["number"]))
+
+    def test_a_block_nobody_decided_ends_when_the_sender_is_gone_and_a_repair_does_not(self):
+        self.ask("GET", "/admin-backup/")
+        self.think()
+        campaign = self.detector.campaigns()[0]["id"]
+        self.responder.request("reset_credentials", {"target": "records-service", "reason": "test"}, "soc defense", "critical", campaign)
+        self.assertEqual(self.responder.expire_requests(), [])
+        self.age(0.5)
+        self.assertEqual(self.responder.expire_requests(), [])
+        self.age(1)
+        self.assertEqual(len(self.responder.expire_requests()), 1)
+        self.assertEqual([w[0] for w in self.waiting()], ["reset_credentials"])
+        self.assertEqual(self.blocks(), set())
+        self.assertEqual((self.actions()[0]["actor"], self.actions()[0]["action"]), ("soc response", "requests_ended"))  # one line for all of them
+        again = self.responder.request("block_indicator", {"target": ATTACKER, "reason": "the same again"}, "soc playbook", "high", campaign)
+        self.assertEqual((again["outcome"], len(self.waiting())), ("waiting", 1))  # not put before a person a second time
+
+    def test_a_block_stays_waiting_while_the_sender_is_active_and_an_agents_question_never_ends_here(self):
+        self.ask("GET", "/admin-backup/")
+        self.think()
+        self.responder._queue("block_indicator", {"target": OTHER, "reason": "x"}, "an agent", "test", "high", None, None, waits=True)
+        with self.store.lock, self.store.db:
+            self.store.db.execute("UPDATE requests SET created = ?", (state.stamp(time.time() - 90000),))
+        self.assertEqual(self.responder.expire_requests(), [])
+        self.assertEqual(len(self.waiting()), 2)
+
+
 class Behaving(Brain):
     def learn_customer(self) -> tuple[str, str, str]:
         name, password, home = self.customer()
@@ -345,8 +415,14 @@ class Predicting(Brain):
         self.assertEqual((closed["W-WEAK-PASSWORD"], closed["W-NO-SECOND-STEP"]), (False, False))
         done = [(a["action"], a["args"].get("weakness_id"), a["approved_by"]) for a in self.actions() if a["actor"] == "soc predictor"]
         self.assertEqual(sorted(done), [("close_weakness", "W-NO-SECOND-STEP", "plan"), ("close_weakness", "W-WEAK-PASSWORD", "plan")])
-        # The attacker comes back from a second address with the password that would have worked.
+        # Somebody else runs into the closed door: that is no attack of this campaign stopped.
         self.assertNotIn("portal_session", self.sign_in("j.doe", WEAK_PASSWORD, source=OTHER))
+        self.think()
+        self.assertEqual({p["attempts_stopped"] for p in self.predictor.prevented()}, {0})
+        # The attacker's own address gets through the gateway again, with the password that would have worked.
+        self.assertTrue(self.predictor.senders([f"address:{ATTACKER}"])["all_refused"])
+        self.controls.call("gateway", "unblock", {"target": f"address:{ATTACKER}", "reason": "test"})
+        self.assertNotIn("portal_session", self.sign_in("j.doe", WEAK_PASSWORD))
         self.think()
         self.predictor._portal = (0.0, {})  # ask the Portal again, not the answer of a few seconds ago
         overview = self.predictor.overview()
@@ -357,6 +433,26 @@ class Predicting(Brain):
         first = next(c for c in overview["campaigns"] if f"address:{ATTACKER}" in c["subjects"])
         self.assertIn("take_account", [s["step"] for s in first["closed_off"]])
         self.assertNotIn("take_account", [p["step"] for p in first["next"]])
+
+    def test_a_prediction_made_after_the_attacker_began_is_no_hit(self):
+        self.spray()
+        self.think()
+        with self.store.lock, self.store.db:  # as if the SOC had named the next step only a minute from now
+            self.store.db.execute("UPDATE predictions SET at = at + 60")
+        self.sign_in("j.doe", WEAK_PASSWORD)
+        self.think()
+        accuracy = self.predictor.accuracy()
+        self.assertEqual((accuracy["checked"], accuracy["in_top_three"], accuracy["not_predicted"]), (1, 0, 1))
+        self.assertEqual(accuracy["predictions"]["named_too_late"], 1)
+
+    def test_an_alert_that_is_no_step_is_shown_as_what_it_is_and_predicts_nothing(self):
+        self.flood()
+        self.think()
+        campaign = self.detector.campaigns()[0]["id"]
+        self.assertEqual((self.predictor.seen(campaign), self.predictor.next_steps(campaign)), ([], []))
+        shown = self.predictor.overview()["campaigns"][0]
+        self.assertIn("DET-004", [o["rule"] for o in shown["others"]])
+        self.assertEqual([a for a in self.actions() if a["actor"] == "soc predictor"], [])
 
     def test_an_attack_that_has_ended_closes_nothing_for_customers(self):
         self.approve()
@@ -638,9 +734,19 @@ class Measuring(Brain):
                                                 "attackers_refused": 4})
         self.assertEqual((resilience["customers_served_share"], resilience["attack_refused_share"]), (100.0, 80.0))
         self.assertEqual(resilience["status"]["customer_blocks"], [])
+        self.assertEqual(resilience["strangers"], {"addresses": 0, "served": 0, "refused": 0})
+        self.ask("GET", "/", source=OTHER)  # no account ever signed in from here, and no alert: neither a customer nor an attacker
+        self.sign_in("j.doe", WEAK_PASSWORD, source=OTHER)
+        self.detect()
+        resilience = self.metrics._resilience(15)
+        self.assertEqual((resilience["totals"]["customers_served"], resilience["strangers"]["addresses"]), (5, 1))
+        self.assertEqual(next(a for a in resilience["achieved"] if a["kind"] == "login_success")["strangers"], 1)
         funnel = self.metrics.funnel(15)
         self.assertGreater(funnel["events"], funnel["signals"])
         self.assertGreaterEqual(funnel["signals"], 5)  # the decoy and the four refused requests
+        self.assertEqual(sum(k["count"] for k in funnel["kinds"]), funnel["signals"])  # one meaning of a signal everywhere
+        self.assertEqual(sum(s["signals"] for s in funnel["sources"]), funnel["signals"])
+        self.assertIn(("gateway", "refused_request"), [(k["component"], k["kind"]) for k in funnel["kinds"]])
         self.assertEqual((funnel["alerts"], funnel["real"], funnel["false_alarm"], funnel["campaigns"], funnel["actions"]), (1, 1, 0, 1, 1))
         speed = self.metrics.speed()
         self.assertEqual((speed["contained"], len(speed["campaigns"])), (1, 1))
@@ -712,8 +818,8 @@ class Gaps(Brain):
         self.assertEqual(len(self.started), MAX_PER_HOUR)
 
 
-class OwnDoor(Brain):
-    """The SOC watches its own front door with the same rules, and every page of the application answers only a signed-in person."""
+class Door(Brain):
+    """The SOC's own web server on the same parts, with a signed-in session."""
 
     def setUp(self):
         super().setUp()
@@ -740,6 +846,10 @@ class OwnDoor(Brain):
             return reply.status, json.loads(raw)
         except ValueError:
             return reply.status, raw
+
+
+class OwnDoor(Door):
+    """The SOC watches its own front door with the same rules, and every page of the application answers only a signed-in person."""
 
     def test_the_soc_raises_alerts_about_its_own_front_door(self):
         for _ in range(3):
@@ -934,6 +1044,12 @@ class Alone(unittest.TestCase):
         self.assertEqual([a for a in detector.alerts() if a["rule"] == "DET-100"], [])
         detector.check_sensors(time.time() + SILENT_AFTER + 1)  # it has listened long enough, and still heard nothing
         self.assertIn("gateway", [a["key"] for a in detector.alerts() if a["rule"] == "DET-100"])
+        self.store.add([{"time": iso(time.time()), "component": "gateway", "kind": "heartbeat", "uid": "hb-again"}])
+        detector.watching_since -= 10 * SILENT_AFTER
+        detector.check_sensors()
+        back = {a["key"]: a["status"] for a in detector.alerts() if a["rule"] == "DET-100"}
+        self.assertEqual(back["gateway"], "over")  # it reports again, so its alert is over, and the others are not
+        self.assertEqual({v for k, v in back.items() if k != "gateway"} - {"new"}, set())
 
     def test_a_sign_in_at_an_hour_an_account_never_keeps_is_noticed_once_a_day_of_it_is_known(self):
         behavior, count = Behavior(self.store), iter(range(1000))

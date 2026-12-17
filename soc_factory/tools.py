@@ -78,7 +78,6 @@ CATALOG: dict[str, Tool] = {t.name: t for t in [
          "behavior and what was unusual.", {"name": "An address, a fingerprint (fp:...) or an account"}),
 
     # Detect
-    Tool("get_process_tree", "Get process ancestry recorded on a system by an endpoint agent.", {"host": "Exact system name"}),
     Tool("lookup_indicator", "Get what is known about one address or client id.", {"value": "The address or client id"}),
     Tool("list_persistence", "List what an attacker could have left on a system or account to come back: planted files, open sessions.",
          {"target": "Exact system or account name"}),

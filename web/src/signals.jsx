@@ -4,15 +4,20 @@ import { useState } from 'react'
 import { Icon } from './icons.jsx'
 import { clock, Empty, num, Off, pct, Rows, Sev, Stats, useAct, useLive, Verdict, words } from './ui.jsx'
 
+const SHARE = { Signals: 'events', 'Real attacks': 'alerts' } // only these two are a part of the step before them
+const STAND = { waiting: 'bad', open: 'bad', asked: 'warn', watched: 'warn', contained: 'good', closed: 'good', over: 'good' }
+const STAND_LABEL = { waiting: 'waits for a person', open: 'not contained', asked: 'owner asked', watched: 'watched', contained: 'contained', closed: 'case closed',
+  over: 'over', unresolved: 'never cleared up', dismissed: 'no response', shadow: 'on probation', new: 'not judged' }
+
 function Funnel({ f }) {
   const steps = [
     ['Events', f.events, 'everything the infrastructure logged'],
     ['Signals', f.signals, 'events that are not routine traffic'],
-    ['Rule matches', f.matches, 'events that matched a detection rule'],
-    ['Alerts', f.alerts, 'matches joined into alerts'],
+    ['Times a rule fired', f.matches, 'each time an alert was raised or grew'],
+    ['Alerts', f.alerts, 'the same thing again joins one alert'],
     ['Real attacks', f.real, 'alerts the Verifier rated real'],
     ['Campaigns', f.campaigns, 'alerts joined into attacks'],
-    ['Automatic actions', f.actions, 'changes the SOC made by itself'],
+    ['Automatic actions', f.actions, 'changes made inside the approved plan'],
   ]
   return (
     <ol className="funnel" aria-label="From events to action">
@@ -21,7 +26,7 @@ function Funnel({ f }) {
           <small>{label}</small>
           <b>{num(value)}</b>
           <span>{note}</span>
-          {i > 0 && steps[i - 1][1] > 0 && <em>{value <= steps[i - 1][1] ? `${pct(100 * value / steps[i - 1][1], value / steps[i - 1][1] < 0.1 ? 2 : 0)} of the step before` : ''}</em>}
+          {SHARE[label] && steps[i - 1][1] > 0 && <em>{pct(100 * value / steps[i - 1][1], value / steps[i - 1][1] < 0.1 ? 2 : 0)} of the {SHARE[label]}</em>}
         </li>
       ))}
     </ol>
@@ -36,10 +41,12 @@ function Alert({ a, act }) {
         <span><b>{a.rule}</b> {a.name}<small>{a.key}{a.hits > 1 ? ` · ${num(a.hits)} matches` : ''}{a.fp && <> · <span className={a.fp.false_alarm >= 0.5 ? 'good-ink' : ''}>false-alarm chance {pct(100 * a.fp.false_alarm)}</span></>}</small></span>
         <Sev value={a.severity} />
         <Verdict value={a.verdict} score={a.confidence} />
-        {a.held ? <span className="chip warn">response held</span> : <span />}
+        {a.stand ? <span className={`chip ${STAND[a.stand.state] ?? ''}`}>{STAND_LABEL[a.stand.state] ?? a.stand.state}</span> : <span />}
       </summary>
       <div className="signal-body">
         <p>{a.explanation}</p>
+        {a.stand && <p><b>Where it stands:</b> {a.stand.text}{a.stand.state === 'waiting' && <> <a className="text-link" href="#/response">Decide on the Response page</a></>}
+          {a.stand.state === 'asked' && <> <a className="text-link" href="#/entities">Answer on the page Users and Entities</a></>}</p>}
         <h4>Why the Verifier says so</h4>
         {a.reasons.length ? (
           <ul className="points">
@@ -61,7 +68,7 @@ function Alert({ a, act }) {
           <button className="quiet" disabled={a.verdict === 'real'} onClick={() => act('signals/verdict', { alert: a.id, real: true },
             `Rate ${a.id} as a real attack? The held response for it runs at once, within the approved plan.`)}>It is a real attack</button>
           <button className="quiet" disabled={a.verdict === 'false_alarm'} onClick={() => act('signals/verdict', { alert: a.id, real: false },
-            `Rate ${a.id} as a false alarm? The SOC will not respond to it.`)}>It is a false alarm</button>
+            `Rate ${a.id} as a false alarm? The SOC will not respond to it. If its sender is blocked now and no other alert about it is real, lifting the block is put on the Response page for you to decide.`)}>It is a false alarm</button>
         </div>
       </div>
     </details>
@@ -109,15 +116,16 @@ export function Signals() {
         <h1><Icon name="funnel" size={26} />Signals</h1>
         <p>Thousands of events become a few alerts, and the Verifier rates each alert: a real attack, not clear yet, or a false alarm. It
           scores what the stored events show about the source: a known customer with a long history, or an address that scans, guesses
-          and touches decoys. The SOC responds at once only to real attacks. For an unclear one it asks the application's owner first.</p>
+          and touches decoys. The SOC responds at once only to real attacks. An unclear one is judged again for six hours as
+          evidence arrives, and the application's owner is asked when an owner could know.</p>
       </header>
       {message && <p role="status" className="note">{message}</p>}
       <Stats items={[
-        ['Real attacks', num(data.counts.real), `score ${data.thresholds.real_from} or above`, data.counts.real ? 'bad' : ''],
-        ['Not clear yet', num(data.counts.unsure), 'the owner is asked; the response waits', data.counts.unsure ? 'warn' : ''],
-        ['False alarms', num(data.counts.false_alarm), `score ${data.thresholds.false_up_to} or below; no response`, 'good'],
+        ['Real attacks', num(data.counts.real), `alerts of all time, score ${data.thresholds.real_from} or above`, data.counts.real ? 'bad' : ''],
+        ['Not clear yet', num(data.unclear_now), `still being judged; ${num(data.counts.unsure - data.unclear_now)} older ones never became clear`, data.unclear_now ? 'warn' : ''],
+        ['False alarms', num(data.counts.false_alarm), `of all time, score ${data.thresholds.false_up_to} or below; no response`, 'good'],
         ['Kept away from analysts', total ? pct(100 * data.counts.false_alarm / total) : '–', 'share of alerts rated false alarm'],
-        ['Overruled by a person', num(data.overrides.length), 'recorded below'],
+        ['Words of a person', num(data.overruled), 'verdicts a person settled; each is kept below'],
       ]} />
       {data.fpmodel && <Model m={data.fpmodel} />}
       {f && (
@@ -154,15 +162,15 @@ export function Signals() {
         </div>
         {lists[tab].length
           ? <div className="signal-list">{lists[tab].map((a) => <Alert key={a.id} a={a} act={act} />)}</div>
-          : <Empty>{tab === 'queue' ? 'Nothing needs attention: no alert is rated real or unclear.' : tab === 'noise' ? 'No alert has been rated a false alarm.' : 'No rule has fired.'}</Empty>}
+          : <Empty>{tab === 'queue' ? 'Nothing needs attention: every real attack is contained or over, and nothing is unclear.' : tab === 'noise' ? 'No alert has been rated a false alarm. One appears here when a customer sets off a rule and the stored events, or a person, clear it.' : 'No rule has fired.'}</Empty>}
       </section>
       {data.overrides.length > 0 && (
         <section className="card">
-          <div className="card-head"><h2>Verdicts a person overruled</h2></div>
+          <div className="card-head"><h2>What people said about alerts</h2><small>newest first; a later word settles the verdict, earlier ones stay on record</small></div>
           <div className="table-wrap" tabIndex={0} role="region" aria-label="Overruled verdicts">
             <table>
               <thead><tr><th>Time (UTC)</th><th>Alert</th><th>Said</th><th>By</th><th>Note</th></tr></thead>
-              <tbody>{data.overrides.map((o) => <tr key={o.alert}><td className="short">{clock(o.time)}</td><td className="short">{o.alert}</td><td>{words(o.said)}</td><td>{o.by}</td><td>{o.note}</td></tr>)}</tbody>
+              <tbody>{data.overrides.map((o) => <tr key={o.number}><td className="short">{clock(o.time)}</td><td className="short">{o.alert}</td><td>{words(o.said)}</td><td>{o.by}</td><td>{o.note}</td></tr>)}</tbody>
             </table>
           </div>
         </section>

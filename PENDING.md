@@ -10,18 +10,18 @@ and, where it says so, seen on the live application.
 
 Nobody but a person can do these.
 
-1. **Push to GitHub.** The day's work is one local commit (`7beaefe`); the team's repository is still at `435f525`. Double-click
+1. **Push to GitHub.** The work is in local commits; the team's repository is still at `435f525`. Double-click
    `push-to-github.bat` in your Downloads folder and sign in to GitHub in the window that opens. After it, compare GitHub's `main`
    with this folder. Later work is in newer local commits; the same file pushes them too.
 2. **Approve the response plan** on the Response page. It was approved at 05:21 UTC on 2026-12-17 and the plan changed later that day
    (the decoy step), which ends an approval. Until it is approved again the SOC detects and judges but changes nothing by itself.
-3. **Say yes to a live run that uses the AI key:** a case to its end, a new agent, a new rule. It was asked for on 2026-12-17 and
+3. **Add the Vertex lines to `.env`** (`VERTEX.md`, "Set it up"), then **say yes to a live run that uses the AI models:** a case to its end, a new agent, a new rule. It was asked for on 2026-12-17 and
    stopped before it began.
 4. **Phone notifications** (to the team lead's phone) and **the company's AI gateway** (replaces Claude by changing `.env` only).
-5. **`FIXES.md`:** 15 fixes are marked and not made (Attack Trajectory 7, Signals 8), and 42 wait for your word (Users and
-   Entities 8, Response 6, Cases 6, Agents 6, Business Resilience 5, Evaluation 3, Detection 3, Observability 3, Command Center 2).
-   `FIXES.md` has not been gone through since the ARTEX gap work, which may have closed some of them (the lesser step when nobody
-   answers, unsure alerts judged again for six hours, the shield's reports as alerts). Checking it against the code is itself open.
+5. **Roles and two-person approval:** say who the people are and which decisions need two of them. The SOC has one sign-in key today,
+   so it cannot tell people apart.
+6. **The 3 findings of `FIXES.md` still open** (a case to its end, agents that act, an agent the factory created) need the live run of
+   item 3. Ten more are partly made; `FIXES.md` says what is left of each.
 
 ## 2. Connectors: what is left
 
@@ -57,13 +57,12 @@ From `AGENTS.md` (Current state) and `PLAN.md`:
   during an attack, the recovery clock, the audit trail, the flood guard, the false-alarm model; DET-104, DET-105 and DET-108 to
   DET-118; the lesser step when nobody answers; decoys planted during an attack; practice rounds scored by themselves; seals and
   retention of the events.
+- **Attacks the SOC still misses**, from the first scored practice round (100 of 3,311 actions): mostly the taking of data with a valid
+  account, and the request flood. The Evaluation page lists them by technique.
 - **Never run:** the Wazuh manager (`infra/wazuh/`); a round against the teammate's attacker.
-- **Not built:** roles and two-person approval; a brief at the start of an agent case (it would call the AI provider);
-  probation for agents the factory creates; the demo script (two demo videos exist, in the Downloads folder).
+- **Not built:** roles and two-person approval (item 5 of section 1); the demo script (two demo videos exist, in the Downloads folder).
 - **ARTEX rows not in this lab (11):** T7, T9, T10, T12 to T16, T18, T20, T30. They need an identity provider, a directory or a
   cloud account. Connectors to Okta and Entra ID would bring a part of T30 in.
-- `PLAN.md`'s status column is older than the gap work in places (it still lists event chaining, retention and decoys during an
-  attack as not built). It has not been brought up to date.
 
 ## 5. Offered, not asked for
 

@@ -13,7 +13,7 @@ function Score({ round }) {
       <Stats items={[
         truth && ['Attacker actions caught', `${s.caught}/${s.truth_actions}`, pct(s.caught_share, 1), s.caught_share >= 80 ? 'good' : 'warn'],
         truth && ['Stage named right', `${s.stage_right}/${s.truth_actions}`, 'the alert named the attacker\'s stage'],
-        truth && ['Time to an alert', span(s.median_seconds_to_alert), 'median, attacker action to alert'],
+        truth && ['Time to an alert', span(s.median_seconds_to_alert), 'median; 0 when the sender already had an alert'],
         truth && ['Alerts about the attacker', pct(s.precision, 1), `${num(s.alerts_about_attacker)} of ${num(s.alerts_about_attacker + s.alerts_about_others)} alerts`],
         truth && ['Attacker got furthest to', s.furthest_stage, `${num(s.attacker_successes)} actions succeeded, ${num(s.attacker_blocked)} blocked`, s.attacker_successes ? 'warn' : 'good'],
         truth && ['First block after', span(s.seconds_to_first_block), `${num(s.succeeded_after_first_block)} of ${num(s.actions_after_first_block)} later actions still succeeded`],
@@ -220,6 +220,8 @@ export function Evaluation() {
   const f = data.funnel_day
   const p = data.prediction
   const ai = data.ai
+  const tried = [...data.coverage.stages.flatMap((s) => s.techniques.filter((t) => t.rounds).map((t) => ({ ...t, ...t.rounds }))), ...(data.coverage.unwatched ?? [])]
+    .sort((a, b) => (b.actions - b.caught) - (a.actions - a.caught) || b.actions - a.actions)
   const cards = Object.values(data.scorecards).sort((a, b) => b.steps - a.steps)
   return (
     <>
@@ -273,6 +275,27 @@ export function Evaluation() {
           ) : <Empty>No AI model has been called. Detection, verdicts, prediction and response run in code; AI is used only when agents work a case or the factory fills a gap.</Empty>}
         </section>
       </div>
+      <section className="card">
+        <div className="card-head"><h2>Caught, not only covered</h2><small>scored rounds of the last 30 days</small></div>
+        {tried.length ? (
+          <>
+            <p className="note">A rule for a technique is a claim. This is the proof: what attackers really did in scored rounds, and how much of it raised an alert.</p>
+            <div className="table-wrap tall" tabIndex={0} role="region" aria-label="Techniques tried in rounds">
+              <table>
+                <thead><tr><th>Technique</th><th>Stage</th><th>Attacker actions</th><th>Caught</th><th>Missed</th><th>Rules</th></tr></thead>
+                <tbody>
+                  {tried.map((t) => (
+                    <tr key={t.technique}><td className="mono">{t.technique}</td><td>{words(t.stage)}</td><td>{num(t.actions)}</td>
+                      <td>{num(t.caught)} ({pct(100 * t.caught / t.actions)})</td>
+                      <td>{t.actions > t.caught ? <span className="chip bad">{num(t.actions - t.caught)} missed</span> : <span className="chip good">none</span>}</td>
+                      <td className="mono">{t.rules?.join(', ') || <span className="chip warn">no rule names it</span>}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : <Empty>No round with an attacker's log has been scored in the last 30 days.</Empty>}
+      </section>
       <section className="card">
         <div className="card-head"><h2>Coverage of attack techniques</h2><small>{num(data.coverage.rules)} rules for {num(data.coverage.techniques)} techniques</small></div>
         <div className="table-wrap" tabIndex={0} role="region" aria-label="Coverage">

@@ -32,7 +32,8 @@ export function Resilience() {
         <h1><Icon name="resilience" size={26} />Business Resilience</h1>
         <p>Stopping an attack is half the job. The other half is that paying customers never notice. This page counts every request through
           the gateway: customers served, customers the SOC's own controls turned away, and what the attacker got. An address counts as an
-          attacker when it is in a campaign the Verifier did not dismiss.</p>
+          attacker when it is in a campaign the Verifier did not dismiss, as a customer's when an account has signed in from it as its own,
+          and as unknown when it is neither.</p>
       </header>
       <div className="tabs" role="tablist" aria-label="Time window">
         {WINDOWS.map(([m, label]) => <button key={m} aria-current={minutes === m ? 'true' : undefined} onClick={() => setMinutes(m)}>Last {label}</button>)}
@@ -43,6 +44,7 @@ export function Resilience() {
         ['Served while under attack', pct(data.customers_served_under_attack, 2), `${num(data.minutes_under_attack)} minutes had attack traffic`],
         ['Attack traffic refused', pct(data.attack_refused_share, 1), `${num(t.attackers_refused)} of ${num(attack)} requests from attackers`],
         ['Customers turned away', num(t.customers_refused), 'by a block, a speed limit or a lock', t.customers_refused ? 'warn' : ''],
+        ['Unknown senders', num(data.strangers.addresses), `${num(data.strangers.served)} requests served, ${num(data.strangers.refused)} refused; counted with nobody`],
         ['Customers blocked now', s.error ? '–' : num(s.customer_blocks?.length ?? 0), 'addresses not in any campaign', s.customer_blocks?.length ? 'bad' : ''],
       ]} />
       <section className="card">
@@ -54,6 +56,21 @@ export function Resilience() {
         <div className="card-head"><h2>Requests from attacking addresses</h2><small>{num(data.attackers)} addresses in a campaign</small></div>
         {attack ? <Columns rows={rows} series={ATTACKERS} label="Attack requests over time" height={140} />
           : <Empty>No request from an address in an attack campaign in this window.</Empty>}
+      </section>
+      <section className="card">
+        <div className="card-head"><h2>What attackers got, and what was refused to them</h2><small>from the services' own logs, in this window</small></div>
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="What attackers achieved">
+          <table>
+            <thead><tr><th>What</th><th>Outcome</th><th>Addresses in an attack</th><th>Unknown senders</th></tr></thead>
+            <tbody>
+              {data.achieved.map((a) => (
+                <tr key={a.kind}><td>{a.what}</td><td><span className={`chip ${a.got ? (a.attackers + a.strangers ? 'bad' : '') : 'good'}`}>{a.got ? 'got through' : 'refused'}</span></td>
+                  <td>{num(a.attackers)}</td><td>{num(a.strangers)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="note">Reading one's own record is what a customer does. For an address in an attack, or one no account calls its own, it is not.</p>
       </section>
       <div className="cols">
         <section className="card">

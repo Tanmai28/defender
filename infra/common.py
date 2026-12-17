@@ -305,9 +305,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Something went wrong."}, 500)
         if self._body is None and self.headers.get("Content-Length", "0") not in ("", "0"):
             self.close_connection = True  # an unread body would be taken for the next request
+        if self.status == 200 and self.own_poll():
+            return
         self.server.log("request", method=self.command[:10], path=self.url.path[:300], query=self.url.query[:300], status=self.status,
                         bytes=self.sent, ms=round(1000 * (time.perf_counter() - started), 1), user_agent=self.headers.get("User-Agent", "")[:160],
                         **self.who(), **self.record())
+
+    def own_poll(self) -> bool:
+        """The SOC asking, with its own token and from this computer, how a service is: it does so several times a second, and those
+        answers are no activity to watch. Anyone else who asks, a refusal, and every change through the controls are logged as before."""
+        return (self.command == "GET" and self.url.path in ("/status", "/_control/status") and not self.url.query
+                and self.client_address[0] == "127.0.0.1" and not self.internal() and self.from_soc())
 
     def page(self, status: int, title: str, text: str) -> None:
         self.send(status, f"<!doctype html><title>{title}</title><h1>{title}</h1><p>{text}</p>")

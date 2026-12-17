@@ -14,6 +14,7 @@ No AI decides here, and no text from an event is ever treated as an instruction.
 import json
 import math
 import re
+import sqlite3
 import threading
 import time
 from typing import Any
@@ -29,6 +30,7 @@ HEARSAY = {"DET-119", "DET-127"}
 RECENT = 30 * 60        # seconds in which an alert that is not yet real is judged again at every step
 LONG_RECENT = 6 * 3600  # seconds in which an unsure alert is still judged again, every LONG_EVERY seconds: a slow attacker's evidence arrives late
 LONG_EVERY = 60
+FOCUS_CONTAINED = 30 * 60  # seconds a contained attack stays in the focus queue after its last event
 ESTABLISHED_AFTER = 600  # seconds a client must have been known, with clean sign-ins, to count as an established customer
 WEIGHT = {"low": 0.25, "medium": 0.5, "high": 0.75, "critical": 1.0}
 DECOY_RULES = ("DET-001", "DET-002", "DET-007", "DET-008")  # rules no customer can raise: the model never second-guesses them
@@ -111,6 +113,10 @@ class Verifier:
                     alert TEXT PRIMARY KEY, number INTEGER, time TEXT, verdict TEXT NOT NULL, confidence INTEGER NOT NULL, risk INTEGER NOT NULL,
                     reasons TEXT NOT NULL, updated REAL NOT NULL, held INTEGER NOT NULL DEFAULT 0, first_verdict TEXT, changes INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS verdict_overrides (alert TEXT PRIMARY KEY, said TEXT NOT NULL, by TEXT NOT NULL, time TEXT NOT NULL, note TEXT);
+                CREATE TABLE IF NOT EXISTS verdict_words (number INTEGER PRIMARY KEY, alert TEXT NOT NULL, said TEXT NOT NULL, by TEXT NOT NULL,
+                    time TEXT NOT NULL, note TEXT);
+                INSERT INTO verdict_words (alert, said, by, time, note) SELECT o.alert, o.said, o.by, o.time, o.note FROM verdict_overrides o
+                    WHERE NOT EXISTS (SELECT 1 FROM verdict_words w WHERE w.alert = o.alert) ORDER BY o.time;
                 CREATE TABLE IF NOT EXISTS fp_features (alert TEXT PRIMARY KEY, features TEXT NOT NULL, updated REAL NOT NULL);
             """)
 
@@ -287,10 +293,10 @@ class Verifier:
 
         if self.behavior is not None:
             for name in [*clients[:2], *accounts[:2]]:
-                risk = self.behavior.risk(name)
+                risk = self.behavior.risk_from_elsewhere(name, a)  # what this alert's own finding added is already in its score
                 feats["risk"] = max(feats.get("risk", 0), min(1.0, risk / 100))
                 if risk >= 60:
-                    add(10, f"Behavior analytics rates {name} at {round(risk)} of 100.")
+                    add(10, f"Behavior analytics rates {name} at {round(risk)} of 100 for other things it did.")
                     break
 
         said = state.rows(self.store, "SELECT said, by FROM verdict_overrides WHERE alert = ?", a["id"])
@@ -357,11 +363,36 @@ class Verifier:
             self.store.db.execute("INSERT INTO verdict_overrides VALUES (?, ?, ?, ?, ?) ON CONFLICT (alert) DO UPDATE SET said = excluded.said, "
                                   "by = excluded.by, time = excluded.time, note = excluded.note",
                                   (alert, REAL if real else FALSE, by[:60], state.stamp(), note[:300]))
+            self.store.db.execute("INSERT INTO verdict_words (alert, said, by, time, note) VALUES (?, ?, ?, ?, ?)",  # every word is kept
+                                  (alert, REAL if real else FALSE, by[:60], state.stamp(), note[:300]))
             audit.prepare(self.store.db)
             audit.append(self.store.db, by, "verdict_said", alert, {"said": REAL if real else FALSE, "note": note[:300]})
         a = found[0]
         a["evidence"], a["subjects"] = json.loads(a["evidence"]), json.loads(a["subjects"])
-        return self.judge(a)
+        result = self.judge(a)
+        if not real:
+            try:
+                result["unblock"] = self._offer_unblock(a, by)
+            except Exception:  # noqa: BLE001  the gateway may be away: the block can be lifted on the Response page
+                self.errors += 1
+        return result
+
+    def _offer_unblock(self, a: dict[str, Any], by: str) -> list[str]:
+        """A person said an alert was no attack. If its sender is still refused and no other alert about it is rated real, lifting the
+        block is put before a person: lifting one is always a person's decision."""
+        if self.responder is None:
+            return []
+        senders = [s for s in a["subjects"] if s.startswith("address:")]
+        blocked = set(self.responder.controls.call("gateway", "status").get("blocks", {})) if senders else set()
+        asked = []
+        for s in senders:
+            if s not in blocked or state.rows(self.store, "SELECT 1 FROM alerts x JOIN verdicts v ON v.alert = x.id WHERE x.id != ? AND "
+                                              "v.verdict = 'real' AND x.subjects LIKE ? LIMIT 1", a["id"], f'%"{s}"%'):
+                continue
+            done = self.responder.request("unblock_indicator", {"target": s.split(":", 1)[1], "reason": f"{by} said {a['id']} {a['name']} was no attack"[:300]},
+                                          "soc verifier", a["severity"], a.get("campaign"), a["id"])
+            asked.append(done.get("request", ""))
+        return asked
 
     # --- Reading ---
 
@@ -379,18 +410,88 @@ class Verifier:
             r["reasons"] = [x["text"] for x in json.loads(r["reasons"])]
         return found
 
+    def unclear_now(self) -> int:
+        """Alerts not clear that are still being judged: older ones stay on record as never cleared up."""
+        return state.rows(self.store, "SELECT COUNT(*) AS n FROM verdicts v JOIN alerts a ON a.id = v.alert WHERE v.verdict = 'unsure' "
+                          "AND a.status NOT IN ('over', 'shadow') AND a.created > ?", time.time() - LONG_RECENT)[0]["n"]
+
+    def _stands(self, found: list[dict[str, Any]]) -> None:
+        """Where each alert stands: what the SOC did about it, and whether it still needs somebody's attention. From the record only."""
+        def rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+            try:
+                return state.rows(self.store, sql, *args)
+            except sqlite3.OperationalError:  # this SOC runs without that part
+                return []
+
+        now = time.time()
+        campaigns = sorted({r["campaign"] for r in found if r["campaign"]})
+        marks = ",".join("?" * len(campaigns))
+        requests: dict[str, dict[str, Any]] = {}
+        done: dict[str, list[dict[str, Any]]] = {}
+        for r in rows("SELECT id, action, target FROM requests WHERE status = 'waiting' ORDER BY number"):
+            requests.setdefault(r["target"].removeprefix("address:"), r)
+        for r in rows("SELECT action, target, time, approved_by FROM actions WHERE outcome = 'done' AND time >= ? AND action IN "
+                      "('block_indicator', 'block_behavior', 'disable_account', 'isolate_host', 'force_recheck') ORDER BY number",
+                      min((r["first_time"] for r in found), default="")):
+            done.setdefault(r["target"].removeprefix("address:"), []).append(r)
+        checks: dict[str, dict[str, Any]] = {r["alert"]: r for r in rows("SELECT id, alert, status FROM checks WHERE alert != '' ORDER BY number")}
+        closed = {r["id"] for r in rows(f"SELECT id FROM campaigns WHERE status = 'closed' AND id IN ({marks})", *campaigns)}
+        words = {"block_indicator": "blocked", "block_behavior": "slowed down", "disable_account": "locked", "isolate_host": "isolated",
+                 "force_recheck": "made to prove itself again"}
+        for r in found:
+            names = {s.split(":", 1)[1] for s in r["subjects"] if ":" in s}
+            quiet = now - seconds(r["last_time"])
+            ask = next((requests[n] for n in sorted(names) if n in requests), None)
+            acted = sorted((d for n in names for d in done.get(n, []) if d["time"] >= r["first_time"]), key=lambda d: d["time"])
+            check = checks.get(r["id"])
+            if r["status"] == "shadow":
+                at, text, focus = "shadow", "Its rule is on probation: nothing acts on it.", False
+            elif r["status"] == "over":
+                at, text, focus = "over", "Over: the sensor reports again.", False
+            elif r["verdict"] == FALSE:
+                at, text, focus = "dismissed", "Rated a false alarm: no response.", False
+            elif r["campaign"] in closed:
+                at, text, focus = "closed", "Its case is closed.", False
+            elif r["verdict"] == REAL and ask:
+                at, text, focus = "waiting", f"{ask['id']} waits for a person: {ask['action'].replace('_', ' ')} {ask['target']}.", True
+            elif r["verdict"] == REAL and acted:
+                last = acted[-1]
+                at = "contained"
+                text = f"{last['target']} was {words[last['action']]} at {last['time'][11:19]} UTC, {'by a person' if last['approved_by'] == 'person' else 'inside the plan'}."
+                focus = quiet < FOCUS_CONTAINED
+            elif r["verdict"] == REAL:
+                at, text, focus = "open", "Rated real; nothing is blocked for it.", quiet < LONG_RECENT
+                if quiet >= LONG_RECENT:
+                    text = "Rated real; its sender has been quiet for hours and nothing is blocked for it."
+            elif check and check["status"] == "waiting":
+                at, text, focus = "asked", f"The application's owner is asked ({check['id']}). The response waits.", True
+            elif r["verdict"] == UNSURE and now - r["created"] < LONG_RECENT:
+                until = state.stamp(r["created"] + LONG_RECENT)[11:16]
+                nobody = "Nobody answered the question to the owner. " if check and check["status"] == "expired" else ""
+                at, text, focus = "watched", f"{nobody}Judged again as evidence arrives, until {until} UTC. Nothing acts on it until it is clear.", True
+            elif r["verdict"] == UNSURE:
+                at, text, focus = "unresolved", "Never became clear, and nothing was done. A person can rate it below.", False
+            else:
+                at, text, focus = "new", "Not judged yet.", True
+            r["stand"] = {"state": at, "text": text, "focus": focus}
+
     def overview(self, size: int = 150) -> dict[str, Any]:
         found = state.rows(self.store, """
-            SELECT a.id, a.number, a.rule, a.name, a.severity, a.technique, a.stage, a.key, a.explanation, a.first_time, a.last_time, a.hits,
+            SELECT a.id, a.number, a.rule, a.name, a.severity, a.technique, a.stage, a.key, a.explanation, a.first_time, a.last_time, a.hits, a.status,
                    a.campaign, a.subjects, a.created, v.verdict, v.confidence, v.risk, v.reasons, v.held, v.time AS judged, v.first_verdict, v.changes
             FROM alerts a LEFT JOIN verdicts v ON v.alert = a.id ORDER BY a.number DESC LIMIT ?""", size)
         for r in found:
             r["reasons"] = json.loads(r["reasons"]) if r["reasons"] else []
             r["subjects"] = json.loads(r["subjects"])
         counts = {r["verdict"]: r["n"] for r in state.rows(self.store, "SELECT verdict, COUNT(*) AS n FROM verdicts GROUP BY verdict")}
-        overrides = state.rows(self.store, "SELECT * FROM verdict_overrides ORDER BY time DESC LIMIT 50")
-        queue = sorted((r for r in found if r["verdict"] in (REAL, UNSURE)), key=lambda r: (-(r["risk"] or 0), -r["number"]))
+        overrides = state.rows(self.store, "SELECT * FROM verdict_words ORDER BY number DESC LIMIT 50")
+        overruled = state.rows(self.store, "SELECT COUNT(*) AS n FROM verdict_words")[0]["n"]
+        self._stands(found)
+        order = {"waiting": 0, "open": 1, "asked": 2, "watched": 3, "contained": 4}
+        queue = sorted((r for r in found if r["stand"]["focus"]), key=lambda r: (order.get(r["stand"]["state"], 5), -(r["risk"] or 0), -r["number"]))
+        still = self.unclear_now()
         return {"counts": {REAL: counts.get(REAL, 0), UNSURE: counts.get(UNSURE, 0), FALSE: counts.get(FALSE, 0)},
+                "unclear_now": still, "overruled": overruled,
                 "queue": queue[:60], "noise": [r for r in found if r["verdict"] == FALSE][:60], "alerts": found, "overrides": overrides,
                 "thresholds": {"real_from": REAL_FROM, "false_up_to": FALSE_UP_TO}, "running": bool(self.thread and self.thread.is_alive()),
                 "errors": self.errors}

@@ -1,7 +1,7 @@
 // Detection: alerts that the SOC's rules raised from real events, linked into campaigns. Code decides here, not AI.
 import { useEffect, useState } from 'react'
 import { api } from './store.js'
-import { save } from './ui.jsx'
+import { save, useAct } from './ui.jsx'
 
 const LEVEL = { critical: 'failed', high: 'failed', medium: 'waiting', low: '' } // colors from the existing status styles
 const clock = (t) => (t ? t.slice(11, 19) : '')
@@ -106,6 +106,28 @@ function Replay({ rule }) {
   )
 }
 
+/** Rules the Rule Author wrote and the Reviewer passed. They wait in the database for a person, so a restart loses neither. */
+function Reviewed({ reviewed, act }) {
+  if (!reviewed?.length) return null
+  return (
+    <section className="card asking">
+      <div className="card-head"><h2>Reviewed rules waiting for a person</h2><small>{reviewed.length} waiting</small></div>
+      {reviewed.map((r) => (
+        <article key={r.id} className="gate">
+          <small>{r.id} · written at {clock(r.created)} UTC · for the gap {r.gap}</small>
+          <h3>{r.rule.name}</h3>
+          <p>{r.detail}</p>
+          <p className="note">{r.written}. Approved, it runs in shadow first: its alerts are judged, and nothing acts on them.</p>
+          <div className="controls">
+            <button className="yes" onClick={() => act(`detection/rules/${r.id}`, { approve: true }, `Turn on ${r.id}: ${r.rule.name}?`, (x) => x.text)}>Approve</button>
+            <button className="no" onClick={() => act(`detection/rules/${r.id}`, { approve: false }, `Deny ${r.id}? The rule is not turned on.`, (x) => x.text)}>Deny</button>
+          </div>
+        </article>
+      ))}
+    </section>
+  )
+}
+
 function Shadow({ deployed, minutes }) {
   if (!deployed?.length) return null
   return (
@@ -137,7 +159,7 @@ function Rules({ rules }) {
             {rules.map((r) => (
               <tr key={r.id}>
                 <td>{r.id} {r.name}</td><td>{r.kind}</td><td>{r.stage_label}</td><td>{r.technique}</td><td><Severity value={r.severity} /></td>
-                <td>{r.status === 'shadow' ? <span className="chip warn" title="Its alerts are judged, but nothing acts on them yet">shadow</span> : r.status}</td><td>{r.alerts}</td><td>{r.hits ?? 0}</td><td>{r.in_code ? 'raised in code' : <Replay rule={r.id} />}</td>
+                <td>{r.status === 'shadow' ? <span className="chip warn" title="Its alerts are judged, but nothing acts on them yet">shadow</span> : r.status}{r.needs === 'wazuh' && <> <span className="chip" title="This rule reads Wazuh's alerts, and no Wazuh manager has sent any">needs Wazuh</span></>}</td><td>{r.alerts}</td><td>{r.hits ?? 0}</td><td>{r.in_code ? 'raised in code' : <Replay rule={r.id} />}</td>
               </tr>
             ))}
           </tbody>
@@ -154,6 +176,7 @@ function Rules({ rules }) {
 export function Detection() {
   const [overview, setOverview] = useState(null)
   const [error, setError] = useState('')
+  const [message, act] = useAct(() => api('detection').then(setOverview, () => {}))
   useEvery(3000, () => api('detection').then((r) => { setOverview(r); setError('') }, (e) => setError(e.message)), [])
   return (
     <>
@@ -170,6 +193,8 @@ export function Detection() {
             Checked up to event {overview.checked_up_to.toLocaleString('en-US')}; {overview.waiting.toLocaleString('en-US')} waiting.
             {overview.running ? '' : ' The detector is not running.'}{overview.errors ? ` ${overview.errors} rounds failed and were tried again.` : ''}
           </p>
+          {message && <p role="status" className="note">{message}</p>}
+          <Reviewed reviewed={overview.reviewed} act={act} />
           {overview.campaigns.length
             ? overview.campaigns.map((c) => <Campaign key={c.id} campaign={c} stages={overview.stages} />)
             : <section className="card"><p>No campaigns. Nothing has set off a rule.</p></section>}

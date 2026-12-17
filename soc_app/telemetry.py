@@ -10,6 +10,7 @@ import hmac
 import json
 import re
 import sqlite3
+import statistics
 import threading
 import time
 from datetime import datetime
@@ -23,6 +24,8 @@ from typing import Any, Callable
 COMPONENTS = {"gateway", "gateway_admin", "portal", "records", "decoys", "host_sensor", "shipper", "soc", "wazuh", "connector"}
 SENSORS = {"gateway": "Gateway", "portal": "Customer Portal", "records": "Records/Payments API", "decoys": "Decoy ports",
            "host_sensor": "Host sensor (Portal files)", "shipper": "Log shipper"}
+VOLUME_PIECES = 12    # pieces of ten minutes a source must be known for before its usual volume means something
+VOLUME_AT = 20        # events in ten minutes that a steady source sends at least
 SILENT_AFTER = 45     # seconds without a heartbeat before a sensor counts as silent: three missed reports
 MAX_EVENT = 8_000     # bytes of one stored event
 MAX_BATCH = 1_000     # events in one delivery
@@ -71,6 +74,7 @@ class Store:
                     component TEXT NOT NULL, kind TEXT NOT NULL, client_address TEXT, client_id TEXT, username TEXT,
                     path TEXT, status INTEGER, data TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS events_kind ON events (kind, id);
+                CREATE INDEX IF NOT EXISTS events_received ON events (received);
                 CREATE INDEX IF NOT EXISTS events_component ON events (component, id);
                 CREATE INDEX IF NOT EXISTS events_client ON events (client_address, id);
                 CREATE TABLE IF NOT EXISTS sensors (
@@ -111,6 +115,26 @@ class Store:
             found.append({"component": component, "title": title, "state": state, "events": s["events"] if s else 0,
                           "last_seen_s": round(now - s["last_seen"]) if s else None, "last_heartbeat_s": round(now - beat) if beat else None})
         return found
+
+    def volumes(self, now: float | None = None) -> dict[str, dict[str, Any]]:
+        """How much each source sends, against its own last six hours, in pieces of ten minutes. `stopped`: a source that always sends and
+        sent nothing in the last ten minutes. Neither heartbeats nor answers to the SOC's own status questions count: they only
+        say that the service runs."""
+        now = time.time() if now is None else now
+        with self.lock:
+            rows = self.db.execute("SELECT component, CAST((? - received) / 600 AS INTEGER) AS piece, COUNT(*) AS n FROM events WHERE received > ? "
+                                   "AND received <= ? AND kind != 'heartbeat' AND COALESCE(path, '') NOT IN ('/status', '/_control/status') GROUP BY 1, 2", (now, now - 6 * 3600, now)).fetchall()
+        found: dict[str, dict[int, int]] = {}
+        for r in rows:
+            found.setdefault(r["component"], {})[r["piece"]] = r["n"]
+        out = {}
+        for name in SENSORS:
+            pieces = found.get(name, {})
+            before = [pieces.get(i, 0) for i in range(1, max(pieces, default=0) + 1)]  # as far back as this source was heard
+            typical = round(statistics.median(before)) if len(before) >= VOLUME_PIECES else None
+            steady = typical is not None and typical >= VOLUME_AT and sum(n > 0 for n in before) >= 0.9 * len(before)
+            out[name] = {"last": pieces.get(0, 0), "typical": typical, "steady": steady, "stopped": steady and not pieces.get(0)}
+        return out
 
     def summary(self, minutes: int = 15) -> dict[str, Any]:
         since = time.time() - 60 * minutes
@@ -252,6 +276,11 @@ class Telemetry:
         self.store.close()
 
     def overview(self) -> dict[str, Any]:
-        return {"enabled": self.collector is not None, "sensors": self.store.sensors(), **self.store.summary(),
+        at, volumes = getattr(self, "_volumes", (0.0, {}))
+        if time.time() - at > 30:
+            volumes = self.store.volumes()
+            self._volumes = (time.time(), volumes)
+        sensors = [{**s, "volume": volumes.get(s["component"])} for s in self.store.sensors()]
+        return {"enabled": self.collector is not None, "sensors": sensors, **self.store.summary(),
                 "collector_port": self.collector.server_port if self.collector else None,
                 "siem": self.wazuh.overview() if self.wazuh else None}

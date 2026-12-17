@@ -19,17 +19,19 @@ function useEvery(ms, load, deps) {
 function Sensors({ overview }) {
   return (
     <section className="card">
-      <div className="card-head"><h2>Sensors</h2><span className="note">Silent means no heartbeat for over 45 seconds: a blind spot.</span></div>
+      <div className="card-head"><h2>Sensors</h2><span className="note">Silent: no heartbeat for over 45 seconds. Stopped: still alive, but it sent nothing for ten minutes although it always does. Both are blind spots.</span></div>
       <div className="table-wrap" tabIndex={0} role="region" aria-label="Sensors">
         <table>
-          <thead><tr><th>Sensor</th><th>State</th><th>Last heartbeat</th><th>Last event</th><th>Events</th></tr></thead>
+          <thead><tr><th>Sensor</th><th>State</th><th>Last heartbeat</th><th>Last event</th><th>Last 10 minutes</th><th>Usually</th><th>Events</th></tr></thead>
           <tbody>
             {overview.sensors.map((s) => (
               <tr key={s.component}>
                 <td>{s.title}</td>
-                <td><span className={`status ${STATE[s.state]}`}><i />{s.state}</span></td>
+                <td><span className={`status ${STATE[s.state]}`}><i />{s.state}</span>{s.volume?.stopped && <> <span className="chip bad">stopped sending</span></>}</td>
                 <td>{seconds(s.last_heartbeat_s)}</td>
                 <td>{seconds(s.last_seen_s)}</td>
+                <td>{s.volume ? s.volume.last.toLocaleString('en-US') : '–'}</td>
+                <td>{s.volume?.typical != null ? s.volume.typical.toLocaleString('en-US') : 'not known yet'}</td>
                 <td>{s.events.toLocaleString('en-US')}</td>
               </tr>
             ))}

@@ -1,6 +1,7 @@
 """The only module that calls an AI model.
 
-Two kinds of provider work. Claude, through Anthropic's own SDK, when LLM_BASE_URL is https://api.anthropic.com
+Three kinds of provider work. Google Cloud Vertex AI, when VERTEX_KEY_FILE names a service-account key file (`vertex.py` signs in):
+its Claude models through Anthropic's SDK, every other model through its OpenAI-style address. Claude, through Anthropic's own SDK, when LLM_BASE_URL is https://api.anthropic.com
 (the class `Claude` below). And any OpenAI-compatible provider: the company's enterprise gateway, NVIDIA, Groq, xAI,
 OpenAI or Azure. The provider, key and models come from `.env` (LLM_BASE_URL, LLM_API_KEY, LLM_MODELS,
 LLM_REVIEWER_MODELS), and environment variables with the same names win over that file. Without them, the older
@@ -31,6 +32,8 @@ from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel
+
+from .vertex import VertexSignIn, address, endpoint
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY_FILE = ROOT / "Api_key.txt"  # never commit, print or log it
@@ -126,7 +129,7 @@ def _conversation(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for m in messages:
         if m["role"] == "tool":
-            result = {"type": "tool_result", "tool_use_id": m["tool_call_id"], "content": m["content"]}
+            result = {"type": "tool_result", "tool_use_id": _ident(m["tool_call_id"]), "content": m["content"]}
             if m["content"].startswith("ERROR: "):
                 result["is_error"] = True
             if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
@@ -136,9 +139,17 @@ def _conversation(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif m["role"] == "assistant" and m.get("blocks"):
             said = any(getattr(b, "type", "") in ("text", "tool_use") for b in m["blocks"])
             out.append({"role": "assistant", "content": m["blocks"] if said else [*m["blocks"], {"type": "text", "text": m["content"]}]})
+        elif m["role"] == "assistant" and m.get("tool_calls"):  # a turn of another provider's model, which Claude carries on from
+            out.append({"role": "assistant", "content": [*([{"type": "text", "text": m["content"]}] if m["content"].strip() else []), *(
+                {"type": "tool_use", "id": _ident(c["id"]), "name": c["function"]["name"], "input": json.loads(c["function"]["arguments"])} for c in m["tool_calls"])]})
         else:
             out.append({"role": m["role"], "content": m["content"]})
     return out
+
+
+def _ident(call: str) -> str:
+    """A tool call's id as Claude takes it; its own ids pass unchanged."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", call)
 
 
 class Claude:
@@ -179,6 +190,47 @@ class Claude:
                    choices=[Obj(finish_reason=finish, message=Obj(
                        content="".join(b.text for b in reply.content if b.type == "text"),
                        tool_calls=calls or None, blocks=list(reply.content)))])
+
+
+class VertexClaude(Claude):
+    """Claude as Vertex AI serves it: the same SDK and conversation, Google's address, and a token that is fresh at every request."""
+
+    def __init__(self, sign_in: VertexSignIn, region: str, retries: int) -> None:
+        try:
+            import anthropic
+        except ModuleNotFoundError as e:
+            raise SystemExit(f"Missing package '{e.name}'. Run: pip install -r requirements.txt") from e
+        self.sign_in = sign_in
+        self.api = anthropic.AnthropicVertex(region=region, project_id=sign_in.project, access_token="set at each request",
+                                             base_url=f"https://{region}-aiplatform.googleapis.com/v1", max_retries=retries, timeout=_timeout())
+        self.chat = Obj(completions=Obj(create=self.create))
+
+    def create(self, **request: Any) -> Any:
+        self.api.access_token = self.sign_in()
+        return super().create(**request)
+
+
+_vertex: dict[str, VertexSignIn] = {}
+
+
+def vertex() -> VertexSignIn | None:
+    """The sign-in to Vertex AI, when VERTEX_KEY_FILE is set. One for the whole application, so that its token is shared."""
+    file = os.environ.get("VERTEX_KEY_FILE", "").strip()
+    if not file:
+        return None
+    if file not in _vertex:
+        _vertex[file] = VertexSignIn(file)
+    return _vertex[file]
+
+
+def _vertex_model(sign_in: VertexSignIn, name: str, retries: int) -> Model:
+    name, region = address(name)
+    claude = name.startswith("claude")
+    if claude:
+        client: Any = VertexClaude(sign_in, region, retries)
+    else:
+        client = _client(endpoint(sign_in.project, region), sign_in, gateway=True, retries=retries)
+    return Model(name, client, title=name.split("/")[-1], max_tokens=int(os.environ.get("LLM_MAX_TOKENS", CLAUDE_MAX_TOKENS if claude else "8000")))
 
 
 def gateway_key() -> str:
@@ -223,30 +275,42 @@ def provider() -> dict[str, Any]:
     """What is set up, for people: the provider's host and the models of each role. Never the key."""
     load_env()
     base = os.environ.get("LLM_BASE_URL", "")
-    if base and os.environ.get("LLM_API_KEY"):
-        return {"host": urlsplit(base).netloc, "agents": _names("LLM_MODELS"), "reviewer": _names("LLM_REVIEWER_MODELS") or _names("LLM_MODELS")}
-    return {"host": "", "agents": [], "reviewer": []}
+    on_vertex = bool(os.environ.get("VERTEX_KEY_FILE", "").strip())
+    if on_vertex or base and os.environ.get("LLM_API_KEY"):
+        return {"host": "aiplatform.googleapis.com" if on_vertex else urlsplit(base).netloc, "agents": _names("LLM_MODELS"), "reviewer": _names("LLM_REVIEWER_MODELS") or _names("LLM_MODELS"),
+                "lookup": _names("LLM_LOOKUP_MODELS")}
+    return {"host": "", "agents": [], "reviewer": [], "lookup": []}
 
 
 def key_mark() -> str:
     """A short fingerprint of the key in use, so that its age can be followed. Never the key: it cannot be worked back from this."""
     load_env()
-    key = os.environ.get("LLM_API_KEY", "")
+    try:
+        signed = vertex()
+    except SystemExit:  # the file is not there or not a key: `models` says so when a model is needed
+        return ""
+    key = signed.mark if signed else os.environ.get("LLM_API_KEY", "")
     return hashlib.sha256(f"defender-soc key age {key}".encode()).hexdigest()[:12] if key else ""
 
 
 def models(role: str = "agents") -> list[Model]:
-    """The models for a role, best first: "agents" or "reviewer".
+    """The models for a role, best first: "agents", "reviewer", or "lookup" for the sub-agents that only read.
 
-    From LLM_BASE_URL, LLM_API_KEY and LLM_MODELS (LLM_REVIEWER_MODELS for the Reviewer) in `.env` or the environment.
+    From LLM_BASE_URL, LLM_API_KEY and LLM_MODELS (LLM_REVIEWER_MODELS for the Reviewer, LLM_LOOKUP_MODELS for lookups) in `.env` or the
+    environment. The agents' models stand behind the lookup models, so a lookup never fails because the small model did.
     Without those, from the older Azure setup. Raises SystemExit when nothing is set up.
     """
     load_env()
     base, key = os.environ.get("LLM_BASE_URL", ""), os.environ.get("LLM_API_KEY", "")
-    if base and key:
+    sign_in = vertex()
+    if sign_in or base and key:
         names = (_names("LLM_REVIEWER_MODELS") if role == "reviewer" else []) or _names("LLM_MODELS")
+        if role == "lookup":
+            names = list(dict.fromkeys([*_names("LLM_LOOKUP_MODELS"), *names]))
         if not names:
             raise SystemExit("LLM_MODELS is empty in .env. List the models to use, separated by commas.")
+        if sign_in:
+            return [_vertex_model(sign_in, n, retries=3 if i == len(names) - 1 else 0) for i, n in enumerate(names)]
         claude = urlsplit(base.strip()).hostname == ANTHROPIC_HOST
         # A busy or stuck model hands over at once. The last one has nobody to hand over to, so it tries again.
         client = Claude(key, retries=0) if claude else _client(base, key, gateway=True, retries=0)
@@ -254,7 +318,7 @@ def models(role: str = "agents") -> list[Model]:
         return [Model(n, last if i == len(names) - 1 else client, title=n.split("/")[-1],
                       max_tokens=int(os.environ.get("LLM_MAX_TOKENS", CLAUDE_MAX_TOKENS if claude else "8000")))
                 for i, n in enumerate(names)]
-    return azure_models(role)
+    return azure_models("agents" if role == "lookup" else role)
 
 
 def azure_models(role: str = "agents") -> list[Model]:
@@ -264,7 +328,7 @@ def azure_models(role: str = "agents") -> list[Model]:
     env = {**read_key_file(KEY_FILE), **{k: v for k, v in os.environ.items() if v}}
     missing = [n for n in ("AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_API_KEY") if not env.get(n)]
     if missing:
-        raise SystemExit("No AI model is set up: put LLM_BASE_URL, LLM_API_KEY and LLM_MODELS in .env. The README explains how.")
+        raise SystemExit("No AI model is set up: put LLM_BASE_URL, LLM_API_KEY and LLM_MODELS, or VERTEX_KEY_FILE and LLM_MODELS, in .env. The README explains how.")
     endpoint, key = env["AZURE_OPENAI_ENDPOINT"], env["AZURE_OPENAI_API_KEY"]
     return [
         Model(env.get("AZURE_PRIMARY_DEPLOYMENT") or "Kimi-K2.5", _client(endpoint, key)),
@@ -385,6 +449,10 @@ class LLM:
                 model, corrections = waiting.pop(0), 0
                 for m in messages:
                     m.pop("reasoning_content", None)  # only the model that wrote it can use it
+                    if not isinstance(model.client, Claude):
+                        m.pop("blocks", None)  # the same turn stands beside it in the common shape
+                    for call in m.get("tool_calls", []):
+                        call.pop("extra_content", None)
                 continue
 
             if not calls:
@@ -438,7 +506,8 @@ class LLM:
             else:
                 content, is_error = run_tool(name, args) if run_tool else ("No tools are available.", True)
                 content = f"ERROR: {content}" if is_error else content
-            sent["tool_calls"].append({"id": call.id, "type": "function",
-                                       "function": {"name": name, "arguments": raw}})
+            extra = (getattr(call, "model_extra", None) or {}).get("extra_content")  # Gemini's signature: it refuses its own call without it
+            sent["tool_calls"].append({"id": call.id, "type": "function", "function": {"name": name, "arguments": raw},
+                                       **({"extra_content": extra} if extra else {})})
             results.append({"role": "tool", "tool_call_id": call.id, "content": content})
         return [sent, *results]

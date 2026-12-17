@@ -45,8 +45,8 @@ def attack_script() -> list:
              [("search_logs", {"query": f"login_failure {ATTACKER}"})]))
     s.agent("malicious", "critical", "A script was uploaded and one file landed among the Portal's own files.", "threat_hunter",
             ("timeline_builder", "Find the uploads.", "Two uploads by j.doe.", [("search_logs", {"query": "file_uploaded"})]),
-            ("process_analyst", "What was planted on the Portal?", "No process monitoring; the planted files are listed.",
-             [("get_process_tree", {"host": "portal"}), ("list_persistence", {"target": "portal"})]))
+            ("foothold_analyst", "What was planted on the Portal?", "The planted files are listed.",
+             [("list_persistence", {"target": "portal"})]))
     s.agent("malicious", "critical", "Only this SOC has seen the address; the planted file is found.", "containment_lead",
             ("intelligence_analyst", f"What is known about {ATTACKER}?", "Seen only in this campaign.", [("lookup_indicator", {"value": ATTACKER})]),
             ("hidden_item_hunter", "Find helper files.", "One, among the served files.", [("find_persistence", {"name": "helper"})]))
@@ -68,7 +68,7 @@ def attack_script() -> list:
              [("verify_repair", {"target": "portal"}), ("verify_repair", {"target": "records-service"}), ("verify_repair", {"target": "j.doe"})]))
     # Round 2
     s.agent("malicious", "critical", "The file placed among the served files was missed.", "containment_lead",
-            ("process_analyst", "What is still planted on the Portal?", "One served file.", [("list_persistence", {"target": "portal"})]))
+            ("foothold_analyst", "What is still planted on the Portal?", "One served file.", [("list_persistence", {"target": "portal"})]))
     s.agent("malicious", "critical", "Containment still holds.", "hardening_lead",
             ("host_protector", "Describe the Portal again.", "Unchanged.", [("get_asset", {"name": "portal"})]))
     s.agent("malicious", "critical", "No weak point used by the attack is still open.", "recovery_lead",

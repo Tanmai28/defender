@@ -53,6 +53,13 @@ RELEASE_WITHIN = 60 * 60  # seconds: approving the plan runs the SOC's own waiti
 DEFENDER = "soc defense"
 MAX_AUTOMATIC = 40    # changes the plan may make in ten minutes; beyond that a person must look (a runaway or a provoked SOC)
 WINDOW = 600
+# Requests the SOC itself raised end when their reason has: stopping a sender that went away, or a step nobody answered for a day.
+# A repair, and a question an agent waits on, stay until a person decides.
+STOPS_SENDER = ("block_indicator", "block_behavior", "plant_decoy")
+QUIET_ENDS = 60 * 60       # seconds without a new event of the campaign, as long as the block itself would have lasted
+DAY_ENDS = 24 * 3600
+ENDS_IN_A_DAY = ("disable_account", "force_recheck", "unblock_indicator", "outside_action")
+EXPIRE_EVERY = 30
 SHIELD_EVERY = 30     # seconds between telling the gateway's shield its mode and the established customers again
 SHIELD_MODES = ("watch", "stop")
 UNDO = {"block_indicator": "unblock", "block_behavior": "remove the limit", "disable_account": "unlock", "isolate_host": "reconnect",
@@ -171,6 +178,7 @@ class Responder:
         self.outside: Any = None  # soc_app/connect.py, when tools are connected
         self.busy = threading.Lock()  # one action at a time, so two never undo each other
         self.shield_told = 0.0
+        self.expired_at = 0.0
         with store.lock, store.db:
             store.db.executescript("""
                 CREATE TABLE IF NOT EXISTS response_state (name TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -378,6 +386,12 @@ class Responder:
                     if {k: v for k, v in json.loads(r["args"]).items() if k != "reason"} == bare), None)
             if same:
                 return {"outcome": "waiting", "request": same["id"], "why": why}
+            if not waits and campaign and action in STOPS_SENDER:  # asked before, and it ended because the sender went quiet: not asked again
+                ended = self.store.db.execute("SELECT id, decided FROM requests WHERE status = 'expired' AND action = ? AND target = ? AND campaign = ? "
+                                              "ORDER BY number DESC LIMIT 1", (action, args.get("target", ""), campaign)).fetchone()
+                last = self.store.db.execute("SELECT last_time FROM campaigns WHERE id = ?", (campaign,)).fetchone() if ended else None
+                if last and last["last_time"] and seconds(last["last_time"]) < seconds(ended["decided"]):
+                    return {"outcome": "waiting", "request": ended["id"], "why": "It ended because the sender had gone quiet."}
             number = self.store.db.execute("SELECT COALESCE(MAX(number), 0) FROM requests").fetchone()[0] + 1
             ident = f"REQ-{number:05d}"
             self.store.db.execute("""INSERT INTO requests (number, id, created, actor, action, target, args, reason, why, severity, campaign, alert,
@@ -385,6 +399,28 @@ class Responder:
                                   (number, ident, stamp(), actor, action, args.get("target", ""), json.dumps(args), args.get("reason", ""), why,
                                    severity, campaign, alert, int(waits)))
         return {"outcome": "waiting", "request": ident, "why": why}
+
+    def expire_requests(self, now: float | None = None) -> list[str]:
+        """End the SOC's own requests whose reason is gone, so that a person sees only what still matters. Returns their ids."""
+        now, ended = time.time() if now is None else now, []
+        with self.store.lock, self.store.db:
+            rows = self.store.db.execute("SELECT id, created, action, target, campaign FROM requests WHERE status = 'waiting' AND waits = 0 AND created < ?",
+                                         (stamp(now - QUIET_ENDS),)).fetchall() if self.detector is not None else []
+            for r in map(dict, rows):
+                # The sender's newest campaign counts, whichever one this request was raised for: campaigns are joined into each other.
+                r["last_time"] = self.store.db.execute("SELECT MAX(last_time) FROM campaigns WHERE id = ? OR subjects LIKE ?", (
+                    r["campaign"], f'%"address:{r["target"].removeprefix("address:")}"%')).fetchone()[0] if r["action"] in STOPS_SENDER else None
+                age = now - seconds(r["created"])
+                quiet = now - seconds(r["last_time"]) if r["last_time"] else None
+                if r["action"] in STOPS_SENDER and (quiet >= QUIET_ENDS if quiet is not None else age >= DAY_ENDS) or \
+                        r["action"] in ENDS_IN_A_DAY and age >= DAY_ENDS:
+                    self.store.db.execute("UPDATE requests SET status = 'expired', decided = ? WHERE id = ? AND status = 'waiting'", (stamp(now), r["id"]))
+                    ended.append(r["id"])
+        if ended:
+            self._record("soc response", "requests_ended", f"{len(ended)} requests", {"requests": ", ".join(ended[:40])},
+                         "The sender has been quiet for an hour, or nobody answered for a day", "not needed", "expired",
+                         "Nothing was done. If the activity comes back, it is a new alert and is asked again.")
+        return ended
 
     # --- Running ---
 
@@ -596,7 +632,7 @@ class Responder:
     def _attacker_addresses(self) -> set[str]:
         if not self.detector:
             return set()
-        return {s[len("address:"):] for c in self.detector.campaigns() for s in c["subjects"] if s.startswith("address:")}
+        return self.detector.senders()
 
     def check_result(self, target: str) -> bool | None:
         """Whether the last repair check of a system passed. None: no check has ever run, which is not the same as a failed one."""
@@ -632,6 +668,12 @@ class Responder:
                 self.react()
             except Exception:  # noqa: BLE001  the playbook must keep running; the next round tries again from the same alert
                 self.errors += 1
+            if time.time() - self.expired_at >= EXPIRE_EVERY:
+                self.expired_at = time.time()
+                try:
+                    self.expire_requests()
+                except Exception:  # noqa: BLE001
+                    self.errors += 1
             if time.time() - self.shield_told >= SHIELD_EVERY:
                 self.shield_told = time.time()
                 try:

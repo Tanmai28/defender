@@ -162,6 +162,14 @@ class App:
                                                 "feed", "egress", "supplychain", "connectors")},
         }
 
+    def _count_events(self, store: Any) -> int:
+        """How many events are stored. Counting reads the whole index, so it is done at most every ten seconds."""
+        at, number = getattr(self, "_events", (0.0, 0))
+        if time.time() - at > 10:
+            number = store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+            self._events = (time.time(), number)
+        return number
+
     def pulse(self) -> dict[str, Any]:
         """A small live summary for the status strip and the Command Center, read from the SOC's own database. Event content is
         untrusted: it is sent as data and shown as text."""
@@ -174,7 +182,7 @@ class App:
         with store.lock:
             out: dict[str, Any] = {
                 "enabled": True,
-                "events": store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+                "events": self._count_events(store),
                 "last_minute": store.db.execute("SELECT COUNT(*) FROM events WHERE received >= ?", (now - 60,)).fetchone()[0],
                 "recent": rows("SELECT id, time, component, kind, client_address, username, path, status FROM events WHERE kind != 'heartbeat' "
                                "ORDER BY id DESC LIMIT 18"),
@@ -199,6 +207,8 @@ class App:
             if t.arena:
                 found = store.db.execute("SELECT id, name, started_at FROM rounds WHERE status = 'running'").fetchone()
                 out["round"] = {"id": found["id"], "name": found["name"], "seconds": round(now - found["started_at"])} if found else None
+        if t.verifier:
+            out["verdicts"]["unsure"] = t.verifier.unclear_now()  # those still being judged, not every one there ever was
         for c in out.get("campaigns", []):
             c["stages"] = json.loads(c["stages"])
         out["sensors"] = [{"component": s["component"], "title": s["title"], "state": s["state"]} for s in store.sensors()]
@@ -212,8 +222,9 @@ class App:
         if t.predictor:
             out["next"] = []
             for c in out.get("campaigns", [])[:3]:
-                try:
-                    steps = t.predictor.next_steps(c["id"])[:1]
+                try:  # a campaign whose every sender is refused now takes no next step from where it is
+                    stopped = t.predictor.senders((detector.campaign(c["id"]) or {}).get("subjects", []))["all_refused"]
+                    steps = [] if stopped else t.predictor.next_steps(c["id"])[:1]
                 except Exception:  # noqa: BLE001
                     steps = []
                 out["next"] += [{"campaign": c["id"], "title": s["title"], "probability": s["probability"]} for s in steps]
@@ -260,6 +271,28 @@ class App:
                 a["verdict"] = self.telemetry.verifier.get(a["id"])
         return {"alerts": alerts}
 
+    def decide_rule(self, ident: str, body: dict[str, Any]) -> dict[str, Any]:
+        """A person's yes or no to a rule that the Rule Author wrote and the Reviewer approved."""
+        from .supervisor import deploy_reviewed
+        detector = self.part("detector")
+        if not isinstance(body.get("approve"), bool):
+            raise BadRequest("Say approve: true or false.")
+        with self._lock:
+            runs = [r for r in self.runs.values() if r.active and r.kind == "rule"]
+        for run in runs:  # when the run that wrote it still waits for the answer, it does the rest itself
+            if (question := run.asks_about(f"{ident}:")) and run.answer(question, body["approve"]):
+                return {"text": f"{ident}: {'yes' if body['approve'] else 'no'}, recorded."}
+        found = detector.reviewed(ident)
+        if found is None or found["status"] != "waiting":
+            raise BadRequest("This rule is not waiting for a decision.")
+        if not body["approve"]:
+            detector.decide_reviewed(ident, "denied")
+            return {"text": f"{ident} was not turned on."}
+        try:
+            return {"text": deploy_reviewed(self.telemetry.store, detector, self.telemetry.responder, self.telemetry.supervisor, ident)}
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+
     def detection_replay(self, rule: str) -> dict[str, Any]:
         try:
             return self.part("detector").replay(rule[:20])
@@ -271,7 +304,7 @@ class App:
     def signals(self) -> dict[str, Any]:
         if not self.has("verifier"):
             return {"enabled": False}
-        out = {"enabled": True, **self.telemetry.verifier.overview(), "funnel": self.telemetry.metrics.funnel() if self.has("metrics") else None}
+        out = {"enabled": True, **self.telemetry.verifier.overview(), "funnel": self.telemetry.metrics.recent_funnel() if self.has("metrics") else None}
         if self.has("fpmodel"):  # the false-alarm model's chance for each alert shown, and how far it can be trusted
             model = self.telemetry.fpmodel
             ids = [a["id"] for a in out["alerts"]]
@@ -315,10 +348,12 @@ class App:
 
     # --- Attack trajectory and prediction ---
 
-    def trajectory(self) -> dict[str, Any]:
+    def trajectory(self, campaign: str = "") -> dict[str, Any]:
         if not self.has("predictor"):
             return {"enabled": False}
-        return {"enabled": True, **self.telemetry.predictor.overview()}
+        if campaign and not re.fullmatch(r"CMP-\d{4,8}", campaign):
+            raise BadRequest("No such campaign.")
+        return {"enabled": True, **self.telemetry.predictor.overview(campaign)}
 
     def timeline(self, campaign: str) -> dict[str, Any]:
         """Everything that happened in one campaign, in order: what the attacker did, what the SOC noticed, predicted and did."""
@@ -360,7 +395,14 @@ class App:
         if not self.has("metrics"):
             return {"enabled": False}
         t = self.telemetry
-        return {"enabled": True, **t.metrics.overview(), "funnel_day": t.metrics.funnel(24 * 60), "arena": t.arena.overview() if t.arena else None,
+        overview = t.metrics.overview()
+        tried = t.arena.techniques() if t.arena else {}
+        for s in overview["coverage"]["stages"]:
+            for x in s["techniques"]:
+                x["rounds"] = tried.get(x["technique"])
+        known = {x["technique"] for s in overview["coverage"]["stages"] for x in s["techniques"]}
+        overview["coverage"]["unwatched"] = [{"technique": k, **v} for k, v in sorted(tried.items()) if k not in known]
+        return {"enabled": True, **overview, "funnel_day": t.metrics.recent_funnel(24 * 60), "arena": t.arena.overview() if t.arena else None,
                 "scorecards": self._scorecards(), "readiness": self.readiness()}
 
     # --- Asset discovery, patching, recovery, the audit chain, the flood guard and the false-alarm model ---
@@ -587,7 +629,9 @@ class App:
                 return {"run": desk.open(campaign, "person").id}
             if not isinstance(body.get("auto"), bool):
                 raise BadRequest("Say auto: true or false.")
-            return desk.set_auto(body["auto"])
+            if not isinstance(body.get("unclear"), (bool, type(None))):
+                raise BadRequest("Say unclear: true or false.")
+            return desk.set_auto(body["auto"], body.get("unclear"))
         except Refused as e:
             raise BadRequest(str(e)) from None
 
@@ -631,7 +675,8 @@ class App:
             "agents": [{"name": s.name, "title": s.title, "phase": charter.phase_of(s), "mission": s.mission, **show(s.title),
                         "uses": [c.outcome for c in charter.capabilities if c.id in s.capabilities],
                         "hands_to": [titles[h] for h in s.handoffs_to if h in titles],
-                        "created": {k: made[s.name].get(k) for k in ("need", "requested_by", "time", "gap", "models", "supports")} if s.name in made else None,
+                        "created": {k: made[s.name].get(k) for k in ("need", "requested_by", "time", "gap", "models", "supports")}
+                        | {"worth": self.telemetry.activity.worth(s.title, made[s.name]["time"]) if self.has("activity") else None} if s.name in made else None,
                         "sub_agents": [{"title": x.title, "mission": x.mission,
                                         "tools": [{"name": t, "use": CATALOG[t].description, "approval": CATALOG[t].needs_approval} for t in x.tools]}
                                        for x in s.sub_agents]}
@@ -787,7 +832,7 @@ class App:
 
 GET = {"/api/overview": "overview", "/api/pulse": "pulse", "/api/agents": "agents", "/api/telemetry": "telemetry_overview",
        "/api/detection": "detection_overview", "/api/response": "response_overview", "/api/cases": "cases_overview", "/api/signals": "signals",
-       "/api/entities": "entities", "/api/trajectory": "trajectory", "/api/evaluation": "evaluation", "/api/supervisor": "supervisor",
+       "/api/entities": "entities", "/api/evaluation": "evaluation", "/api/supervisor": "supervisor",
        "/api/dataset": "dataset_overview", "/api/assets": "assets_overview", "/api/patching": "patching_overview",
        "/api/recovery": "recovery_overview", "/api/audit": "audit_overview", "/api/fpmodel": "fpmodel_overview", "/api/flood": "flood_overview", "/api/fallback": "fallback_overview", "/api/operations": "operations_overview", "/api/reposcan": "reposcan_overview",
        "/api/readiness": "readiness_page", "/api/artex": "artex_coverage", "/api/connectors": "connectors_overview",
@@ -853,6 +898,8 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(lambda: app.detection_replay(query.get("rule", "")))
         elif url.path == "/api/entities/one":
             self._answer(lambda: app.entity(query.get("name", "")))
+        elif url.path == "/api/trajectory":
+            self._answer(lambda: app.trajectory(query.get("campaign", "")))
         elif url.path == "/api/trajectory/timeline":
             self._answer(lambda: app.timeline(query.get("campaign", "")))
         elif url.path == "/api/resilience":
@@ -911,6 +958,8 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(lambda: app.indicators(m[1], body))
         elif path == "/api/response/patching":
             self._answer(lambda: app.set_patching(body))
+        elif m := re.fullmatch(r"/api/detection/rules/(DET-S\d{2,4})", path):
+            self._answer(lambda: app.decide_rule(m[1], body))
         elif path == "/api/signals/verdict":
             self._answer(lambda: app.say_verdict(body))
         elif m := re.fullmatch(r"/api/checks/(CHK-\d{5,8})", path):

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from soc_factory.factory import Factory, FactoryError
-from soc_factory.llm import LLM, AgentStopped, models
+from soc_factory.llm import LLM, AgentStopped, models, provider
 from soc_factory.models import AgentSpec, Charter, Strict, SubAgent, load_specs
 from soc_factory.notify import Ntfy
 from soc_factory.orchestrator import TITLE as ORCHESTRATOR
@@ -89,6 +89,7 @@ class Run:
         self._answered = threading.Event()
         self._question: str | None = None
         self._answer = False
+        self.in_time = True  # whether the last question was answered at all
         self._lock = threading.Lock()
 
     # --- Used by the server ---
@@ -99,6 +100,12 @@ class Run:
     def stop(self) -> None:
         self._stop.set()
         self._answered.set()
+
+    def asks_about(self, word: str) -> str | None:
+        """The id of the question now on screen, when its title names `word`."""
+        with self._lock:
+            last = next((e for e in reversed(self.events) if e["type"] == "approval"), None)
+            return self._question if last and last["id"] == self._question and word in last["title"] else None
 
     def answer(self, question: str, yes: bool) -> bool:
         """Only the question now on screen can be answered, and only once."""
@@ -173,6 +180,7 @@ class Run:
         with self._lock:
             self._question = None
             yes = in_time and self._answer is True
+            self.in_time = bool(in_time)
         if self._stop.is_set():
             raise Stopped
         self.status = "running"
@@ -270,14 +278,17 @@ class Run:
         try:
             env = RealEnvironment(self.target, real["store"], real["detector"], real["responder"], self._stop,
                                   note=lambda text: self.emit("note", text=text), parts=real)
+            lookup = None
             if real.get("llm"):  # scripted replies, for tests
                 llm, orchestrator = real["llm"], real.get("orchestrator")
             else:
                 llm = LLM(models(), log=lambda text: self.emit("note", text=text.strip()))
                 orchestrator = Orchestrator(LLM(models(), log=lambda _: None), COMMON_RULES)
+                if provider()["lookup"]:
+                    lookup = LLM(models("lookup"), log=lambda text: self.emit("note", text=text.strip()))
             self.emit("case", alert=env.alerts[self.target], id=self.target, real=True)
             case = RealSOC(self, llm, self._all.charter, self._all.specs, env, env.approve, log=lambda _: None, phone=Feed(self),
-                           orchestrator=orchestrator).handle(self.target)
+                           orchestrator=orchestrator, lookup=lookup).handle(self.target)
             if self._stop.is_set():
                 raise Stopped
             saved, status = case.save(real["folder"]), case.status
@@ -379,6 +390,8 @@ class RuleDraft(Strict):
     at_least: int
     within: int
     distinct: str
+    statuses: list[int] = []  # answers the event must have had
+    flag: str = ""            # a true-or-false field that must be true
     severity: str
     technique: str
     stage: str

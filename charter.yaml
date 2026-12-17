@@ -56,11 +56,11 @@ capabilities:
   - id: investigation
     phase: detect
     outcome: The timeline, root cause and every affected host and account are established.
-    tools: [search_logs, get_asset, get_process_tree, list_persistence]
+    tools: [search_logs, get_asset, list_persistence]
   - id: threat_hunting
     phase: detect
     outcome: Indicators are explained, and related activity that raised no alert is found or ruled out.
-    tools: [lookup_indicator, search_logs, find_persistence, get_process_tree, get_entity_risk]
+    tools: [lookup_indicator, search_logs, find_persistence, get_entity_risk]
   - id: containment
     phase: protect
     outcome: Compromised hosts, accounts and attacker addresses can do no more harm.

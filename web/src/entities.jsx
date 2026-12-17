@@ -96,7 +96,9 @@ export function Entities() {
         <h1><Icon name="user" size={26} />Users and Entities</h1>
         <p>The SOC learns what is normal for every account and every address from the stored events: where an account signs in from,
           how fast an address asks, which pages it opens. What does not fit raises that account's or address's risk, and the risk fades
-          again when nothing more happens (it halves every {b.half_life_minutes} minutes). From a risk of {b.ask_from} the SOC runs a force check.</p>
+          again when nothing more happens (it halves every {b.half_life_minutes} minutes). One finding worth {b.ask_from} points
+          on an account starts a force check, and so do small findings that add up to a risk of {b.ask_total}.</p>
+        <p className="note">After a forced re-check, an owner who signs in again and passes the second step settles the question by that alone.</p>
       </header>
       {message && <p role="status" className="note">{message}</p>}
       <Stats items={[
@@ -170,6 +172,24 @@ export function Entities() {
           </div>
         ) : <Empty>Nothing unusual. Every account and address is behaving as it usually does.</Empty>}
       </section>
+      {data.browsers.length > 0 && (
+        <section className="card">
+          <div className="card-head"><h2>One browser, several addresses</h2><small>a new address does not start with a clean record</small></div>
+          <div className="table-wrap" tabIndex={0} role="region" aria-label="Browsers seen at several addresses">
+            <table>
+              <thead><tr><th>Browser</th><th>Whose</th><th>Highest risk</th><th>Addresses</th></tr></thead>
+              <tbody>
+                {data.browsers.map((x) => (
+                  <tr key={x.browser}><td className="mono">{x.browser.slice(0, 12)}</td>
+                    <td><span className={`chip ${x.in_attack ? 'bad' : x.customer ? 'good' : ''}`}>{x.in_attack ? 'in an attack campaign' : x.customer ? 'a customer' : 'not known'}</span></td>
+                    <td><Meter value={x.risk} /></td>
+                    <td>{x.addresses.map((a) => <button key={a} className="link mono" onClick={() => setName(a)}>{a} </button>)}{x.count > x.addresses.length ? `+${x.count - x.addresses.length}` : ''}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
       {decided.length > 0 && (
         <section className="card">
           <div className="card-head"><h2>Earlier force checks</h2></div>
@@ -179,7 +199,7 @@ export function Entities() {
               <tbody>
                 {decided.map((c) => (
                   <tr key={c.id}><td className="short">{c.id}</td><td className="short">{clock(c.created)}</td><td>{c.question}</td>
-                    <td><span className={`chip ${c.answer === 'expected' ? 'good' : c.answer ? 'bad' : ''}`}>{c.answer ?? c.status}</span></td><td>{c.outcome}</td></tr>
+                    <td><span className={`chip ${c.answer === 'expected' || c.status === 'proven' ? 'good' : c.answer ? 'bad' : ''}`}>{c.answer ?? (c.status === 'proven' ? 'proved itself' : c.status)}</span></td><td>{c.outcome}</td></tr>
                 ))}
               </tbody>
             </table>

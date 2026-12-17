@@ -41,19 +41,21 @@ function Attacks({ t }) {
       <div className="card-head"><h2><Icon name="route" />Attacks, step by step</h2><a className="text-link" href="#/trajectory">Open the attack trajectory</a></div>
       {shown.length ? shown.map((c) => {
         const reached = new Set(c.seen.map((s) => s.stage))
-        const next = c.next[0]
+        const held = c.senders?.all_refused
+        const next = held ? null : c.next[0]
+        const last = c.seen.at(-1) ?? c.others?.at(-1)
         return (
           <article key={c.id} className="attack">
             <header>
               <a className="mono text-link" href={`#/trajectory/${c.id}`}>{c.id}</a><Sev value={c.severity} />
-              <span className={`state ${c.active ? 'bad' : ''}`}>{c.active ? 'Active now' : `Quiet since ${clock(c.last_time)}`}</span>
+              <span className={`state ${c.active && !held ? 'bad' : ''}`}>{held ? 'Stopped at the gateway' : c.active ? 'Active now' : `Quiet since ${clock(c.last_time)}`}</span>
             </header>
             <ol className="chain">
               {t.graph.stages.map((s) => <li key={s} className={reached.has(s) ? 'reached' : next?.stage === s ? 'coming' : ''}>{labels[s]}</li>)}
             </ol>
             <p>
-              <b>Last seen:</b> {c.seen.at(-1)?.title} at {clock(c.seen.at(-1)?.time)}.{' '}
-              {next ? <><b>Most likely next:</b> {next.title} ({pct(100 * next.probability)}).</> : c.status === 'closed' ? 'The case is closed.' : 'Every next step is closed.'}
+              {last && <><b>Last seen:</b> {last.title ?? last.name} at {clock(last.time ?? last.first_time)}.{' '}</>}
+              {next ? <><b>Most likely next:</b> {next.title} ({pct(100 * next.probability)}).</> : held ? 'Every address it used is refused.' : c.status === 'closed' ? 'The case is closed.' : c.seen.length ? 'Every next step is closed.' : 'No step of the attack graph was seen, so none is predicted.'}
               {c.closed_off.length > 0 && <> <b>Doors closed:</b> {c.closed_off.length}.</>}
             </p>
           </article>

@@ -335,6 +335,9 @@ class Detector:
         self.engine = Engine([r for r in self.rules if r.status in ("active", "shadow")])
         self.stopped, self.thread = threading.Event(), None
         self.silent: set[str] = set()
+        self.quiet: set[str] = set()  # sources that are alive but stopped sending events
+        self.volumes_at = 0.0
+        self.back: set[str] = set()  # sensors that report, whose earlier alerts were already marked as over
         self.watching_since = time.time()  # the SOC cannot say a sensor went silent while it was not listening itself
         self.errors = 0
         with store.lock, store.db:
@@ -349,6 +352,8 @@ class Detector:
                 CREATE TABLE IF NOT EXISTS campaigns (
                     number INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, first_time TEXT, last_time TEXT, created REAL, updated REAL,
                     severity TEXT, stages TEXT NOT NULL, subjects TEXT NOT NULL, alerts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS reviewed_rules (id TEXT PRIMARY KEY, rule TEXT NOT NULL, gap TEXT, detail TEXT, written TEXT, created TEXT NOT NULL,
+                    status TEXT NOT NULL, decided TEXT);
                 CREATE TABLE IF NOT EXISTS deployed_rules (id TEXT PRIMARY KEY, rule TEXT NOT NULL, deployed TEXT NOT NULL, reason TEXT);
             """)
             for change in ("ALTER TABLE campaigns ADD COLUMN cases TEXT NOT NULL DEFAULT '[]'",  # stores from before cases existed
@@ -382,6 +387,7 @@ class Detector:
                 while self.step() and not self.stopped.is_set():
                     pass
                 self.check_sensors()
+                self.check_volumes()
                 self.promote_due()
             except sqlite3.Error:
                 self.errors += 1  # the store is busy or closing; the next round tries again from the same event
@@ -422,14 +428,37 @@ class Detector:
         for s in self.store.sensors(now):
             if s["state"] == "silent" and s["component"] not in self.silent:
                 self.silent.add(s["component"])
+                self.back.discard(s["component"])
                 moment = stamp(time.time() if now is None else now)
                 rule = Rule(**SILENT_RULE, kind="match", key="component",
                             explain="{title} has not reported for {last_heartbeat_s} seconds. It may have failed, or been stopped.")
                 hit = Hit(rule, s["component"], {**s, "time": moment}, [])
                 with self.store.lock, self.store.db:
                     self._save(hit)
-            elif s["state"] == "reporting":
+            elif s["state"] == "reporting" and s["component"] not in self.back and s["component"] not in self.quiet:
                 self.silent.discard(s["component"])
+                with self.store.lock, self.store.db:  # its alert is over: the blind spot is gone. It stays on record
+                    self.store.db.execute("UPDATE alerts SET status = 'over' WHERE rule = ? AND key = ? AND status = 'new'", (SILENT_RULE["id"], s["component"]))
+                self.back.add(s["component"])
+
+    def check_volumes(self, now: float | None = None) -> list[str]:
+        """A source that says it is alive but stopped sending what it always sends is as blind as a silent one: its log may be cut off.
+        Judged against its own last hours, once a minute, and only once this SOC has listened for ten minutes itself. Returns the sources
+        that stopped."""
+        now = time.time() if now is None else now
+        if now - self.volumes_at < 60 or now - self.watching_since < 600:
+            return []
+        self.volumes_at = now
+        stopped = {n: v for n, v in self.store.volumes(now).items() if v["stopped"] and n not in self.silent}
+        for name in self.quiet - set(stopped):
+            self.back.discard(name)  # it sends again: check_sensors marks its alert as over
+        for name in set(stopped) - self.quiet:
+            rule = Rule(**SILENT_RULE, kind="match", key="component",
+                        explain="{component} still reports that it is alive, but sent no event for ten minutes. It usually sends about {typical} in that time.")
+            with self.store.lock, self.store.db:
+                self._save(Hit(rule, name, {"component": name, "typical": stopped[name]["typical"], "time": stamp(now)}, []))
+        self.quiet = set(stopped)
+        return sorted(stopped)
 
     def unlike_customers(self, address: str, event: dict[str, Any], evidence: list[int], pages: int, accounts: int) -> None:
         """Behavior analytics found a client that never signed in doing things no customer does. Stored like any alert, so it gets a
@@ -455,7 +484,8 @@ class Detector:
         old = db.execute("SELECT * FROM alerts WHERE rule = ? AND key = ? ORDER BY number DESC LIMIT 1", (rule.id, hit.key)).fetchone()
         if old and seconds(when) - seconds(old["last_time"]) <= REPEAT:
             evidence = (json.loads(old["evidence"]) + [i for i in hit.evidence if i not in json.loads(old["evidence"])])[-EVIDENCE:]
-            db.execute("UPDATE alerts SET hits = hits + 1, last_time = ?, updated = ?, evidence = ?, explanation = ? WHERE number = ?",
+            db.execute("UPDATE alerts SET hits = hits + 1, last_time = ?, updated = ?, evidence = ?, explanation = ?, "
+                       "status = CASE status WHEN 'over' THEN 'new' ELSE status END WHERE number = ?",
                        (max(when, old["last_time"], key=seconds), now, json.dumps(evidence), hit.text(), old["number"]))
             if old["campaign"]:
                 self._grow(old["campaign"], hit, when, new_alert=False)
@@ -524,8 +554,11 @@ class Detector:
         return rows
 
     def campaigns(self) -> list[dict[str, Any]]:
+        return self._campaigns("status != 'joined'")
+
+    def _campaigns(self, where: str, *args: Any) -> list[dict[str, Any]]:
         with self.store.lock:
-            rows = [dict(r) for r in self.store.db.execute("SELECT * FROM campaigns WHERE status != 'joined' ORDER BY number DESC LIMIT 100")]
+            rows = [dict(r) for r in self.store.db.execute(f"SELECT * FROM campaigns WHERE {where} ORDER BY number DESC LIMIT 100", args)]
         for r in rows:
             r["stages"], r["subjects"] = json.loads(r["stages"]), json.loads(r["subjects"])
             r["stage_labels"] = [STAGES[s] for s in r["stages"]]
@@ -548,12 +581,14 @@ class Detector:
             counts = {r["rule"]: (r["alerts"], r["hits"]) for r in self.store.db.execute(
                 "SELECT rule, COUNT(*) AS alerts, SUM(hits) AS hits FROM alerts GROUP BY rule")}
             pending = self.store.db.execute("SELECT COUNT(*) FROM events WHERE id > ?", (self.last,)).fetchone()[0]
+            wazuh = self.store.db.execute("SELECT 1 FROM events WHERE component = 'wazuh' LIMIT 1").fetchone() is not None
         rules = [{"id": r.id, "name": r.name, "kind": r.kind, "severity": r.severity, "technique": r.technique, "stage": r.stage,
                   "stage_label": STAGES[r.stage], "status": r.status, "alerts": counts.get(r.id, (0, 0))[0], "hits": counts.get(r.id, (0, 0))[1],
+                  "needs": "wazuh" if r.where.get("component") == "wazuh" and not wazuh else "",
                   "in_code": any(raw["id"] == r.id for raw in IN_CODE)}
                  for r in [*self.rules, *(Rule(**raw, kind="match", key="component", explain="") for raw in IN_CODE)]]
         return {"rules": rules, "campaigns": self.campaigns(), "checked_up_to": self.last, "waiting": pending, "errors": self.errors,
-                "stages": STAGES, "running": bool(self.thread and self.thread.is_alive()), "deployed": self.shadow_rules(),
+                "stages": STAGES, "running": bool(self.thread and self.thread.is_alive()), "deployed": self.shadow_rules(), "reviewed": self.reviewed(),
                 "shadow_minutes": SHADOW_SECONDS // 60}
 
     def deploy(self, rule: Rule, reason: str, shadow: bool = True) -> None:
@@ -571,6 +606,25 @@ class Detector:
                                   (live.id, json.dumps({k: getattr(live, k) for k in Rule.__dataclass_fields__}), stamp(time.time()), reason[:300], stage))
         self.rules.append(live)
         self.engine.rules.append(live)
+
+    def keep_reviewed(self, rule: Rule, gap: str, detail: str, written: str) -> None:
+        """A rule that passed its review and waits for a person. Kept in the database, so a restart loses neither the rule nor the review."""
+        with self.store.lock, self.store.db:
+            self.store.db.execute("INSERT OR REPLACE INTO reviewed_rules VALUES (?, ?, ?, ?, ?, ?, 'waiting', NULL)",
+                                  (rule.id, json.dumps({k: getattr(rule, k) for k in Rule.__dataclass_fields__}), gap, detail[:600], written[:200], stamp(time.time())))
+
+    def reviewed(self, ident: str = "") -> Any:
+        """One reviewed rule, or every one that still waits for a person."""
+        with self.store.lock:
+            rows = [dict(r) for r in self.store.db.execute("SELECT * FROM reviewed_rules WHERE id = ?" if ident else
+                                                           "SELECT * FROM reviewed_rules WHERE status = 'waiting' ORDER BY created", (ident,) if ident else ())]
+        for r in rows:
+            r["rule"] = json.loads(r["rule"])
+        return (rows[0] if rows else None) if ident else rows
+
+    def decide_reviewed(self, ident: str, status: str) -> None:
+        with self.store.lock, self.store.db:
+            self.store.db.execute("UPDATE reviewed_rules SET status = ?, decided = ? WHERE id = ? AND status = 'waiting'", (status, stamp(time.time()), ident))
 
     def promote_due(self, now: float | None = None) -> list[str]:
         """Shadow rules whose time is up become active, if none of their shadow alerts was rated a false alarm. Returns those promoted."""
@@ -608,7 +662,14 @@ class Detector:
         return found
 
     def campaign(self, ident: str) -> dict[str, Any] | None:
-        return next((c for c in self.campaigns() if c["id"] == ident), None)
+        """One campaign, however old: the list of campaigns holds only the newest."""
+        return next(iter(self._campaigns("id = ? AND status != 'joined'", ident)), None)
+
+    def senders(self) -> set[str]:
+        """Every address in any campaign."""
+        with self.store.lock:
+            rows = self.store.db.execute("SELECT subjects FROM campaigns WHERE status != 'joined'").fetchall()
+        return {s.split(":", 1)[1] for r in rows for s in json.loads(r["subjects"]) if s.startswith("address:")}
 
     def set_campaign(self, ident: str, status: str | None = None, case: str | None = None) -> None:
         """A case's outcome on its campaign. A closed campaign takes no more alerts: a return is a new campaign."""

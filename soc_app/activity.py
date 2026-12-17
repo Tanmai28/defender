@@ -7,6 +7,7 @@ stored and shown as data.
 
 import json
 import os
+import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
@@ -102,6 +103,26 @@ class Activity:
                 """SELECT a.agent, a.kind, a.text, a.sub_agent, a.time, a.run, a.campaign FROM agent_activity a
                    JOIN (SELECT agent, MAX(number) AS number FROM agent_activity GROUP BY agent) b ON a.number = b.number""")}
         return {r["agent"]: {**r, "last": last.get(r["agent"])} for r in rows}
+
+    def worth(self, title: str, since: str) -> dict[str, Any]:
+        """What a created agent was used for since it joined, against the cases that were worked meanwhile. From the record only."""
+        with self.store.lock:
+            one = dict(self.store.db.execute("SELECT COUNT(DISTINCT NULLIF(campaign, '')) AS cases, COALESCE(SUM(kind = 'tool'), 0) AS tools, "
+                                             "COALESCE(SUM(kind = 'report'), 0) AS reports, COALESCE(SUM(kind = 'error'), 0) AS errors FROM agent_activity "
+                                             "WHERE agent = ? AND time >= ?", (title, since)).fetchone())
+            every = self.store.db.execute("SELECT COUNT(DISTINCT campaign) FROM agent_activity WHERE campaign != '' AND kind = 'took_over' AND time >= ?",
+                                          (since,)).fetchone()[0]
+            try:
+                ends = {r["status"]: r["n"] for r in self.store.db.execute(
+                    "SELECT status, COUNT(*) AS n FROM campaigns WHERE id IN (SELECT campaign FROM agent_activity WHERE agent = ? AND time >= ?) GROUP BY status",
+                    (title, since))}
+            except sqlite3.OperationalError:  # a store without campaigns
+                ends = {}
+        unused = not one["cases"] and every >= 5
+        advice = ("No case has been worked since it joined, so nothing is known yet." if not every else
+                  f"Not used in any of the {every} cases since it joined. Consider removing it." if unused else
+                  f"Used in {one['cases']} of {every} cases since it joined.")
+        return {**one, "all_cases": every, "closed": ends.get("closed", 0), "needs_person": ends.get("needs_person", 0), "advice": advice, "unused": unused}
 
     def handovers(self, size: int = 500) -> list[dict[str, Any]]:
         """How often each agent really gave work to each other agent."""

@@ -4,7 +4,7 @@ import { Icon } from './icons.jsx'
 import { api } from './store.js'
 import { Empty, Question, Result, Sev, Tool, useRunEvents, visits } from './ui.jsx'
 
-const STATUS = { open: 'Open', investigating: 'Agents working', closed: 'Closed', needs_person: 'Needs a person' }
+const STATUS = { open: 'Open', investigating: 'Agents working', closed: 'Closed', needs_person: 'Needs a person', interrupted: 'Interrupted: the SOC was stopped' }
 
 function Follow({ runId }) {
   const run = useRunEvents(runId)
@@ -55,6 +55,10 @@ export function Cases({ runId }) {
     if (on && !window.confirm('Let the agents open a case for every new campaign of high severity or above? Each case is billed. At most 4 an hour, 2 at a time.')) return
     api('cases/auto', { auto: on }).then(load, (e) => setMessage(e.message))
   }
+  const unclear = (on) => {
+    if (on && !window.confirm('Also let the agents take campaigns with an alert that stays not clear for ten minutes, whatever its severity? Each case is billed, within the same limit of 4 an hour.')) return
+    api('cases/auto', { auto: desk.settings.auto, unclear: on }).then(load, (e) => setMessage(e.message))
+  }
   const runs = Object.fromEntries((desk?.cases ?? []).map((c) => [c.campaign, c]))
   return (
     <>
@@ -73,10 +77,11 @@ export function Cases({ runId }) {
             <div className="card-head"><h2>Automatic cases</h2>
               <span className={`status ${desk.settings.auto ? 'done' : 'waiting'}`}><i />{desk.settings.auto ? 'On' : 'Off'}</span></div>
             <p>{desk.settings.auto
-              ? `The agents open a case for every new campaign of ${desk.settings.min_severity} severity or above, at most ${desk.limits.per_hour} an hour.`
+              ? `The agents open a case for every new campaign of ${desk.settings.min_severity} severity or above${desk.settings.unclear ? ', and for alerts that stay not clear for ten minutes' : ''}, at most ${desk.limits.per_hour} an hour.`
               : 'Off: the code playbook still blocks and locks at once, but agents investigate and repair only when you open a case.'}
               {' '}Cases use the live AI models{desk.ai.agents.length ? ` (${desk.ai.agents[0].split('/').at(-1)} on ${desk.ai.host})` : ', which are not set up in .env'}.</p>
             <button className={desk.settings.auto ? 'quiet' : 'primary'} onClick={() => auto(!desk.settings.auto)}>{desk.settings.auto ? 'Turn off' : 'Turn on'}</button>
+            {desk.settings.auto && <>{' '}<button className="quiet" onClick={() => unclear(!desk.settings.unclear)}>{desk.settings.unclear ? 'Leave unclear alerts to people' : 'Also take unclear alerts'}</button></>}
           </section>
           <section className="card">
             <div className="card-head"><h2>Campaigns</h2><a className="text-link" href="#/detection">Detection</a></div>

@@ -39,6 +39,12 @@ from .verify import HEADLESS_AGENT, TOOL_AGENT
 
 HALF_LIFE = 2 * 3600      # seconds in which a risk halves
 ASK_FROM = 35             # points of one unusual thing on an account from which the owner is asked
+ASK_TOTAL = 60            # risk of an account at which several small findings together start the force check too
+OWNER_KNOWS = ("DET-003", "DET-004", "DET-104", "DET-114", "DET-123")  # about a bare address: what a partner, a test or a monitor can do
+ASK_ADDRESSES = 3         # questions about bare addresses waiting at once, at most: asking a person is the exception
+PROVEN_EVERY = 30         # seconds between looking for accounts that proved themselves after a forced re-check
+PROVEN_WITHIN = 24 * 3600
+BROWSER_RISK = 60         # risk of an address from which its browser's next address starts under suspicion too
 ANSWER_WITHIN = 30 * 60   # seconds; after that a check counts as not answered
 HOURS_AFTER = 24 * 3600   # seconds of an account's history before its hours are judged: every hour of the day has had its turn
 HOURS_SIGN_INS = 20       # sign-ins before its hours are judged
@@ -71,6 +77,9 @@ WAVE_BURST = 5            # requests within WAVE_QUIET of each other that make a
 WAVE_QUIET = 30           # seconds of quiet that end a burst
 WAVE_SPREAD = 0.2         # the quiet between bursts varies less than this share of its mean
 SHIELD_AGAIN = 600        # seconds before the same address is raised again for the shield's reports
+# The finding that raises each of these alerts. Its points are already what the alert is about.
+OWN_FINDING = {"DET-101": "unlike_customers", "DET-104": "paced", "DET-105": "slow_spray", "DET-108": "stranger", "DET-109": "shield",
+               "DET-111": "spread_spray", "DET-112": "waves", "DET-113": "relay", "DET-114": "headless", "DET-123": "retries", "DET-124": "stopped"}
 ALERT_POINTS = {"low": 5, "medium": 12, "high": 25, "critical": 40}
 TITLES = {
     "new_address": "Sign-in from a new address", "many_accounts": "One address, several accounts", "two_places": "One account in two places",
@@ -82,6 +91,8 @@ TITLES = {
     "stranger": "Signed in after behaving like an attacker", "shield": "The gateway's shield recognized an attack",
     "spread_spray": "One account failed from many addresses", "relay": "Second step finished elsewhere or late",
     "headless": "A headless or automated browser", "waves": "Sends in timed waves",
+    "same_browser": "The browser of a risky address, at a new address", "adds_up": "Small findings that add up",
+    "not_expected": "The owner said it was not expected",
     "retries": "Retries on a program's schedule", "stopped": "Stopped the moment it was refused",
 }
 STRANGER_TEXT = ("{key} signed in to an account from an address it never used, and before that {why}. Valid credentials in the hands of a "
@@ -207,6 +218,8 @@ class Behavior:
         self.password_ok: dict[str, tuple[float, str, int]] = {}  # account -> (when, address, event) of its latest right password
         self.failed_on: dict[str, deque] = {}            # account -> (when, address, event) of failed sign-ins in SPREAD_WINDOW
         self.spread_told: dict[str, float] = {}
+        self.browsers: dict[str, set[str]] = {}          # client id -> the addresses it was seen at
+        self.proven_at = 0.0
         state.prepare(store)
         with store.lock, store.db:
             store.db.executescript("""
@@ -214,6 +227,7 @@ class Behavior:
                     number INTEGER PRIMARY KEY, time TEXT NOT NULL, at REAL NOT NULL, entity TEXT NOT NULL, kind TEXT NOT NULL, points INTEGER NOT NULL,
                     detail TEXT, event INTEGER, username TEXT, address TEXT);
                 CREATE INDEX IF NOT EXISTS anomalies_entity ON anomalies (entity, number);
+                CREATE INDEX IF NOT EXISTS anomalies_at ON anomalies (at);
                 CREATE TABLE IF NOT EXISTS checks (
                     number INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, created TEXT NOT NULL, at REAL NOT NULL, username TEXT, address TEXT,
                     question TEXT NOT NULL, context TEXT NOT NULL, asked_of TEXT NOT NULL, status TEXT NOT NULL, answer TEXT, decided TEXT,
@@ -248,6 +262,7 @@ class Behavior:
                 self.silences()
                 self.alerts()
                 self.expire()
+                self.proven()
             except Exception:  # noqa: BLE001  the next round tries again from the same event
                 self.errors += 1
             self.stopped.wait(self.every)
@@ -300,8 +315,9 @@ class Behavior:
             client = self.clients.setdefault(address, Client(first=e["time"])) if address else None
             if client is not None:
                 client.last, client.events, client.at = e["time"], client.events + 1, moment
-                if e.get("client_id") and len(client.ids) < 5:
-                    client.ids.add(str(e["client_id"])[:40])
+                if e.get("client_id") and len(client.ids) < 5 and (browser := str(e["client_id"])[:40]) not in client.ids:
+                    client.ids.add(browser)
+                    self._browser(browser, address, client, e, quiet)
             if kind == "request" and e["component"] == "gateway" and client is not None:
                 client.window.append(moment)
                 while client.window and client.window[0] < moment - 60:
@@ -403,6 +419,21 @@ class Behavior:
                 user.actions[kind] += 1
             elif kind == "debug_page_viewed" and address and not quiet:
                 self.raise_(address, "rare_page", 20, f"{address} opened the diagnostics page. No customer journey leads there.", e)
+
+    def _browser(self, browser: str, address: str, client: Client, e: dict[str, Any], quiet: bool) -> None:
+        """One browser (the gateway's client id) at several addresses. An attacker who changes address does not start with a clean record:
+        when the browser's earlier address is risky, and no customer uses this browser, the new address starts with some of that risk."""
+        if browser not in self.browsers and len(self.browsers) >= 5000:
+            self.browsers.pop(next(iter(self.browsers)))
+        places = self.browsers.setdefault(browser, set())
+        earlier = [a for a in places if a != address]
+        if len(places) < 50:
+            places.add(address)
+        if quiet or client.users or not earlier or any(self.clients[a].users for a in earlier if a in self.clients):
+            return
+        worst = max(earlier, key=self.risk)
+        if self.risk(worst) >= BROWSER_RISK:
+            self.raise_(address, "same_browser", 20, f"The browser seen at {address} was at {worst} before, which has a risk of {round(self.risk(worst))}.", e)
 
     def _customers_send(self, what: str, address: str) -> None:
         if what in self.shapes or len(self.shapes) < 2000:
@@ -625,7 +656,7 @@ class Behavior:
             self._in_code(STRANGER_RULE, "username", name, e, [e["id"]], 1, STRANGER_TEXT.replace("{why}", doubt))
         known = set(user.addresses) | set(self.trusted.get(name, []))
         if user.sign_ins >= 3 and address not in known:
-            usual = ", ".join(a for a, _ in user.addresses.most_common(2))
+            usual = ", ".join(a for a, _ in user.addresses.most_common(2)) or "addresses that behaved like attackers"
             self.raise_(name, "new_address", 35, f"{name} signed in from {address}. All {user.sign_ins} earlier sign-ins came from {usual}.", e, name, address)
         others = {u for t, u in client.recent if t >= moment - 600 and u != name}
         if others:
@@ -679,12 +710,27 @@ class Behavior:
             self.add_risk(address, points // 2)
         if username and points >= ASK_FROM and kind != "alert":
             self.todo.append((username, address, detail, kind))
+        elif username and entity == username and (total := self.risk(username)) >= ASK_TOTAL:
+            self.todo.append((username, address, f"Several findings about {username} add up to a risk of {round(total)}. The latest: {detail}", "adds_up"))
 
     # --- Risk that adds up over a long window ---
 
     def risk(self, name: str) -> float:
         points, at = self.risks.get(name, (0.0, 0.0))
         return min(100.0, points * 0.5 ** ((time.time() - at) / HALF_LIFE)) if points else 0.0
+
+    def risk_from_elsewhere(self, name: str, alert: dict[str, Any]) -> float:
+        """The risk of a name without what the finding behind this alert added to it: a cause must not count twice."""
+        now, total = time.time(), 0.0
+        own, seen = OWN_FINDING.get(alert["rule"]), set(alert.get("evidence") or [])
+        for r in state.rows(self.store, "SELECT entity, kind, points, at, event, detail FROM anomalies WHERE at > ? AND (entity = ? OR address = ?)",
+                            now - 6 * HALF_LIFE, name, name):
+            if r["kind"] == own or r["event"] in seen or r["kind"] == "alert" and (r["detail"] or "").startswith(f"{alert['id']} "):
+                continue
+            if r["entity"] != name and r["kind"] == "alert":
+                continue
+            total += (r["points"] if r["entity"] == name else r["points"] // 2) * 0.5 ** ((now - r["at"]) / HALF_LIFE)
+        return min(self.risk(name), total)
 
     def add_risk(self, name: str, points: float, factor: float = 1.0) -> None:
         now = time.time()
@@ -754,13 +800,15 @@ class Behavior:
         why = f"{a['id']} {a['name']}: the Verifier rates it {verdict['confidence']} of 100, not clear either way."
         if account and account in self.users:
             self.force_check(account, clients[0] if clients else "", why, "alert", a["id"], a.get("campaign") or "")
-        else:  # an address alone: nobody's account to re-check, so only the question
+        elif a["rule"] in OWNER_KNOWS:  # an address alone, doing what a test or a partner can do: the owner may know it
             self._ask_only(clients[0] if clients else "", why, a["id"], a.get("campaign") or "")
 
     def _ask_only(self, address: str, why: str, alert: str, campaign: str) -> None:
         if not address or state.rows(self.store, "SELECT 1 FROM checks WHERE address = ? AND username = '' AND (status = 'waiting' OR at > ?)",
                                      address, time.time() - ANSWER_WITHIN):
             return
+        if state.rows(self.store, "SELECT COUNT(*) AS n FROM checks WHERE username = '' AND status = 'waiting'")[0]["n"] >= ASK_ADDRESSES:
+            return  # the Verifier keeps judging the alert; a person is not asked about every address
         client = self.clients.get(address)
         context = {"why": why, "kind": TITLES["alert"], "usual_addresses": [], "sign_ins_before": sum(client.users.values()) if client else 0,
                    "risk": round(self.risk(address))}
@@ -805,7 +853,7 @@ class Behavior:
                     done.append("The extra sign-in step could not be lifted; do it on the Response page.")
         else:
             for name in filter(None, (username, address)):
-                self.add_risk(name, 50)
+                self.raise_(name, "not_expected", 50, f"{ident}: the application's owner said the activity was not expected.")
             if self.responder is not None:
                 reason = f"{ident}: the application's owner said this was not expected"
                 steps = ([("disable_account", username), ("reset_credentials", username)] if username in self.users else []) + \
@@ -831,8 +879,43 @@ class Behavior:
 
     def expire(self) -> None:
         with self.store.lock, self.store.db:
-            self.store.db.execute("UPDATE checks SET status = 'expired', decided = ?, outcome = 'Nobody answered in time. The alert stays as it was.' "
+            self.store.db.execute("UPDATE checks SET status = 'expired', decided = ?, outcome = CASE WHEN forced = 'done' THEN "
+                                  "'Nobody answered. The account keeps the second sign-in step, which a stolen password alone does not pass.' ELSE "
+                                  "'Nobody answered in time. The Verifier keeps judging the alert as evidence arrives.' END "
                                   "WHERE status = 'waiting' AND at < ?", (state.stamp(), time.time() - ANSWER_WITHIN))
+
+    def proven(self, now: float | None = None) -> list[str]:
+        """Accounts that proved themselves: after the forced re-check, the very address in question signed in again and passed the second
+        step, which the owner's device alone can do. The question is settled and the extra step is lifted. Not when the code may have been
+        relayed or guessed, not from an address in an attack, and never after a person said the activity was not expected."""
+        now = time.time() if now is None else now
+        if self.responder is None or now - self.proven_at < PROVEN_EVERY:
+            return []
+        self.proven_at = now
+        done = []
+        for c in state.rows(self.store, "SELECT * FROM checks WHERE forced = 'done' AND answer IS NULL AND status IN ('waiting', 'expired') AND at > ? "
+                            "AND username != '' AND address != '' ORDER BY number", now - PROVEN_WITHIN):
+            name, address = c["username"], c["address"]
+            signed = state.rows(self.store, "SELECT time FROM events WHERE client_address = ? AND kind = 'login_success' AND username = ? AND time > ? "
+                                "AND json_extract(data, '$.second_step') = 1 LIMIT 1", address, name, c["created"])  # a password alone proves nothing
+            if not signed or self.detector is not None and address in self.detector.senders():
+                continue
+            if state.rows(self.store, "SELECT 1 FROM anomalies WHERE entity = ? AND kind IN ('relay', 'second_step', 'stranger', 'not_expected') AND at > ? LIMIT 1",
+                          name, c["at"] - 3600) or state.rows(self.store, "SELECT 1 FROM checks WHERE username = ? AND answer = 'not expected' AND at > ? LIMIT 1",
+                                                              name, now - PROVEN_WITHIN):
+                continue
+            try:
+                self.responder.controls.call("portal", "clear_recheck", {"user": name, "reason": f"{c['id']}: passed the second step from the address in question"})
+            except Exception:  # noqa: BLE001  tried again at the next round
+                continue
+            text = f"{name} signed in again from {address} and passed the second step, so it was the owner. The extra step was lifted."
+            self.responder._record("soc behavior", "clear_recheck", name, {}, f"{c['id']}: the account proved itself", "not needed", "done", text,
+                                   c["campaign"], c["alert"])
+            with self.store.lock, self.store.db:
+                self.store.db.execute("UPDATE checks SET status = 'proven', decided = ?, outcome = ? WHERE id = ?", (state.stamp(now), text, c["id"]))
+            self.add_risk(name, 0, 0.3)
+            done.append(c["id"])
+        return done
 
     # --- Reading ---
 
@@ -875,6 +958,9 @@ class Behavior:
                         "kind": "in an attack campaign" if a in campaign else "customer" if len(c.users) == 1 and not c.tried.keys() - c.users.keys()
                         else "unknown"} for a, c in self.clients.items() if a]
             peak = self.customer_peak()
+            browsers = [{"browser": b, "addresses": sorted(p, key=lambda a: -self.risk(a))[:6], "count": len(p), "risk": round(max(map(self.risk, p))),
+                         "customer": any(self.clients[a].users for a in p if a in self.clients),
+                         "in_attack": any(a in campaign for a in p)} for b, p in self.browsers.items() if len(p) > 1]
         anomalies = state.rows(self.store, "SELECT * FROM anomalies WHERE kind != 'alert' ORDER BY number DESC LIMIT 120")
         for r in anomalies:
             r["title"] = TITLES.get(r["kind"], r["kind"])
@@ -883,7 +969,8 @@ class Behavior:
             r["context"] = json.loads(r["context"])
         return {"ready": self.ready, "users": sorted(users, key=lambda u: (-u["risk"], u["name"])),
                 "clients": sorted(clients, key=lambda c: (-c["risk"], -c["events"]))[:200], "anomalies": anomalies,
+                "browsers": sorted(browsers, key=lambda b: (b["customer"], -b["risk"], -b["count"]))[:40],
                 "checks": checks, "waiting": sum(c["status"] == "waiting" for c in checks),
                 "baseline": {"customer_peak_per_minute": peak, "accounts": len(self.users), "addresses": len(self.clients),
-                             "half_life_minutes": HALF_LIFE // 60, "ask_from": ASK_FROM},
+                             "half_life_minutes": HALF_LIFE // 60, "ask_from": ASK_FROM, "ask_total": ASK_TOTAL},
                 "running": bool(self.thread and self.thread.is_alive()), "errors": self.errors, "checked_up_to": self.last}

@@ -315,6 +315,24 @@ class PracticeScoring(Brain):
             self.assertEqual((scored["score"]["truth_actions"], scored["score"]["caught"]), (1, 1))
             self.assertNotEqual(self.arena.overview()["running"], running)  # the next round began
 
+    def test_a_round_cut_off_by_a_restart_is_ended_and_scored_at_the_next_start(self):
+        import tempfile
+        from pathlib import Path
+        from infra.practice_rounds import PracticeRounds
+        with tempfile.TemporaryDirectory() as folder:
+            start = time.time()
+            PracticeRounds(self.arena, Path(folder), settle=0).step(start)
+            left = self.arena.overview()["running"]
+            self.ask("GET", "/admin-backup/")
+            line = {"time": iso(time.time()), "action": "p-1", "stage": "reconnaissance", "technique": "T1595.003", "source_address": ATTACKER,
+                    "target": "GET /admin-backup/", "result": "success"}
+            (Path(folder) / "actions-1.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+            self.think()
+            PracticeRounds(self.arena, Path(folder), settle=0).step()  # the application starts again: nothing in memory
+            rounds = {r["id"]: r for r in self.arena.overview()["rounds"]}
+            self.assertEqual((rounds[left]["status"], rounds[left]["score"]["caught"]), ("scored", 1))
+            self.assertNotIn(self.arena.overview()["running"], (None, left))  # and the next round began
+
     def test_a_persons_round_comes_first(self):
         import tempfile
         from pathlib import Path

@@ -173,7 +173,7 @@ function Timeline({ campaign }) {
 }
 
 export function Trajectory({ campaign: asked }) {
-  const [data, error] = useLive('trajectory', 3000)
+  const [data, error] = useLive(asked ? `trajectory?campaign=${asked}` : 'trajectory', 3000)
   const [step, setStep] = useState(null)
   const [saved, setSaved] = useState('')
   if (error) return <p role="alert">{error}</p>
@@ -181,6 +181,7 @@ export function Trajectory({ campaign: asked }) {
   if (!data.enabled) return <><header className="page-head"><h1>Attack Trajectory</h1></header><Off what="The attack trajectory" /></>
   const c = data.campaigns.find((x) => x.id === asked) ?? data.campaigns.find((x) => x.active) ?? data.campaigns[0]
   const a = data.accuracy
+  const stopped = c?.senders.all_refused
   return (
     <>
       <header className="page-head">
@@ -190,18 +191,18 @@ export function Trajectory({ campaign: asked }) {
           and closes that door before the attacker tries it. Each prediction is later checked against what really happened.</p>
       </header>
       <Stats items={[
-        ['Campaigns followed', num(data.campaigns.length), `${data.campaigns.filter((x) => x.active).length} active now`],
+        ['Campaigns followed', num(data.followed), `${num(data.moving)} moved in the last 30 minutes`],
         ['Predictions checked', num(a.checked), 'against the attacker\'s real next step'],
         ['First choice right', a.checked ? `${a.first_choice_right}/${a.checked}` : '–', a.checked ? pct(100 * a.first_choice_right / a.checked) : 'no attack has moved on yet'],
         ['In the top three', a.checked ? `${a.in_top_three}/${a.checked}` : '–', a.checked ? pct(100 * a.in_top_three / a.checked) : ''],
-        ['Warning time', span(a.median_lead_seconds), 'median, prediction to the step'],
+        ['Warning time', span(a.median_lead_seconds), 'median, from the prediction to the attacker\'s request'],
         ['Learned from', num(data.learned_from.campaigns), `campaigns, ${num(data.learned_from.transitions)} step-to-step moves`],
       ]} />
       {data.campaigns.length > 0 && (
         <nav className="picker" aria-label="Campaign">
           {data.campaigns.map((x) => (
             <a key={x.id} href={`#/trajectory/${x.id}`} aria-current={x.id === c?.id ? 'true' : undefined}>
-              <b className="mono">{x.id}</b><Sev value={x.severity} /><small>{x.active ? 'active' : x.status} · {x.seen.length} steps</small>
+              <b className="mono">{x.id}</b><Sev value={x.severity} /><small>{x.senders.all_refused ? 'blocked' : x.active ? 'active' : words(x.status)} · {x.seen.length} steps</small>
             </a>
           ))}
         </nav>
@@ -212,6 +213,14 @@ export function Trajectory({ campaign: asked }) {
           <small>{c ? `${day(c.first_time)} to ${clock(c.last_time)} UTC · ${c.subjects.filter((s) => !s.startsWith('id:')).map((s) => s.split(':').slice(1).join(':')).join(', ')}` : 'no campaign yet: the doors as they stand now'}</small>
         </div>
         <PathMap graph={data.graph} campaign={c} step={step} setStep={setStep} />
+        {stopped && <p><span className="chip good"><Icon name="lock" size={13} />Stopped at the gateway</span> Every address of this attack is refused now: {c.senders.refused.slice(0, 6).join(', ')}.</p>}
+        {c?.others.length > 0 && (
+          <div className="detail">
+            <h3>Also seen, but no step of this map</h3>
+            <p className="note">These say how the sender behaves, not which step it took. Nothing is predicted from them.</p>
+            <ul className="reasons">{c.others.map((o) => <li key={o.id}><b>{o.rule} {o.name}</b> <Sev value={o.severity} /> {clock(o.first_time)}{o.hits > 1 ? `, ${num(o.hits)} times` : ''}</li>)}</ul>
+          </div>
+        )}
         {step ? <StepDetail graph={data.graph} campaign={c} id={step} /> : <p className="note">Choose a step to see what it needs, what watches it and how it is closed.</p>}
         {c && (
           <div className="controls">
@@ -224,7 +233,7 @@ export function Trajectory({ campaign: asked }) {
       {c && (
         <div className="cols">
           <section className="card">
-            <div className="card-head"><h2><Icon name="predict" />What comes next</h2><small>closed in advance from {pct(100 * data.harden_from)}</small></div>
+            <div className="card-head"><h2><Icon name="predict" />{stopped ? 'What would come next from another address' : 'What comes next'}</h2><small>closed in advance from {pct(100 * data.harden_from)}</small></div>
             {c.next.length ? (
               <>
                 <Rows rows={c.next.map((n) => ({ label: n.title, sub: n.stage_label, value: Math.round(100 * n.probability), note: n.basis }))} max={100} unit="%" />
@@ -236,18 +245,19 @@ export function Trajectory({ campaign: asked }) {
                   ))}
                 </ul>
               </>
-            ) : <Empty>{c.status === 'closed' ? 'The case is closed.' : 'No step is open to this attacker now.'}</Empty>}
+            ) : <Empty>{c.status === 'closed' ? 'The case is closed.' : c.seen.length ? 'No step is open to this attacker now.' : 'No step of the map was seen yet, so nothing is predicted.'}</Empty>}
           </section>
           <section className="card">
             <div className="card-head"><h2><Icon name="lock" />Doors closed to this attacker</h2></div>
+            {c.senders.refused.length > 0 && <p><b>The gateway itself.</b> It refuses {c.senders.refused.slice(0, 6).join(', ')}{c.senders.free.length > 0 && `. Still let in: ${c.senders.free.slice(0, 6).join(', ')}`}.</p>}
             {c.closed_off.length
               ? <ul className="reasons">{c.closed_off.map((x) => <li key={x.step}><b>{x.title}.</b> {x.why}</li>)}</ul>
-              : <Empty>No door is closed yet. The SOC closes a door when the Verifier rates the campaign as a real attack.</Empty>}
+              : c.senders.refused.length === 0 && <Empty>No door is closed yet. The SOC closes a door when the Verifier rates the campaign as a real attack.</Empty>}
           </section>
         </div>
       )}
       <section className="card">
-        <div className="card-head"><h2>Stopped at a closed door</h2><small>counted from the infrastructure's own logs after each door closed</small></div>
+        <div className="card-head"><h2>Stopped at a closed door</h2><small>what the campaign's own addresses ran into after each door closed</small></div>
         {data.prevented.length ? (
           <div className="table-wrap" tabIndex={0} role="region" aria-label="Stopped at a closed door">
             <table>
@@ -265,11 +275,12 @@ export function Trajectory({ campaign: asked }) {
         ) : <Empty>Nothing yet. A row appears here when the SOC closes a predicted step and the infrastructure then refuses attempts at it.</Empty>}
       </section>
       <section className="card">
-        <div className="card-head"><h2>Routes to the customers' records</h2><small>{data.routes.filter((r) => r.open).length} of {data.routes.length} open now</small></div>
+        <div className="card-head"><h2>Routes through the map, by goal</h2><small>{data.routes.filter((r) => r.open).length} of {data.routes.length} open now</small></div>
         <ul className="routes">
           {data.routes.map((r, i) => (
             <li key={i} className={r.open ? 'open' : 'shut'}>
               <span className={`chip ${r.open ? 'bad' : 'good'}`}><Icon name={r.open ? 'attack' : 'lock'} size={13} />{r.open ? 'Open' : 'Closed'}</span>
+              <b>{r.goal}</b>
               <ol>{r.steps.map((s) => <li key={s.id} className={s.closed ? 'closed' : ''}>{s.title}</li>)}</ol>
               {!r.open && <small>closed at: {r.closed_at}</small>}
             </li>

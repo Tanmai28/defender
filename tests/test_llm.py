@@ -155,6 +155,15 @@ class WhichProvider(unittest.TestCase):
         self.assertEqual([m.client.api.max_retries for m in found], [0, 3, 3])  # only the last of a role tries again
         self.assertEqual({m.max_tokens for m in found}, {32000})
 
+    def test_lookups_use_their_own_model_first_and_the_agents_models_stand_behind_it(self):
+        env = {"LLM_BASE_URL": "https://api.anthropic.com", "LLM_API_KEY": "not-a-real-key", "LLM_MODELS": "one,two", "LLM_LOOKUP_MODELS": ""}
+        with unittest.mock.patch.object(llm, "load_env", lambda: None):
+            with unittest.mock.patch.dict("os.environ", env):
+                self.assertEqual([m.name for m in llm.models("lookup")], ["one", "two"])  # not set: the agents' own
+                self.assertEqual(llm.provider()["lookup"], [])
+            with unittest.mock.patch.dict("os.environ", {**env, "LLM_LOOKUP_MODELS": "small"}):
+                self.assertEqual([m.name for m in llm.models("lookup")], ["small", "one", "two"])
+
     def test_any_other_address_is_an_openai_compatible_provider(self):
         found = self.models("https://gateway.example.com/v1")
         self.assertTrue(all(type(m.client).__module__.startswith("openai") for m in found))
