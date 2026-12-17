@@ -5,6 +5,16 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Pushed: the project to its GitHub repository
+- **What:** the project's commits were pushed to the `main` branch of the team's GitHub repository, at the user's request. That
+  branch held one commit, the application as of 2026-12-16, with the same files as this project's baseline except that its
+  `.gitignore` did not keep `.env` out. It was joined to this history as a parent (a merge that keeps this project's files), so
+  the push needed no force and nothing on GitHub was overwritten.
+- **Why:** the user asked for the code to be on GitHub. Until now every change was kept local, as the user had asked before.
+- **Files:** none changed; `CHANGELOG.md` for this entry.
+- **How checked:** before pushing, every commit was searched for `.env`, key files, `local/`, `runs/` and the database, and for
+  strings shaped like API keys or private keys: none found. After pushing, GitHub's `main` was compared with the local commit.
+
 ### Moved: the fixes to make now have their own file
 - **What:** `FIXES.md` holds every finding of the page-by-page review (eleven pages and the list across the application), what has
   to be true before the application is an agentic SOC, what cannot be promised, and the suggested order. `PLAN.md` points to it
