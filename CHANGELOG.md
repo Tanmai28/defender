@@ -5,6 +5,14 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Moved: the fixes to make now have their own file
+- **What:** `FIXES.md` holds every finding of the page-by-page review (eleven pages and the list across the application), what has
+  to be true before the application is an agentic SOC, what cannot be promised, and the suggested order. `PLAN.md` points to it
+  instead of holding the list. `AGENTS.md` lists the file.
+- **Why:** the user asked for all the fixes to be kept in one file in the project and committed.
+- **Files:** `FIXES.md` (new), `PLAN.md`, `AGENTS.md`.
+- **How checked:** the findings were moved unchanged; the file was read through after writing. No code changed, no test run.
+
 ### Recorded: the review of every other page
 - **What:** `PLAN.md`, section "Review, page by page", now lists what is wrong on Users and Entities, Response, Cases, Agents,
   Business Resilience, Evaluation, Detection, Observability and the Command Center, and a closing list of what stands between the

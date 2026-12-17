@@ -67,6 +67,7 @@ repository that must never be committed to.
 | `SOC_DEFINITION.md` | What a SOC is, for people |
 | `charter.yaml` | The same definition for the factory: phases, capabilities, allowed tools, separated duties |
 | `PLAN.md` | The agreed plan, its phases and what is done |
+| `FIXES.md` | Every fix the page-by-page review found, marked or waiting for the user's word, and the order to make them |
 | `ATTACKER_CONTRACT.md` | Scope, rules of engagement and the ground-truth log for the teammate's attacker |
 | `soc_factory/factory.py` | Factory agents and the retry loop |
 | `soc_factory/orchestrator.py` | The Orchestrator: assigns work to the main agents. No tools |
