@@ -178,7 +178,7 @@ class RealCase(Cases):
         self.assertEqual([a for a, _ in self.answers], ["deploy_detection_rule", "record_lesson"])
         self.assertTrue(all("always need a person" in why for _, why in self.answers))
         deployed = next(r for r in self.detector.rules if r.name == RULE)
-        self.assertEqual(deployed.status, "active")
+        self.assertEqual(deployed.status, "shadow")  # proven on live traffic first; it becomes active by itself after SHADOW_SECONDS
         actions = self.responder.overview()["actions"]
         block = next(a for a in actions if a["action"] == "block_indicator" and a["actor"] == "Network Protector (Containment Lead)")
         self.assertEqual((block["approved_by"], block["campaign"]), ("plan", campaign))

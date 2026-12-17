@@ -82,8 +82,12 @@ def main() -> None:
                                   refused=lambda address, reason: server.record("collector_refused", address, reason=reason))
         except OSError:
             raise SystemExit(f"Port {settings.ports['collector']} for the log collector is in use, perhaps by an earlier start.")
-        app.attach(collector.store, collector, Controls(settings.ports, settings.secrets["control"]), ROOT / "runs" / "real_cases")
+        app.attach(collector.store, collector, Controls(settings.ports, settings.secrets["control"]), ROOT / "runs" / "real_cases",
+                   tuple(settings.decoy_ports))
         app.telemetry.start()
+        if not args.no_infra and not args.no_attacks:  # the practice attackers' rounds, scored by themselves outside the SOC
+            from infra.practice_rounds import PracticeRounds
+            PracticeRounds(app.telemetry.arena, settings.state / "practice").start()
 
     infra = None
     if not args.no_infra:

@@ -38,6 +38,9 @@ SCRIPT_TYPES = {".php", ".phtml", ".jsp", ".jspx", ".asp", ".aspx", ".py", ".sh"
 MAX_UPLOAD = 256_000
 LOCKOUT = (5, 15 * 60)  # failed sign-ins, and the minutes they count over and lock for
 DECOYS = ("/admin-backup", "/old-portal", "/.env", "/.git", "/backup.zip", "/wp-admin")
+DECOY_PATH = re.compile(r"/[A-Za-z0-9._\-/]{1,60}")  # a path the SOC may plant as a decoy (plant_decoy)
+ROUTES = ("/", "/robots.txt", "/login", "/second-step", "/logout", "/account", "/upload", "/debug", "/help")
+MAX_PLANTED = 20
 DECOY_USER = "qa.tester"
 WEAK_USER = "j.doe"
 
@@ -51,6 +54,22 @@ WEAKNESSES: dict[str, tuple[str, str, Any]] = {
     "W-WEAK-PASSWORD": (f"Staff account {WEAK_USER} has a common password.", "weak_password_reset", True),
 }
 OPEN = {setting: (not value if isinstance(value, bool) else None) for _, setting, value in WEAKNESSES.values()}
+# For the self-test: passwords so common that a staff account must never have one. Checked by hashing, never stored elsewhere.
+COMMON_PASSWORDS = ("Welcome123!", "Password1", "Winter2026!", "Summer2026!", "Company2026", "Qwerty123!")
+# What a real secret looks like in a file. Findings carry a short fingerprint of the value, never the value.
+SECRET_PATTERNS = (("cloud access key", re.compile(rb"AKIA[0-9A-Z]{16}")), ("private key", re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+                   ("password or key in a setting", re.compile(rb"(?i)(api[_-]?key|secret|passw(or)?d|token)\s*[:=]\s*['\"]?([^\s'\"<>]{12,})")))
+
+
+def check_upload(options: dict[str, Any], given: str, size: int) -> tuple[str, str]:
+    """The name an upload is stored under and why it is refused (empty: it is not), under the Portal's current settings. The upload
+    form and the self-test both use it, so the self-test proves the very check that customers' uploads go through."""
+    suffix = Path(given.replace("\\", "/")).suffix.lower()
+    refuse = "too large" if size > MAX_UPLOAD else "file type not allowed" if options["upload_type_check"] and suffix not in SAFE_TYPES else ""
+    if options["upload_name_check"]:
+        given = Path(given.replace("\\", "/")).name  # the folder part is dropped: the file stays in the upload folder
+        refuse = refuse or ("file name not allowed" if not re.fullmatch(r"[\w.-]{1,80}", given) else "")
+    return given, refuse
 
 
 # Browsers run only the approved script. If an attacker changes it, the integrity check stops it from running.
@@ -111,7 +130,7 @@ class Requests(Handler):
             return self.page(403, "Refused", "Requests must come through the company gateway.")
         if self.server.options["isolated"]:
             return self.page(503, "Unavailable", "This service is temporarily unavailable.")
-        if any(path == d or path.startswith(d + "/") for d in DECOYS):
+        if any(path == d or path.startswith(d + "/") for d in DECOYS) or path in self.server.options.get("planted_decoys", []):
             return self.decoy(path)
         route = {"/": self.home, "/robots.txt": self.robots, "/login": self.login, "/second-step": self.second_step, "/logout": self.logout,
                  "/account": self.account, "/upload": self.upload, "/debug": self.debug, "/help": self.help}.get(path)
@@ -283,11 +302,10 @@ class Requests(Handler):
         options, portal = self.server.options, self.server
         given = (filename or "")[:200]
         suffix = Path(given.replace("\\", "/")).suffix.lower()
-        refuse = ("no file" if not filename or data is None else "too large" if len(data) > MAX_UPLOAD
-                  else "file type not allowed" if options["upload_type_check"] and suffix not in SAFE_TYPES else "")
-        if options["upload_name_check"]:
-            given = Path(given.replace("\\", "/")).name
-            refuse = refuse or ("file name not allowed" if not re.fullmatch(r"[\w.-]{1,80}", given) else "")
+        if not filename or data is None:
+            refuse = "no file"
+        else:
+            given, refuse = check_upload(options, given, len(data))
         place = (portal.uploads / given.replace("\\", "/")).resolve() if given and not refuse else None
         # The planted weakness lets a name reach the Portal's served files. It can never reach anything else.
         if place and not any(place.is_relative_to(f.resolve()) and place != f.resolve() for f in (portal.uploads, portal.site)):
@@ -382,6 +400,10 @@ class Requests(Handler):
         if self.command != "POST":
             return self.send_json({"error": "Not found."}, 404)
         body = self.json_body()
+        if action == "self_test":  # read-only: nothing changes, so nothing is logged as a change
+            return self.send_json({"tests": self.self_test()})
+        if action == "scan_secrets":
+            return self.send_json({"findings": self.scan_secrets()})
         user, reason = str(body.get("user", "")), str(body.get("reason", ""))[:300]
         with portal.lock:
             if action == "close_weakness":
@@ -419,6 +441,19 @@ class Requests(Handler):
             elif action in ("isolate", "reconnect"):
                 portal.options["isolated"] = action == "isolate"
                 done = "portal"
+            elif action in ("plant_decoy", "remove_decoy"):
+                # One more path answered as a decoy. Only a plain path that is none of the Portal's own pages or folders, at most
+                # MAX_PLANTED of them: a decoy never hides a real page.
+                path = str(body.get("path", ""))
+                planted = portal.options.setdefault("planted_decoys", [])
+                if action == "remove_decoy":
+                    if path in planted:
+                        planted.remove(path)
+                elif not DECOY_PATH.fullmatch(path) or ".." in path or path in ROUTES or path.startswith(("/static/", "/uploads/", "/_control")) or len(planted) >= MAX_PLANTED:
+                    raise ValueError
+                elif path not in planted:
+                    planted.append(path)
+                done = path
             elif action == "quarantine":
                 done = self.quarantine(str(body.get("path", "")))
             elif action == "rebuild":
@@ -434,6 +469,57 @@ class Requests(Handler):
             portal.save()
         portal.log("control", action=action, target=done if isinstance(done, str) else "site", reason=reason)
         self.send_json({"ok": True, "action": action, "result": done})
+
+    def self_test(self) -> dict[str, dict[str, Any]]:
+        """For the SOC's self-scan: for each planted weak point, whether the Portal's own code still lets it through right now. Each test
+        runs the same check that real requests go through, with a harmless made-up input, and changes nothing."""
+        portal = self.server
+        with portal.lock:
+            options = dict(portal.options)
+            staff = {n: (u["salt"], u["hash"]) for n, u in portal.users.items() if u["role"] == "staff"}
+        _, script = check_upload(options, "self-test.php", 10)
+        stored, _ = check_upload(options, "../site/self-test.txt", 10)
+        cache = portal.__dict__.setdefault("common_cache", {})  # hashing is slow on purpose; a password that did not change is not hashed again
+        weak = []
+        for name, (salt, digest) in staff.items():
+            if (name, digest) not in cache:
+                cache[(name, digest)] = any(hash_password(p, salt)[1] == digest for p in COMMON_PASSWORDS)
+            if cache[(name, digest)]:
+                weak.append(name)
+        return {
+            "W-UPLOAD-TYPE": {"open": not script, "proof": "a .php upload would be stored" if not script else f"a .php upload is refused: {script}"},
+            "W-UPLOAD-NAME": {"open": "/" in stored, "proof": f"the name ../site/self-test.txt would be stored as {stored}"},
+            "W-DEBUG-PAGE": {"open": bool(options["debug_page"]), "proof": "/debug answers with the service password" if options["debug_page"]
+                             else "/debug answers 404"},
+            "W-NO-LOCKOUT": {"open": not options["lockout"], "proof": f"{LOCKOUT[0]} failed sign-ins lock an account" if options["lockout"]
+                             else "failed sign-ins are never limited"},
+            "W-NO-SECOND-STEP": {"open": not options["second_step"], "proof": "sign-in asks for a code from the sign-in app" if options["second_step"]
+                                 else "a password alone signs in"},
+            "W-WEAK-PASSWORD": {"open": bool(weak), "proof": f"staff account(s) {', '.join(sorted(weak))} use a common password" if weak
+                                else f"no staff account uses one of {len(COMMON_PASSWORDS)} common passwords"},
+        }
+
+    def scan_secrets(self) -> list[dict[str, Any]]:
+        """For the SOC's self-scan: real secrets in the files the Portal serves (its own files and uploads). Each finding names the file,
+        the kind of secret and a short fingerprint. The value itself never leaves the Portal."""
+        portal, found = self.server, []
+        live = portal.credential.encode()
+        for area, folder in (("site", portal.site), ("uploads", portal.uploads)):
+            for name in sorted(snapshot(folder))[:2000]:
+                try:
+                    data = (folder / name).read_bytes()[:MAX_UPLOAD]
+                except OSError:
+                    continue
+                hits = [("the Records API service password", live)] if live in data else []
+                for kind, pattern in SECRET_PATTERNS:
+                    for m in pattern.finditer(data):
+                        value = m.group(m.lastindex or 0) if m.lastindex else m.group(0)
+                        if value != live:
+                            hits.append((kind, value))
+                for kind, value in hits[:5]:
+                    found.append({"file": f"{area}/{name}", "kind": kind, "fingerprint": hashlib.sha256(value).hexdigest()[:10],
+                                  "live_service_password": value == live})
+        return found
 
     def reset_password(self, name: str) -> None:
         user = self.server.users[name]
@@ -477,7 +563,8 @@ class Requests(Handler):
                     "rechecking": sorted(n for n, u in portal.users.items() if u.get("step_up")),
                     "locked_for_a_while": sorted(n for n, u in portal.users.items() if not u.get("locked") and u.get("locked_until", 0) > time.time()),
                     "sessions": len(portal.sessions), "sessions_by_user": dict(by_user), "site": compare(snapshot(portal.site), snapshot(KNOWN_GOOD)),
-                    "uploads": snapshot(portal.uploads), "service_credential": hashlib.sha256(portal.credential.encode()).hexdigest()[:10]}
+                    "uploads": snapshot(portal.uploads), "planted_decoys": list(portal.options.get("planted_decoys", [])),
+                    "service_credential": hashlib.sha256(portal.credential.encode()).hexdigest()[:10]}
 
 
 def make(settings: Settings) -> Portal:

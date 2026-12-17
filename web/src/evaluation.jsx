@@ -193,6 +193,24 @@ function Dataset() {
   )
 }
 
+function Ready({ r }) {
+  if (!r) return null
+  const v = r.false_alarm_model?.validation ?? {}
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Ahead of the attacker</h2><a className="text-link" href="#/readiness">Readiness, and ARTEX coverage</a></div>
+      <Stats items={[
+        ['Recovered within 15 min', r.recovery?.met_share != null ? pct(r.recovery.met_share) : '–', `${num(r.recovery?.met)} met, ${num(r.recovery?.missed)} missed; median ${span(r.recovery?.median_seconds)}`,
+          r.recovery?.missed ? 'warn' : r.recovery?.met ? 'good' : ''],
+        ['Closed before any attack', num(r.patching?.closed_before_attack), `${num(r.patching?.proven)} proven on the Portal; patching ${r.patching?.enabled ? 'on' : 'off'}`],
+        ['Assets that changed', num(r.assets?.changes), 'appeared or went since the first sweep'],
+        ['False-alarm model', r.false_alarm_model?.trusted ? 'Trusted' : 'Learning', v.precision != null ? `precision ${pct(100 * v.precision)} on ${num(v.tested)} held-out alerts` : r.false_alarm_model?.why_not ?? ''],
+        ['Audit trail', r.audit?.intact === false ? 'Broken' : 'Intact', `${num(r.audit?.entries)} chained entries`, r.audit?.intact === false ? 'bad' : 'good'],
+      ]} />
+    </section>
+  )
+}
+
 export function Evaluation() {
   const [data, error, reload] = useLive('evaluation', 4000)
   const [message, act, tell] = useAct(reload)
@@ -211,6 +229,7 @@ export function Evaluation() {
           attacker's own record of what it did.</p>
       </header>
       {message && <p role="status" className="note">{message}</p>}
+      <Ready r={data.readiness} />
       {data.arena && <Rounds arena={data.arena} act={act} tell={tell} />}
       <Dataset />
       <section className="card">

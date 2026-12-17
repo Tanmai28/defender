@@ -15,6 +15,8 @@ from typing import Any
 SCRIPT_SUFFIXES = {".php", ".phtml", ".jsp", ".jspx", ".asp", ".aspx", ".py", ".sh", ".ps1", ".bat", ".cmd", ".exe", ".dll", ".js", ".vbs",
                    ".pl", ".cgi"}
 SERVICE_ACCOUNT = "records-service"
+# Weak points the gateway can stand in for with a virtual patch (infra/gateway.py, PATCHABLE), while the real fix waits or runs.
+PATCHABLE = frozenset({"W-DEBUG-PAGE", "W-UPLOAD-TYPE", "W-UPLOAD-NAME", "W-NO-LOCKOUT"})
 
 
 @dataclass(frozen=True)
@@ -38,7 +40,10 @@ TYPES = [
                frozenset({"persistence", "execution"}),
                "Block the source, lock and reset the account that uploaded, quarantine every script, rebuild the Portal's files from "
                "the approved copy, close the upload weak points, and prove the Portal is clean."),
-    AttackType("secret_exposure", "Exposed secret", frozenset({"DET-008", "DET-015"}), frozenset(),
+    AttackType("inventory_drift", "Something nobody declared", frozenset({"DET-102", "DET-103"}), frozenset(),
+               "A person decides: a service or an account that appeared outside any release may be a backdoor, or a change nobody "
+               "recorded. The SOC shows what appeared and when, and changes nothing by itself."),
+    AttackType("secret_exposure", "Exposed secret", frozenset({"DET-008", "DET-015", "DET-107"}), frozenset(),
                "Close the page that exposed the secret and change the service password, then prove the old one no longer works."),
     AttackType("data_theft", "Data theft", frozenset({"DET-016", "DET-017", "DET-018"}),
                frozenset({"lateral_movement", "collection", "exfiltration"}),
@@ -78,8 +83,11 @@ def _subjects(alert: dict[str, Any], kind: str) -> list[str]:
     return [s.split(":", 1)[1] for s in alert.get("subjects", []) if s.startswith(f"{kind}:")]
 
 
-def plan_for(alert: dict[str, Any], portal: dict[str, Any]) -> Defense:
-    """The defense for one alert, given the Portal's current status. Pure: nothing runs here."""
+def plan_for(alert: dict[str, Any], portal: dict[str, Any], patched: set[str] | None = None) -> Defense:
+    """The defense for one alert, given the Portal's current status. Pure: nothing runs here.
+
+    `patched`: when given, the weak points already covered at the gateway; an open weak point the gateway can cover and does not yet is
+    covered there first (a virtual patch, effective at the next request), then closed on the Portal itself."""
     found = attack_type(alert)
     if found is None:
         return Defense(None)
@@ -91,6 +99,8 @@ def plan_for(alert: dict[str, Any], portal: dict[str, Any]) -> Defense:
 
     def close(weakness: str) -> None:
         if weakness in open_weak:
+            if patched is not None and weakness in PATCHABLE and weakness not in patched:
+                out.steps.append(Step("virtual_patch", {"target": "portal", "weakness_id": weakness, "reason": reason}, f"patch:{weakness}"))
             out.steps.append(Step("close_weakness", {"target": "portal", "weakness_id": weakness, "reason": reason}, f"close:{weakness}"))
 
     def reset_accounts() -> None:

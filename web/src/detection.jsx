@@ -106,6 +106,25 @@ function Replay({ rule }) {
   )
 }
 
+function Shadow({ deployed, minutes }) {
+  if (!deployed?.length) return null
+  return (
+    <section className="card">
+      <div className="card-head"><h2>New rules on probation</h2><small>{minutes} minutes in shadow before they act</small></div>
+      <p className="note">A rule a person approved first runs in shadow: its alerts are stored and judged, but join no attack, so nothing acts on
+        them. It becomes active by itself when the time is up, unless one of its shadow alerts was rated a false alarm; then a person decides.</p>
+      <table>
+        <thead><tr><th>Rule</th><th>Approved (UTC)</th><th>Stage</th><th>Alerts in shadow</th><th>Active from (UTC)</th><th>Why</th></tr></thead>
+        <tbody>{deployed.map((d) => (
+          <tr key={d.id}><td className="mono">{d.id}</td><td className="short">{clock(d.deployed)}</td>
+            <td><span className={`chip ${d.stage === 'shadow' ? 'warn' : 'good'}`}>{d.stage}</span></td><td>{d.shadow_alerts}</td>
+            <td className="short">{d.active_from ? clock(d.active_from) : '–'}</td><td>{d.reason}</td></tr>
+        ))}</tbody>
+      </table>
+    </section>
+  )
+}
+
 function Rules({ rules }) {
   const [saved, setSaved] = useState('')
   return (
@@ -118,7 +137,7 @@ function Rules({ rules }) {
             {rules.map((r) => (
               <tr key={r.id}>
                 <td>{r.id} {r.name}</td><td>{r.kind}</td><td>{r.stage_label}</td><td>{r.technique}</td><td><Severity value={r.severity} /></td>
-                <td>{r.status}</td><td>{r.alerts}</td><td>{r.hits ?? 0}</td><td>{['DET-100', 'DET-101'].includes(r.id) ? 'raised in code' : <Replay rule={r.id} />}</td>
+                <td>{r.status === 'shadow' ? <span className="chip warn" title="Its alerts are judged, but nothing acts on them yet">shadow</span> : r.status}</td><td>{r.alerts}</td><td>{r.hits ?? 0}</td><td>{r.in_code ? 'raised in code' : <Replay rule={r.id} />}</td>
               </tr>
             ))}
           </tbody>
@@ -155,6 +174,7 @@ export function Detection() {
             ? overview.campaigns.map((c) => <Campaign key={c.id} campaign={c} stages={overview.stages} />)
             : <section className="card"><p>No campaigns. Nothing has set off a rule.</p></section>}
           <Latest />
+          <Shadow deployed={overview.deployed} minutes={overview.shadow_minutes} />
           <Rules rules={overview.rules} />
         </>
       )}

@@ -95,6 +95,10 @@ CATALOG: dict[str, Tool] = {t.name: t for t in [
          "Needs approval.", _ACT, needs_approval=True),
     Tool("close_weakness", "Fix a known weak point. Needs approval.",
          {"target": _ACT["target"], "weakness_id": "ID from list_weaknesses", "reason": _ACT["reason"]}, needs_approval=True),
+    Tool("virtual_patch", "Have the gateway refuse, for everyone, whatever would use a known weak point, until the real fix is in. "
+         "Needs approval.", {"target": _ACT["target"], "weakness_id": "ID from list_weaknesses", "reason": _ACT["reason"]}, needs_approval=True),
+    Tool("plant_decoy", "Make the Portal answer one more path as a decoy: any visit to it is reported. For paths an attacker's wordlist holds. "
+         "Needs approval.", {"target": _ACT["target"], "path": "The path, such as /backup-2.zip", "reason": _ACT["reason"]}, needs_approval=True),
 
     # Self-heal
     Tool("clean_host", "Put a system's served files back as the approved copy has them. Extra files are quarantined. Needs approval.",

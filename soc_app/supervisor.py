@@ -32,6 +32,7 @@ from .metrics import QUIET_KINDS
 from .telemetry import COMPONENTS, Store
 
 MAX_PER_HOUR = 3
+MISSED_AT = 3  # attacker actions of one stage and technique missed in scored rounds before it is a gap
 NAME = re.compile(r"[a-z_]{1,40}")
 TECHNIQUE = re.compile(r"T\d{4}(\.\d{3})?")
 IGNORED = {"delivery_failed", "integrity_differs_at_start", "decoy_port_unavailable", "login_success", "file_uploaded", "uploaded_file_requested",
@@ -153,6 +154,29 @@ class Supervisor:
                             "need": f"The detection rule {r['rule']} raised {r['alerts']} alerts in a week, and {r['doubtful']} of them could not be "
                                     "confirmed as real attacks. The team needs a specialist that studies how this rule's alerts compare with normal "
                                     "customer behavior and tells its lead which of them deserve attention."})
+
+        # What the attacker did that no alert caught, from rounds that ended and were scored (never while one runs). Only the stage and
+        # the technique are taken from the score: the attacker's own words are data, not part of what the factory is asked.
+        missed: dict[tuple[str, str], int] = {}
+        try:
+            scored = state.rows(self.store, "SELECT score FROM rounds WHERE status = 'scored' AND ended_at >= ?", time.time() - 7 * 86400)
+        except Exception:  # noqa: BLE001  no arena on this store
+            scored = []
+        for r in scored:
+            for m in (json.loads(r["score"] or "{}").get("missed") or []):
+                stage, technique = str(m.get("stage", "")), str(m.get("technique", ""))
+                if stage in STAGES and TECHNIQUE.fullmatch(technique):
+                    missed[(stage, technique)] = missed.get((stage, technique), 0) + 1
+        for (stage, technique), count in sorted(missed.items(), key=lambda x: -x[1])[:8]:
+            if count < MISSED_AT:
+                continue
+            out.append({"id": f"missed:{stage}/{technique}", "fix": "agent", "title": f"Missed in rounds: {STAGES[stage].lower()} ({technique})",
+                        "detail": f"{count} attacker actions of the stage '{STAGES[stage]}' with technique {technique} raised no alert in the rounds "
+                                  "scored this week.",
+                        "stage": stage, "technique": technique, "missed": count,
+                        "need": f"In scored rounds this week, {count} attacker actions at the stage '{STAGES[stage]}' (ATT&CK {technique}) raised no "
+                                "alert. The team needs a specialist that knows how this technique shows in the gateway's, the Portal's and the host "
+                                "sensor's events, finds such activity among them, and tells its lead which detection is missing."})
 
         active = {r.options.get("gap"): r for r in self.runs() if r.active}
         for g in out:
@@ -335,7 +359,7 @@ def write_rule(run: Any) -> None:
     detector.deploy(rule, f"Written by the Rule Author for the gap {gap}; approved by a person.")
     if responder := real.get("responder"):
         responder._record("Rule Author", "deploy_detection_rule", rule.id, {"target": rule.name, "reason": gap}, f"Fills the gap {gap}", "person", "done",
-                          f"{rule.id} is active from the next event on.")
+                          f"{rule.id} runs in shadow from the next event on, and becomes active by itself if it raises no false alarm.")
     if supervisor := real.get("supervisor"):
         supervisor.filled(gap, "Rule Author", rule.id)
     run.emit("created", agent="Rule Author", mission=f"{rule.id}: {rule.name}", sub_agents=[], requested_by=run.options.get("requested_by", ""),

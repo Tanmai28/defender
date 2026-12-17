@@ -8,9 +8,11 @@ import { Entities } from './entities.jsx'
 import { Evaluation } from './evaluation.jsx'
 import { Icon } from './icons.jsx'
 import { ThreatStrip, usePulse } from './pulse.jsx'
+import { Readiness } from './readiness.jsx'
 import { Resilience } from './resilience.jsx'
 import { Response } from './response.jsx'
 import { Signals } from './signals.jsx'
+import { Simulation } from './simulation.jsx'
 import { api } from './store.js'
 import { Telemetry } from './telemetry.jsx'
 import { Trajectory } from './trajectory.jsx'
@@ -72,11 +74,13 @@ function Phone({ on, setOn }) {
 
 const PAGES = [
   ['', 'command', 'Command Center'],
+  ['simulation', 'attack', 'Defense Simulation'],
   'Attack',
   ['trajectory', 'route', 'Attack Trajectory'],
   ['signals', 'funnel', 'Signals'],
   ['entities', 'user', 'Users and Entities'],
   'Defense',
+  ['readiness', 'predict', 'Readiness'],
   ['response', 'protect', 'Response'],
   ['cases', 'heal', 'Cases'],
   ['agents', 'agents', 'Agents'],
@@ -124,14 +128,16 @@ function App() {
           </div>
           <Phone on={data.phone} setOn={(phone) => setData({ ...data, phone })} />
           <button className="theme" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}><Icon name="theme" size={16} />{theme === 'light' ? 'Dark' : 'Light'} theme</button>
-          <small>Every figure here comes from real traffic through the gateway on port 8100. Nothing is scripted.</small>
+          <small>Every figure here comes from real traffic through the gateway on port 8100. Nothing is scripted, except the Defense Simulation page, which says so.</small>
         </div>
       </aside>
       <main key={page || 'home'}>
-        <ThreatStrip />
-        {page === 'trajectory' ? <Trajectory campaign={first} />
+        {page !== 'simulation' && <ThreatStrip />}
+        {page === 'simulation' ? <Simulation auto={first === 'auto'} />
+          : page === 'trajectory' ? <Trajectory campaign={first} />
           : page === 'signals' ? <Signals />
           : page === 'entities' ? <Entities />
+          : page === 'readiness' ? <Readiness />
           : page === 'response' ? <Response />
           : page === 'cases' ? <Cases runId={first} />
           : page === 'agents' ? <Agents runId={first} />

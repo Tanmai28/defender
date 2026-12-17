@@ -81,11 +81,33 @@ function Stream({ recent }) {
   )
 }
 
+function Ahead({ ready }) {
+  if (!ready?.enabled) return null
+  const tests = Object.values(ready.patching?.last?.tests ?? {})
+  const open = tests.filter((x) => x.open).length
+  const r = ready.recovery ?? {}
+  const urgent = [...(r.running ?? [])].sort((a, b) => (a.left_seconds ?? 0) - (b.left_seconds ?? 0))[0]
+  const finished = (r.met ?? 0) + (r.missed ?? 0)
+  return (
+    <section className="card ahead">
+      <div className="card-head"><h2><Icon name="predict" />Ahead of the attacker?</h2><a className="text-link" href="#/readiness">Readiness</a></div>
+      <Stats items={[
+        ['Weak points open', tests.length ? `${open} of ${tests.length}` : '–', ready.patching?.enabled ? 'closed by the self-scan' : 'self-scan only reports', tests.length ? (open ? 'bad' : 'good') : ''],
+        ['Early warning', span(ready.warning?.warning), `${num(ready.warning?.stopped_before_exploit)} stopped before any exploit`],
+        [`Recovered in ${r.minutes ?? 15} min`, finished ? `${r.met} of ${finished}` : '–', urgent ? `${urgent.campaign}: ${span(urgent.left_seconds)} left` : 'no clock running', urgent && urgent.left_seconds < 300 ? 'warn' : ''],
+        ['Audit trail', ready.audit?.chain?.intact === false ? 'Broken' : 'Intact', `${num(ready.audit?.chain?.entries)} chained entries`, ready.audit?.chain?.intact === false ? 'bad' : 'good'],
+        ['ARTEX rows covered', `${ready.artex.totals.covered} + ${ready.artex.totals.partial} partly`, `of ${ready.artex.applicable} possible in this lab`],
+      ]} />
+    </section>
+  )
+}
+
 export function Command({ data }) {
   const p = usePulse()
   const [r] = useLive('resilience?minutes=15', 5000)
   const [t] = useLive('trajectory', 4000)
   const [cases] = useLive('cases', 6000)
+  const [ready] = useLive('readiness', 5000)
   if (!p) return <p role="status">Loading...</p>
   if (!p.enabled) {
     return (
@@ -118,6 +140,7 @@ export function Command({ data }) {
         ['AI calls this hour', num(p.ai_last_hour), p.agents_working?.length ? `${p.agents_working.length} agents working` : 'agents on standby'],
       ]} />
       <Lifecycle phases={data.phases} p={p} cases={cases?.enabled ? cases.cases.length : 0} />
+      <Ahead ready={ready} />
       <div className="command">
         <Attacks t={t} />
         <section className="card">

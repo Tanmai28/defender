@@ -5,6 +5,241 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Pushed: everything made on this machine today, to the team's GitHub repository; portable Git installed for it
+- **Why:** the user asked for the code to be pushed to the team's repository, and for all of it to be there.
+- **Installed:** Git was not on this machine. Portable Git (MinGit 2.56.1, the zip from the Git for Windows releases, checked
+  against its published SHA-256) is unzipped in the user's profile, `%LOCALAPPDATA%\Programs\MinGit-2.56.1.2-64-bit`. No installer,
+  not on PATH, no system setting changed. The user agreed to the download first.
+- **The folder became a repository:** this project folder was a zip download of GitHub's `main`, so it had no history. It was
+  made a repository on top of `main` as GitHub holds it (commit `435f525`), without touching a file. Of GitHub's 112 files, 74
+  are byte for byte the same here, so nothing there is overwritten and the push needs no force.
+- **One commit** holds the day's work: asset discovery, patching, the recovery clock, the audit trail, the flood guard and the
+  false-alarm model; the Readiness page; the ARTEX gap work and its three fixes; `start.bat`; the Defense Simulation page; the
+  built pages. 36 files changed, 19 new, and the two old built files replaced by the new build. Pushed to `main`.
+- **Author:** the user's own GitHub account, as on their earlier commit in that repository. The user said to use the account.
+- **Left out on purpose** by `.gitignore`: `.env`, `local/`, `runs/`, `.venv/`, `web/node_modules/` and Python's caches. The demo
+  videos are in the user's Downloads folder, not in the project.
+- **Tidied first, no words changed:** `AGENTS.md` had been saved with Windows line endings by a shell command, which would have
+  shown every line as changed; it is back to the line endings GitHub has. The same command had broken one safety rule in it (the
+  repository scan never opens `.env` files, `local/` or `runs/`: the marks around the names were lost and a line break had come
+  into `runs/`); it reads as meant again. Three stray Windows line endings were taken out of `tests/test_gaps.py` and
+  `web/src/styles.css`.
+- **Files:** `.git/` (new, local), `AGENTS.md`, `CHANGELOG.md`; `tests/test_gaps.py` and `web/src/styles.css` (line endings only).
+- **Checked before pushing:** every file here was compared with GitHub's by git's own hashes, twice (once without git, once by
+  `git status`): the same 36 changed, 19 new and 2 removed both times. Every file to be pushed was searched for strings shaped
+  like keys, tokens, private keys, phone topics, sign-in links and passwords in addresses: none. No file is over 1 MB. The full
+  suite had passed on these files (195 tests, the entry below); `tests/test_gaps.py` still compiles after its line ending changed.
+  After the push GitHub's `main` is compared with this folder again: a difference would get its own entry.
+
+### Checked: the full test suite passes after the three fixes
+- **What:** the result the two entries below were waiting for. `python -m unittest discover tests`, run after the three fixes and
+  the changed tests: 195 tests in 797 seconds, all pass (194 before, plus the new test of the plan's `never` list and the
+  fallback). `python -m soc_factory validate`: 14 agents with 33 sub-agents pass.
+- **Also:** `AGENTS.md` now gives 29 tests for `tests/test_gaps.py` (it said 28).
+- **Left running:** nothing. The application, the test run and the browsers used for the checks are stopped.
+- **Files:** `AGENTS.md`, `CHANGELOG.md`.
+
+### Recorded late: the ARTEX gap work itself, made earlier today and never entered here
+- **Why late:** the work was made before the two videos and the Defense Simulation page, and its entry was not written then. This
+  entry is written from the files as they are now and from the "Current state" section of `AGENTS.md`, written at the time.
+- **Why the work:** the user asked for the SOC to be judged as a head of security would against ARTEX-style AI attacks, which come
+  at any hour and from many addresses at once, and then to fix every gap found: before, during and after an attack.
+- **New detections, all in code:** DET-108 (a sign-in by a client that behaved like an attacker first), DET-109 (the shield's own
+  reports), DET-110 (one operation over many addresses), DET-111 (one account failed from many addresses), DET-112 (timed
+  waves), DET-113 (a second sign-in step finished elsewhere or late), DET-114 (headless browsers), DET-116 (a service
+  connecting out, read on Windows only), DET-117 (real keys in the project's own files), DET-118 (the AI key used beyond its
+  pattern). Each has a reliability in the Verifier and, where it shows a step of an attack, a place in the attack graph.
+- **When nobody answers:** `soc_app/fallback.py` takes the lesser step the plan allows once a request for a real attack has
+  waited past its deadline (critical 5 minutes, high 10, medium 15, low 30): a speed limit for a block, a re-check for a lock or
+  a reset. The request itself still waits for the person. A real attack below the blocking severity is slowed at once.
+- **Also added:** the operations correlator (`soc_app/operations.py`), which joins addresses that share a client, a program or
+  targets; the repository scan (`soc_app/reposcan.py`), which never opens `.env`, `local/` or `runs/`; seals on the stored
+  events with a 30-day retention (`soc_app/seals.py`); decoys planted during an attack from paths the attacker asked for
+  (`plant_decoy`); repair checks after a person's yes and for every system not waiting; alerts rated not clear judged again for
+  six hours; actions the SOC missed shown as gaps for the Supervisor; the practice `operation` attacker (four addresses, one
+  plan); practice rounds scored by themselves after each ends, outside the SOC (`infra/practice_rounds.py`). The Readiness page
+  and the ARTEX table show the new state: 12 behaviours covered, 6 partial, 3 missing, 11 not in this lab (6, 9, 6 and 11 before).
+- **The response plan changed** (the decoy step), so an approval given before is void: a person has to approve the plan again on
+  the Response page before anything runs by itself.
+- **Not built:** roles and two-person approval (one sign-in key, so a second person cannot be told apart), an AI brief at the
+  start of a case (it would call the AI provider), known-tool fingerprints as a rule (left to the Supervisor's route, as the
+  user asked), DNS watching, pinned dependencies.
+- **Files:** new: `soc_app/fallback.py`, `soc_app/operations.py`, `soc_app/reposcan.py`, `soc_app/seals.py`,
+  `infra/practice_rounds.py`, `tests/test_gaps.py`. Changed: `soc_app/detection.py`, `verify.py`, `predict.py`, `ueba.py`,
+  `response.py`, `assets.py`, `guard.py`, `supervisor.py`, `telemetry.py`, `server.py`, `artex.py`, `response_plan.yaml`;
+  `soc_factory/tools.py`, `charter.yaml`; `infra/portal.py`, `infra/intruders.py`; `run.py`; `tests/test_detection.py`,
+  `tests/test_infra.py`, `tests/test_response.py`, `tests/test_brain.py`; `web/src/readiness.jsx`, `web/dist/` rebuilt;
+  `AGENTS.md`.
+- **Checked:** `tests/test_gaps.py` was written with the work (28 tests then). The full suite did not finish a run at the time:
+  it was stopped at the user's request while the first video was made. Its first full run since found three faults, in the
+  entry below; with them fixed all 195 tests pass, in the entry above. Not yet watched on the live application.
+
+### Fixed: three faults of the ARTEX gap work, found by the first full run of the tests since then
+- **Found how:** the full suite had not finished a run since the gap work (it was stopped at the user's request while the video
+  was made). Run after the Defense Simulation page was added: 194 tests, 7 failures and 1 error, all in the tests of behavior and
+  response, none from the page (it touches no Python).
+- **Fault 1, a false alarm against customers:** a client counted as "doing what no customer does" as soon as it had asked for
+  one page that does not exist or mistyped one password. So real customers were doubted at their first sign-in, their own
+  address was never learned as theirs, each later sign-in looked like a new place, an owner's forgotten password was rated real
+  instead of a false alarm, and DET-108 fired on them. Now that reason for doubt holds only once the SOC has said so (DET-101,
+  three such things judged against known customers). `soc_app/ueba.py` (`Client.suspicious`).
+- **Fault 2, the plan's `never` list:** an address the plan names as never to be blocked without a person was given a speed limit
+  in place of the block, and the person was not asked. Now the request waits for the person and nothing is done in its place.
+  `soc_app/response.py` (`Plan.never`, `_slow_instead`).
+- **Fault 3, the same list and the fallback:** past the deadline the fallback would have slowed such an address too. It now
+  records "skipped" and leaves it to the person. `soc_app/fallback.py`. New test in `tests/test_gaps.py`; one more check in
+  `tests/test_response.py`.
+- **Two tests changed, not the code:** the alert DET-101 now also carries the gateway's id of the client as a subject (the
+  behavior module reads it since the gap work, and it joins what one client sends from several addresses), so its test checks
+  the address first and ids after it. And the test of an attacker who comes back patches the gap between campaigns away, which
+  makes the shield's own report (DET-109, new) a campaign of its own: the "seen before" reason may name that one or the first,
+  and the test accepts either, both being real attacks of that address. In normal running the two are one campaign.
+  `tests/test_brain.py`.
+- **Checked:** the six groups of tests that failed, with `tests/test_gaps.py`: 55 tests, all pass. `validate` passes. The full
+  suite again: see below once it has run.
+
+### Added: the Defense Simulation page, a scripted two-minute scenario on one screen
+- **What:** a new page, Defense Simulation (`#/simulation`, second in the menu; `#/simulation/auto` starts by itself). In 110
+  seconds it plays one attack by 320 attacker agents from before it starts to after it ends, in seven steps: Preempt (self-scan
+  closes 6 weak points, a secret quarantined), Identify (first alert in 0.4 s, verdicts, 320 addresses joined into 3
+  operations, the recovery clock starts), Predict (the next step with its chance, machines slowed, decoys planted from the
+  attackers' wordlist), Contain (a stolen account locked after its owner's "not me", a reopened weak point covered by a virtual
+  patch, the shield holding 30 senders, the alert flood), Remediate (quarantine, rebuild, close, a new password, each proven),
+  Recover (blocks up to the limit of 40 automatic changes, a person's decisions for the rest, the lesser step after a deadline,
+  recovered in 13 min 20 s of 15) and Prove and learn (audit chain, sealed evidence, the round's score, the Supervisor's gap, a
+  rule in shadow, the false-alarm model). The picture shows every attacker agent, the gateway, the four systems and the 20
+  customers; beside it are the recovery clock with its three conditions and a running record of what the SOC does; below are
+  six figures. Start, Pause, Restart and Full screen; a step in the rail jumps to it.
+- **It is labelled a simulation, on purpose:** a chip beside the title and a note under the figures say that the scenario is
+  scripted, its numbers invented, and that nothing is read from the live systems or sent to them. The live strip is left off
+  this page so that live and invented figures never stand side by side, and the menu's note now reads "Nothing is scripted,
+  except the Defense Simulation page, which says so." The page calls no API: it cannot approve, block or change anything.
+- **Kept true to the SOC:** every step is one the SOC has, and the scenario stays inside the real limits. The automatic changes
+  shown are counted over a sliding ten minutes of the scenario's own clock and reach exactly 40 when the playbook is stopped;
+  the shield stops requests only after a person turns that on and holds 30 senders; the account lock for a high alert waits for
+  a person and gets the re-check 10 minutes later; blocking the client fingerprints is a person's decision; repairs come before
+  the mass blocking so that none of them is past the limit.
+- **Why:** the user asked for one page that simulates hundreds of agents attacking and shows preempt, predict, identify, contain,
+  remediate, recovery within 15 minutes and what follows, to show in two minutes of demo time.
+- **Files:** `web/src/simulation.jsx` (new), `web/src/main.jsx` (route, menu entry, strip off on that page, the menu's note),
+  `web/src/styles.css` (its styles, all under `.sim`), `web/dist/` rebuilt, `AGENTS.md`, `CHANGELOG.md`.
+- **Checked:** built with Vite, no errors. Played from start to end in Edge on the running application (started with
+  `--no-attacks`): no console or page errors; the figures were read from the page at twelve moments and match the script (0, then
+  320 of 320 sending, 40 of 40 changes when the playbook stops, 0 of 320 after the person's decisions, the clock stopped at 13:20
+  with all three conditions met, "Play again" at the end). Screenshots were looked at: at 1440x810 and 1920x1080 the whole page fits
+  without scrolling. Two faults found that way were fixed: class names that the application's own styles also use (`yes`, `no`,
+  `quiet`, `run`, `bar`) and labels that ran into each other. `python -m soc_factory validate` passes (14 agents, 33 sub-agents).
+  The full test suite: see the next lines of this record once it has run; the page touches no Python.
+
+### Made: the demo video again, with a voiceover and calmer scrolling
+- **What:** `Downloads\agentic-soc-demo-voiceover.mp4` (H.264 picture, AAC sound, 1440x810, 119 s, about 24 MB). The same pages,
+  tabs and captions as the first video, with two changes. A spoken line explains each page and tab (19 lines, a voice built into
+  Windows, made on this computer). And the picture no longer races from the top of a page to its bottom: it rests at the top,
+  then moves card by card and rests on each, at reading speed for a short way, passing quickly only through the inside of very
+  long lists (the Response page is about 37,000 pixels tall, Detection about 50,000). Each segment lasts as long as its line,
+  and the time left under two minutes goes to the longest pages. The closing card now fits inside the two minutes. The first
+  video, without sound, is still in Downloads.
+- **Why:** the user said the scrolling was too fast to follow and asked for a voiceover, with the length kept to two minutes.
+- **How:** scripts outside the project (session scratch folder), nothing installed: `narrate.ps1` speaks the lines into WAV files
+  with Windows' own speech; `record.js` records the pages with Edge, timed to the lines, and writes when each segment began;
+  `convert.js` plays that recording in Edge and records picture and sound together as MP4 with Edge's own encoders, starting
+  each line when the picture reaches its segment. Recording only navigates: nothing was approved, paused or opened, and no AI
+  provider or phone was called. The sign-in key was read from the application's log by the script and never printed.
+- **Found on the way:** the first MP4 with sound had 98 s of sound for 119 s of picture, with the last three lines missing. Edge's
+  recorder is given sound only while something plays, so the pauses between the lines were left out and the lines ran together.
+  Fixed by playing silence underneath the whole time. That file was never delivered.
+- **Checked:** the file's own structure shows the picture track from 0 to 119.12 s and the sound track from 0 to 119.06 s, neither
+  with a gap; in Edge it plays at 1440x810, and each of the 19 lines begins within about 0.1 s of its segment (one line's start
+  was measured late by the check itself, on a soft first word; its sound is there and the lines after it are on time). Frames
+  from seven moments were looked at, among them a rest on a card in the middle of a long page and the closing card. The voice
+  was checked by measurement only: nobody has listened to it yet, so how it pronounces the words is not confirmed.
+
+### Made: a 2-minute MP4 demo video of the live application
+- **What:** `Downloads\agentic-soc-demo.mp4` (H.264, 1440x810, 120 s, about 25 MB) walks through every page of the running
+  application with captions: Command Center, Attack Trajectory, Signals (its three lists), Users and Entities, Readiness (before,
+  during, after, ARTEX coverage), Response, Cases, Agents, Business Resilience, Evaluation, Detection and Observability, with
+  live data from practice attackers and customers. Recording only navigates the pages: nothing was approved, paused or opened, and no AI
+  provider or phone was called. The sign-in key was read from the application's log by the script and never printed.
+- **Why:** the user asked for a 2-minute demo that opens in Chrome or a local player; the earlier WebM did not open on their system.
+- **How:** scripts outside the project (session scratch folder): `record.js` drives the installed Edge with playwright-core 1.66.0
+  (installed there with npm, not in the project) and records WebM; `convert.js` plays that WebM in Edge and re-records it as MP4
+  with Edge's own H.264 encoder (MediaRecorder), so no ffmpeg was installed. The project's files are unchanged apart from this entry.
+- **Checked:** every scene's screenshot was looked at (each page has data); the MP4 starts with an `ftyp` box, plays in Edge
+  with a duration of 119.99 s at 1440x810, and frames at 3 s, 62 s and 117 s show the title card, Response and Observability. The
+  last few seconds of the closing card fall past the 120 s cut.
+
+### Added: start.bat
+- **What:** `start.bat` in the project folder starts the application with the project's own Python (`run.py`), passing on any
+  option. If `.venv` is missing it runs `setup.ps1` first; if Node.js is unzipped in `%LOCALAPPDATA%\Programs\node-v24.24.0-win-x64`
+  it puts it on PATH for that window, so `--build` works. The window stays open after an error.
+- **Why:** the user asked for a file to start the application with a double-click.
+- **Files:** `start.bat`, `CHANGELOG.md`.
+- **Checked:** read through; not run, so as not to start the infrastructure and the practice attackers unasked.
+
+### Added: the Readiness page and the new capabilities on the existing pages
+- **What:** a new page, Readiness, reads in the order an attack happens. Before: each weak point of the Portal (open, covered at the
+  gateway, closed), secrets found in served files, assets that appeared or went, and a switch to pause patching. During: a live
+  15-minute recovery clock per attack, with what is still missing, the virtual patches in place and the flood gauge. After: met or
+  missed per attack, early warning per attack, and the audit trail with its chain check. ARTEX coverage: the 32 behaviours of the
+  threat matrix, coloured covered, partial, missing or not in this lab, with how often their detections fired live
+  (`soc_app/artex.py`). Also: the Command Center shows "Ahead of the attacker?"; Signals shows each alert's false-alarm chance and
+  the model's measured precision; Detection shows rules in shadow; Response has the patching card; Evaluation and Observability
+  show the same figures. New endpoints: `/api/readiness` and `/api/artex`; `/api/signals` adds the model's figures.
+- **Also changed:** the false-alarm model now needs at least 10 alerts rated by a person before it is used, because decoys and
+  customer replays alone teach it only what the rules already say. It judges again, once, the decoy and person-rated alerts that
+  were judged before features were kept, so they can be labels. The slow-spray alert (DET-105) now fires only when the attempts
+  span more than two minutes: a faster spray is DET-005's, and DET-105 had been firing on its first three accounts. When the
+  playbook closes a weak point on the Portal and the Portal confirms it, the gateway's virtual patch for it is lifted at once.
+- **Installed:** Node.js 24.24.0, the zip from nodejs.org, checked against its published SHA-256, unzipped in the user's profile
+  (`%LOCALAPPDATA%\Programs\node-v24.24.0-win-x64`); then `npm ci` in `web/` from the existing lock file (20 packages). The user
+  asked for it.
+- **Why:** the user asked to see the new capabilities on screen, to know how far ARTEX-style attacks are covered, and to install
+  Node.js and build every page.
+- **Files:** `web/src/readiness.jsx` (new), `web/src/main.jsx`, `command.jsx`, `signals.jsx`, `detection.jsx`, `response.jsx`,
+  `evaluation.jsx`, `telemetry.jsx`, `styles.css`, `web/dist/` rebuilt; `soc_app/artex.py` (new), `soc_app/server.py`,
+  `soc_app/detection.py` (`in_code` in the overview), `soc_app/fpmodel.py`, `soc_app/ueba.py`, `soc_app/response.py`;
+  `tests/test_brain.py`; `AGENTS.md`.
+- **How checked:** `npm run build` succeeded. The application was restarted and every new endpoint answered on it: the six weak
+  points all open (the plan is not approved, so the patches wait for a person), 64 assets, audit chain intact, 4 attacks recovered
+  in time and 16 not, 7 clocks running, ARTEX 6 covered, 9 partial, 6 missing, 11 not in this lab. The tests: see the entry below.
+
+### Added: asset discovery, patching before and during an attack, the recovery clock, the audit trail, the flood guard, the false-alarm model
+- **What:** new modules `soc_app/assets.py` (ports, Portal accounts and sensors swept every 20 s; DET-102 for a new service,
+  DET-103 for a new account), `soc_app/patching.py` (the Portal's self-test and secret scan every 30 s; open weak points closed
+  through the plan; DET-107 for a real secret in a served file, the value never shown), `soc_app/recovery.py` (a clock from the
+  first suspicious event of each real attack to contained and repaired, `recover_within_minutes: 15`; drives the defense every
+  minute, escalates at two thirds, counts met and missed), `soc_app/audit.py` (every action and every person's word on an alert,
+  hash-chained), `soc_app/guard.py` (DET-106 for an alert flood; only critical automatic cases meanwhile), `soc_app/fpmodel.py`
+  (logistic regression predicting a false alarm from 16 features, 5-fold cross-validated, used only when trusted and by at most
+  15 points). The gateway got virtual patches and a stand-in lockout; the playbook covers a weak point at the gateway before it
+  closes it (`virtual_patch_first`). Detections in code for a client on a steady timer (DET-104) and a slow spray (DET-105).
+  Approved rules run in shadow for 10 minutes before they act. Metrics add the early warning before an exploit.
+- **Safety rule changed, at the user's word:** patching before an attack runs with no attack under way
+  (`patch_before_attack`), through the approved plan only, and a person can pause it. `AGENTS.md` says so.
+- **Why:** the user asked for asset discovery, recovery within 15 minutes and autonomous patching before and after an attack,
+  detections in code rather than left to the Supervisor, the Sentinel Mesh items worth adding, and a machine-learning model for
+  false positives.
+- **Files:** the six modules above; `soc_app/detection.py`, `response.py`, `verify.py`, `ueba.py`, `defense.py`, `predict.py`,
+  `metrics.py`, `real.py`, `supervisor.py`, `server.py`, `telemetry.py`, `response_plan.yaml` (its approval is void until a person
+  approves again); `soc_factory/tools.py`, `charter.yaml`, `agents/hardening_lead.yaml`; `infra/portal.py`, `infra/gateway.py`;
+  `run.py`; `tests/test_readiness.py` (new, 21 tests), `tests/test_detection.py`, `tests/test_real.py`, `tests/test_brain.py`;
+  `AGENTS.md`, `PLAN.md`.
+- **How checked:** `python -m soc_factory validate`: 14 agents with 33 sub-agents pass. Full suite: 162 of 166 passed at first;
+  the three real failures were fixed (the slow-spray trigger, a virtual patch left after the real fix, an expected count) and the
+  fourth was a Windows clean-up error in a temporary folder that passed when run again. The suite was run once more after that:
+  166 tests, all passed. The false-alarm model's last change (judging old alerts again, 10 ratings by a person) was checked by
+  its own tests afterwards: passed.
+
+### Installed: Python and the project's environment on this Windows machine
+- **What:** Python 3.12.8 was placed in the user's profile (`%LOCALAPPDATA%\Programs\Python312`) from the official nuget.org
+  package, because the machine had no Python and its system policy refused the python.org installer (code 1625). Then
+  `setup.ps1` created `.venv`, installed `requirements.txt` and created `.env` from `.env.example` (not yet filled in). Node.js
+  and Docker are not installed: the already built web pages are used, and Wazuh does not run.
+- **Why:** the user asked to install Python and start the application.
+- **Files:** `.venv/` and `.env` created; `CHANGELOG.md` for this entry. No code changed.
+- **How checked:** `python -c "import sys, venv, ensurepip"` reported 3.12.8; `run.py` started; ports 8000, 8100, 8101 and 8120
+  were listening, and the SOC (8000) and the gateway (8100) answered with 200.
+
 ### Pushed: the project to its GitHub repository
 - **What:** the project's commits were pushed to the `main` branch of the team's GitHub repository, at the user's request. That
   branch held one commit, the application as of 2026-12-16, with the same files as this project's baseline except that its

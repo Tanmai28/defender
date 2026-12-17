@@ -35,7 +35,7 @@ from soc_factory.tools import Refused
 from . import state
 from .state import seconds
 from .telemetry import Store
-from .verify import TOOL_AGENT
+from .verify import HEADLESS_AGENT, TOOL_AGENT
 
 HALF_LIFE = 2 * 3600      # seconds in which a risk halves
 ASK_FROM = 35             # points of one unusual thing on an account from which the owner is asked
@@ -48,6 +48,21 @@ UNLIKE_AT = 3             # things no customer does, from a client that never si
 UNLIKE_WINDOW = 2 * 3600  # seconds they count for: long, so that an attacker who spaces them out still adds up
 UNLIKE_KNOWN = 3          # customers that must be known before anything is called unlike them
 SHAPE_CUSTOMERS = 2       # customers who must have sent a kind of request before it counts as what customers do
+PACED_AT = 12             # requests whose spacing is judged together; a person never keeps a beat this steady for this long
+PACED_SPREAD = 0.15       # spacing varies less than this share of its mean: a timer, not a person reading pages
+PACED_GAP = 1.0           # seconds between requests at least: faster than this, the speed rules and the flood count already speak
+SPRAY_ACCOUNTS = 3        # different accounts failed from one address that never signed in, within SPRAY_WINDOW
+SPRAY_WINDOW = 3600       # seconds: long, so a spray that waits between accounts still adds up
+GUESSES = 3               # failures on an account from a new address before signing in that make the client a suspicious stranger
+VOLUME_CAP = 120          # requests a minute above which a client is always far faster than customers, however busy they become
+SPREAD_ADDRESSES = 4      # different addresses failing on one account within SPREAD_WINDOW: a distributed spray
+SPREAD_WINDOW = 1800
+RELAY_LATE = 60           # seconds between the password and the finished second step after which a code may have been relayed
+WAVES_AT = 4              # bursts with steady quiet between them before they are a schedule
+WAVE_BURST = 5            # requests within WAVE_QUIET of each other that make a burst
+WAVE_QUIET = 30           # seconds of quiet that end a burst
+WAVE_SPREAD = 0.2         # the quiet between bursts varies less than this share of its mean
+SHIELD_AGAIN = 600        # seconds before the same address is raised again for the shield's reports
 ALERT_POINTS = {"low": 5, "medium": 12, "high": 25, "critical": 40}
 TITLES = {
     "new_address": "Sign-in from a new address", "many_accounts": "One address, several accounts", "two_places": "One account in two places",
@@ -55,7 +70,23 @@ TITLES = {
     "rare_action": "First time this account does this", "volume": "Far faster than customers", "rare_page": "Opened a page customers never open",
     "second_step": "Guessing at the second sign-in step", "alert": "A detection rule fired",
     "odd_hour": "Sign-in at an hour this account never keeps", "unlike_customers": "Behaves like no customer",
+    "paced": "Sends on a timer, like a program", "slow_spray": "Failed sign-ins to several accounts, slowly",
+    "stranger": "Signed in after behaving like an attacker", "shield": "The gateway's shield recognized an attack",
+    "spread_spray": "One account failed from many addresses", "relay": "Second step finished elsewhere or late",
+    "headless": "A headless or automated browser", "waves": "Sends in timed waves",
 }
+STRANGER_TEXT = ("{key} signed in to an account from an address it never used, and before that {why}. Valid credentials in the hands of a "
+                 "client that behaved like an attacker.")
+SHIELD_TEXT = "The gateway's shield recognized {value} request(s) from {key} as an attack by itself: {what}."
+SPREAD_TEXT = "{key} failed to sign in from {value} different addresses within {minutes} minutes. One person signs in from one or two places."
+RELAY_TEXT = "{key} gave the right password from {first} and finished the second step {how}. That is how a stolen code or sign-in is relayed."
+HEADLESS_TEXT = "{key} sends with a headless or automated browser ({program}). A person uses an ordinary browser."
+WAVES_TEXT = ("{key} sent in {value} bursts about {gap} seconds apart, varying by only {spread}%, and never signed in. A schedule, not a "
+              "person.")
+PACED_TEXT = ("{key} sent {value} requests spaced {gap} seconds apart, varying by only {spread}% of that. People reading pages do not keep a "
+              "beat; a program on a timer does. It never signed in.")
+SLOW_SPRAY_TEXT = ("{key} failed to sign in to {value} different accounts within {minutes} minutes, slowly enough to stay under the "
+                   "password-spraying threshold, and never signed in to any account.")
 
 
 @dataclass
@@ -68,13 +99,41 @@ class Client:
     paths: set = field(default_factory=set)
     statuses: Counter = field(default_factory=Counter)
     agents: Counter = field(default_factory=Counter)
-    users: Counter = field(default_factory=Counter)    # accounts it signed in to
+    users: Counter = field(default_factory=Counter)    # accounts it signed in to, as their owner as far as the SOC can tell
+    doubtful: Counter = field(default_factory=Counter) # accounts it signed in to after behaving like an attacker: it stays a stranger
     tried: Counter = field(default_factory=Counter)    # accounts it failed to sign in to
     recent: deque = field(default_factory=deque)       # (time, account) of its sign-ins in the last ten minutes
     told: float = 0
     shapes: set = field(default_factory=set)           # the kinds of request it sent before it ever signed in
     strange: dict = field(default_factory=dict)        # what it did that no customer does -> (when, the event)
     unlike: int = 0                                    # how many such things it had done when the SOC last said so
+    beats: deque = field(default_factory=lambda: deque(maxlen=PACED_AT + 1))  # (time, event) of its latest requests, while never signed in
+    paced_told: float = 0
+    sprayed: dict = field(default_factory=dict)        # account it failed to sign in to -> (when, event), while never signed in
+    spray_told: int = 0                                # how many accounts it had failed when the SOC last said so
+    shielded: deque = field(default_factory=lambda: deque(maxlen=20))  # ids of the shield's reports about it
+    shield_told: float = 0
+    headless_told: bool = False
+    burst: list = field(default_factory=lambda: [0.0, 0.0, 0])  # the burst of requests under way: start, last, count
+    waves: deque = field(default_factory=lambda: deque(maxlen=WAVES_AT + 1))  # (start, event) of its earlier bursts
+    waves_told: float = 0
+    ids: set = field(default_factory=set)              # the gateway's client ids it used (a few are enough)
+    at: float = 0                                      # when it was last seen
+
+    def suspicious(self, name: str) -> str:
+        """What this client did before signing in to `name` that the account's owner would not: empty when nothing."""
+        others = [a for a in self.tried if a != name]
+        if others:
+            return f"it had failed to sign in to {len(others)} other account(s)"
+        if self.shielded:
+            return f"the gateway's shield had recognized {len(self.shielded)} attack request(s) from it"
+        if self.paced_told:
+            return "it had sent on a timer, like a program"
+        if self.unlike:  # only once the SOC has said so (DET-101): a newcomer's missing icon or one mistyped password is no reason
+            return f"it had done {self.unlike} thing(s) no customer does"
+        if self.tried.get(name, 0) >= GUESSES:
+            return f"it had failed {self.tried[name]} times on this account first"
+        return ""
 
 
 def shape(e: dict[str, Any]) -> str:
@@ -90,7 +149,8 @@ class User:
     role: str = ""
     sign_ins: int = 0
     failures: int = 0
-    addresses: Counter = field(default_factory=Counter)
+    addresses: Counter = field(default_factory=Counter)   # its own places: only sign-ins from clients that gave no reason for doubt
+    doubtful: Counter = field(default_factory=Counter)    # sign-ins from clients that behaved like attackers first: never learned as its own
     actions: Counter = field(default_factory=Counter)
     hours: Counter = field(default_factory=Counter)     # sign-ins by hour of the day, UTC
     began: float = 0                                    # when it first signed in
@@ -128,6 +188,9 @@ class Behavior:
         self.risks: dict[str, tuple[float, float]] = {}  # name -> (points, when)
         self.shapes: dict[str, set[str]] = {}            # a kind of request -> the customers' addresses that sent it (a few are enough)
         self.todo: list[tuple[str, str, str, str]] = []  # force checks to start once the profiles are free again
+        self.password_ok: dict[str, tuple[float, str, int]] = {}  # account -> (when, address, event) of its latest right password
+        self.failed_on: dict[str, deque] = {}            # account -> (when, address, event) of failed sign-ins in SPREAD_WINDOW
+        self.spread_told: dict[str, float] = {}
         state.prepare(store)
         with store.lock, store.db:
             store.db.executescript("""
@@ -185,7 +248,7 @@ class Behavior:
         self.ready = True
 
     def _read(self, after: int, up_to: int | None = None) -> list[dict[str, Any]]:
-        found = state.rows(self.store, "SELECT id, time, component, kind, client_address, username, path, status, data FROM events "
+        found = state.rows(self.store, "SELECT id, time, component, kind, client_address, client_id, username, path, status, data FROM events "
                            "WHERE id > ? AND id <= ? AND kind != 'heartbeat' ORDER BY id LIMIT 2000", after, up_to if up_to is not None else 1 << 62)
         for e in found:
             e["data"] = json.loads(e["data"])
@@ -219,7 +282,9 @@ class Behavior:
         with self.lock:
             client = self.clients.setdefault(address, Client(first=e["time"])) if address else None
             if client is not None:
-                client.last, client.events = e["time"], client.events + 1
+                client.last, client.events, client.at = e["time"], client.events + 1, moment
+                if e.get("client_id") and len(client.ids) < 5:
+                    client.ids.add(str(e["client_id"])[:40])
             if kind == "request" and e["component"] == "gateway" and client is not None:
                 client.window.append(moment)
                 while client.window and client.window[0] < moment - 60:
@@ -232,10 +297,28 @@ class Behavior:
                 if len(client.agents) < 12 or agent in client.agents:
                     client.agents[agent] += 1
                 usual = self.customer_peak()
-                if not quiet and len(client.window) > max(60, 4 * usual) and moment - client.told > 300:
+                # Capped: an attacker who first makes the customers look busy must not raise the bar out of reach.
+                if not quiet and len(client.window) > max(60, min(VOLUME_CAP, 4 * usual)) and moment - client.told > 300:
                     client.told = moment
                     self.raise_(address, "volume", 30, f"{address} sent {len(client.window)} requests in one minute. Customers peak at about {usual}.", e)
                 self._shape(e, moment, address, client, quiet)
+                if not quiet and not client.headless_told and HEADLESS_AGENT.search(agent):
+                    client.headless_told = True
+                    self._headless(e, address, agent)
+                if not client.users:
+                    self._beat(e, moment, address, client, quiet)
+                    self._wave(e, moment, address, client, quiet)
+                return
+            if kind == "shield" and client is not None:
+                client.shielded.append(e["id"])
+                if not quiet and moment - client.shield_told >= SHIELD_AGAIN:
+                    client.shield_told = moment
+                    self._shield(e, address, client)
+                return
+            if kind == "login_password_ok" and name:
+                self.password_ok[name[:80]] = (moment, address, e["id"])
+                if len(self.password_ok) > 5000:
+                    self.password_ok.pop(next(iter(self.password_ok)))
                 return
             # An account gets a profile at its first real sign-in. Names an attacker merely tried never do.
             if kind == "login_success" and name and not name.startswith("(") and client is not None:
@@ -244,15 +327,23 @@ class Behavior:
             if user is not None:
                 user.last = e["time"]
             if kind == "login_success" and user is not None and client is not None:
+                # A place becomes the account's own only when the client gave no reason for doubt before it got in. Otherwise an
+                # attacker with a stolen password would, after three sign-ins, look like the owner at home.
+                doubt = "" if address in user.addresses or address in self.trusted.get(name, []) else client.suspicious(name)
                 if not quiet:
-                    self._sign_in(e, moment, name, user, address, client)
+                    self._sign_in(e, moment, name, user, address, client, doubt)
+                    self._relay(e, moment, name, address)
                 user.role = str(e["data"].get("role", user.role))
                 user.sign_ins += 1
                 user.hours[time.gmtime(moment).tm_hour] += 1
                 user.began = user.began or moment
-                user.addresses[address] += 1
-                client.users[name] += 1
-                if len(client.users) == 1:  # what it asked for before signing in is what a customer asks for
+                if doubt:
+                    user.doubtful[address] += 1
+                    client.doubtful[name] += 1
+                else:
+                    user.addresses[address] += 1
+                    client.users[name] += 1
+                if not doubt and len(client.users) == 1 and client.users[name] == 1:  # what it asked for before signing in is what a customer asks for
                     for what in client.shapes:
                         self._customers_send(what, address)
                     client.strange.clear()
@@ -262,8 +353,11 @@ class Behavior:
                         seen.popleft()
             elif kind == "login_failure" and client is not None:
                 client.tried[name or "?"] += 1
+                if name:
+                    self._spread(e, moment, name[:80], address, quiet)
                 if not client.users:
                     self._strange(e, moment, address, client, f"account:{name or '?'}"[:80], quiet)
+                    self._spray(e, moment, address, client, (name or "?")[:80], quiet)
                 if user is not None:
                     user.failures += 1
                     user.failed.append((moment, address))
@@ -328,8 +422,134 @@ class Behavior:
         if self.detector is not None:
             self.detector.unlike_customers(address, e, [i for _, i in client.strange.values()], pages, accounts)
 
-    def _sign_in(self, e: dict[str, Any], moment: float, name: str, user: User, address: str, client: Client) -> None:
+    def _beat(self, e: dict[str, Any], moment: float, address: str, client: Client, quiet: bool) -> None:
+        """A client that never signed in and sends on a steady timer: the mark of a program, whatever it asks for and however slowly.
+        Judged on the spacing alone, so it needs no knowledge of the attack."""
+        client.beats.append((moment, e["id"]))
+        if quiet or len(client.beats) <= PACED_AT or moment - client.paced_told < 600:
+            return
+        times = [t for t, _ in client.beats]
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        mean = statistics.mean(gaps)
+        if mean < PACED_GAP:
+            return
+        spread = statistics.pstdev(gaps) / mean
+        if spread >= PACED_SPREAD:
+            return
+        client.paced_told = moment
+        self.raise_(address, "paced", 25, f"{address} sent {len(gaps) + 1} requests about {mean:.1f} seconds apart, varying by {round(100 * spread)}%. "
+                    "A person does not keep such a beat.", e)
+        if self.detector is not None:
+            from .detection import PACED_RULE
+            self.detector.raise_in_code(PACED_RULE, "client_address", address, {**e["data"], "time": e["time"]}, [i for _, i in client.beats],
+                                        len(gaps) + 1, PACED_TEXT.replace("{gap}", f"{mean:.1f}").replace("{spread}", str(round(100 * spread))))
+
+    def _spray(self, e: dict[str, Any], moment: float, address: str, client: Client, account: str, quiet: bool) -> None:
+        """Failed sign-ins to several accounts from an address that never signed in, spread over up to an hour. A customer who forgets a
+        password fails on one account; trying several is a spray, also when it goes slowly to stay under the fast rule (DET-005)."""
+        for old in [k for k, (at, _) in client.sprayed.items() if at < moment - SPRAY_WINDOW]:
+            del client.sprayed[old]
+        client.spray_told = min(client.spray_told, len(client.sprayed))
+        client.sprayed[account] = (moment, e["id"])
+        count = len(client.sprayed)
+        # Within DET-005's two minutes it is a fast spray, and that rule speaks for it; this one is for what is spread out longer.
+        fast = moment - min(at for at, _ in client.sprayed.values()) <= 120
+        if quiet or fast or count < SPRAY_ACCOUNTS or count <= client.spray_told:
+            return
+        client.spray_told = count
+        minutes = max(1, round((moment - min(at for at, _ in client.sprayed.values())) / 60))
+        self.raise_(address, "slow_spray", 35, f"{address} failed to sign in to {count} different accounts within {minutes} minutes and never "
+                    "signed in.", e)
+        if self.detector is not None:
+            from .detection import SLOW_SPRAY_RULE
+            self.detector.raise_in_code(SLOW_SPRAY_RULE, "client_address", address, {**e["data"], "time": e["time"]},
+                                        [i for _, i in client.sprayed.values()], count, SLOW_SPRAY_TEXT.replace("{minutes}", str(minutes)))
+
+    def _in_code(self, raw: dict[str, Any], key: str, value: str, e: dict[str, Any], evidence: list[int], measure: Any, text: str,
+                 extra: tuple = ()) -> None:
+        if self.detector is not None:
+            self.detector.raise_in_code(raw, key, value, {**e["data"], "client_address": e.get("client_address") or "",
+                                                          "username": e.get("username") or "", "time": e["time"]},
+                                        evidence, measure, text, extra)
+
+    def _shield(self, e: dict[str, Any], address: str, client: Client) -> None:
+        """The gateway's shield recognized an attack in one request. In watch mode it lets it through: the SOC acts on it here."""
+        from .detection import SHIELD_RULE
+        what = str(e["data"].get("what", "an attack request"))[:120]
+        self.raise_(address, "shield", 30, f"The gateway's shield recognized {len(client.shielded)} attack request(s) from {address}.", e)
+        self._in_code(SHIELD_RULE, "client_address", address, {**e, "data": {**e["data"], "what_": what}}, list(client.shielded),
+                      len(client.shielded), SHIELD_TEXT.replace("{what}", "{what_}"))
+
+    def _headless(self, e: dict[str, Any], address: str, agent: str) -> None:
+        from .detection import HEADLESS_RULE
+        self.raise_(address, "headless", 20, f"{address} sends with a headless or automated browser.", e)
+        self._in_code(HEADLESS_RULE, "client_address", address, {**e, "data": {**e["data"], "program": agent[:80]}}, [e["id"]], 1, HEADLESS_TEXT)
+
+    def _wave(self, e: dict[str, Any], moment: float, address: str, client: Client, quiet: bool) -> None:
+        """Bursts of requests with the same quiet between them, from a client that never signed in: a program on a schedule that waits
+        out a short window, which no one burst shows."""
+        start, last, count = client.burst
+        if moment - last > WAVE_QUIET:
+            if count >= WAVE_BURST:
+                client.waves.append((start, e["id"]))
+            client.burst = [moment, moment, 1]
+        else:
+            client.burst = [start, moment, count + 1]
+        if quiet or len(client.waves) < WAVES_AT or moment - client.waves_told < 3600:
+            return
+        starts = [s for s, _ in client.waves][-WAVES_AT:]
+        gaps = [b - a for a, b in zip(starts, starts[1:])]
+        mean = statistics.mean(gaps)
+        if mean < 60 or statistics.pstdev(gaps) / mean >= WAVE_SPREAD:
+            return
+        client.waves_told = moment
+        from .detection import WAVES_RULE
+        spread = round(100 * statistics.pstdev(gaps) / mean)
+        self.raise_(address, "waves", 25, f"{address} sent in {len(starts)} bursts about {round(mean)} seconds apart and never signed in.", e)
+        self._in_code(WAVES_RULE, "client_address", address, e, [i for _, i in client.waves], len(starts),
+                      WAVES_TEXT.replace("{gap}", str(round(mean))).replace("{spread}", str(spread)))
+
+    def _spread(self, e: dict[str, Any], moment: float, name: str, address: str, quiet: bool) -> None:
+        """One account failing from many addresses: a spray spread over addresses so that no one address fails often."""
+        seen = self.failed_on.setdefault(name, deque(maxlen=200))
+        seen.append((moment, address, e["id"]))
+        while seen and seen[0][0] < moment - SPREAD_WINDOW:
+            seen.popleft()
+        if len(self.failed_on) > 5000:
+            self.failed_on.pop(next(iter(self.failed_on)))
+        places = {a for _, a, _ in seen if a}
+        if quiet or len(places) < SPREAD_ADDRESSES or moment - self.spread_told.get(name, 0) < SPREAD_WINDOW:
+            return
+        self.spread_told[name] = moment
+        minutes = max(1, round((moment - seen[0][0]) / 60))
+        from .detection import SPREAD_SPRAY_RULE
+        self.raise_(name, "spread_spray", 35, f"{name} failed to sign in from {len(places)} different addresses within {minutes} minutes.", e,
+                    name if name in self.users else "", "")
+        self._in_code(SPREAD_SPRAY_RULE, "username", name, e, [i for _, _, i in seen], len(places), SPREAD_TEXT.replace("{minutes}", str(minutes)),
+                      tuple(f"address:{a}" for a in sorted(places)))
+
+    def _relay(self, e: dict[str, Any], moment: float, name: str, address: str) -> None:
+        """The second sign-in step finished from another address than the password, or long after it: the code or the half-done sign-in
+        was handed on. A customer types the code at once, where they typed the password."""
+        got = self.password_ok.pop(name[:80], None)
+        if not got or moment - got[0] > 300 or moment < got[0]:
+            return
+        elsewhere, late = got[1] != address, moment - got[0] >= RELAY_LATE
+        if not elsewhere and not late:
+            return
+        how = f"from {address}" + (f", {round(moment - got[0])} seconds later" if late else "") if elsewhere else f"{round(moment - got[0])} seconds later"
+        from .detection import RELAY_RULE
+        self.raise_(name, "relay", 40, f"{name} gave the password from {got[1]} and finished the second step {how}.", e, name, address)
+        self._in_code(RELAY_RULE, "username", name, e, [got[2], e["id"]], round(moment - got[0]),
+                      RELAY_TEXT.replace("{first}", got[1] or "?").replace("{how}", how),
+                      tuple(f"address:{a}" for a in {got[1], address} if a))
+
+    def _sign_in(self, e: dict[str, Any], moment: float, name: str, user: User, address: str, client: Client, doubt: str = "") -> None:
         """What is unusual about a sign-in that just succeeded, judged against what was known before it."""
+        if doubt and not client.doubtful.get(name):  # once per client and account: later sign-ins update the same alert
+            from .detection import STRANGER_RULE
+            self.raise_(name, "stranger", 45, f"{name} signed in from {address}, an address it never used; before that {doubt}.", e, name, address)
+            self._in_code(STRANGER_RULE, "username", name, e, [e["id"]], 1, STRANGER_TEXT.replace("{why}", doubt))
         known = set(user.addresses) | set(self.trusted.get(name, []))
         if user.sign_ins >= 3 and address not in known:
             usual = ", ".join(a for a, _ in user.addresses.most_common(2))
@@ -404,10 +624,10 @@ class Behavior:
 
     def alerts(self) -> None:
         """Every new alert adds to the risk of the address and account it names."""
-        found = state.rows(self.store, "SELECT number, id, rule, name, severity, subjects, last_time FROM alerts WHERE number > ? ORDER BY number LIMIT 200",
+        found = state.rows(self.store, "SELECT number, id, rule, name, severity, subjects, last_time, status FROM alerts WHERE number > ? ORDER BY number LIMIT 200",
                            self.last_alert)
         for a in found:
-            for subject in json.loads(a["subjects"]):
+            for subject in json.loads(a["subjects"]) if a["status"] != "shadow" else []:  # a rule in shadow adds no risk yet
                 kind, _, value = subject.partition(":")
                 if kind in ("address", "user"):
                     with self.store.lock, self.store.db:
@@ -553,6 +773,7 @@ class Behavior:
                 u = self.users[name]
                 return {"type": "account", "name": name, "role": u.role, "risk": round(self.risk(name)), "first_seen": u.first, "last_seen": u.last,
                         "sign_ins": u.sign_ins, "failed_sign_ins": u.failures, "usual_addresses": dict(u.addresses.most_common(5)),
+                        "doubtful_addresses": dict(u.doubtful.most_common(5)),
                         "confirmed_by_owner": self.trusted.get(name, []), "actions": dict(u.actions), "unusual": recent,
                         "usual_hours": usual_hours(u.hours), "hours_known": self.hours_known(u, time.time())}
             if name in self.clients:

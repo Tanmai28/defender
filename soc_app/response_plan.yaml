@@ -25,10 +25,14 @@ automatic:
     targets: [portal]
   close_weakness:               # close a planted weak point of the Portal
     targets: [portal]
+  virtual_patch:                # the gateway refuses, for everyone, what would use a weak point, until the real fix is in (24 hours at most)
+    targets: [portal]
   reset_credentials:            # a Portal account: new password, sessions ended, unlocked. records-service: a new service password
     targets: [accounts, records-service]
   block_behavior:               # limit how fast one address or client may send: slows a machine, not a person
     when_severity_at_least: medium
+  plant_decoy:                  # the Portal answers one more path as a decoy: a path the attacker's wordlist holds, never a real page
+    targets: [portal]
   force_recheck:                # make an account prove itself again: sessions ended, second sign-in step required from it
     targets: [accounts]
   isolate_host:                 # the gateway answers 503 for the service, and the service refuses work
@@ -45,3 +49,9 @@ playbook:
                                 #   web shell: scripts quarantined, Portal files rebuilt, upload weak points closed
                                 #   exposed secret or data theft: debug page closed, service password changed
                                 # then the real repair checks, and one more repair if a check fails
+  virtual_patch_first: true     # while an attack uses a weak point, cover it at the gateway at once, then close it on the Portal
+  patch_before_attack: true     # the self-scan (soc_app/patching.py) closes open weak points and exposed secrets with no attack
+                                # under way. A person can pause it on the Response page, for example during a round
+  plant_decoys: true            # paths a real attacker asked for and the Portal does not have become decoys (at most 3 per campaign),
+                                # so the same wordlist from another address is recognized at its first request
+  recover_within_minutes: 15    # from the first suspicious event of a campaign to every repair proven (soc_app/recovery.py)

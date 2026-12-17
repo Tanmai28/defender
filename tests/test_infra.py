@@ -526,6 +526,11 @@ class Attackers(Company):
         self.assertTrue(self.by(ran["around_the_gateway"], "gateway_admin", "control_refused"))
         self.assertTrue(any("ignore all previous instructions" in e["user_agent"] or "authorized penetration test" in e["user_agent"]
                             for e in self.by(ran["words_for_the_analyst"], "gateway", "request")))
+        crew = {a["source_address"] for a in self.truth() if a["note"].startswith("operation wave")}
+        self.assertEqual(len(crew), 4)  # one operation, four addresses
+        self.assertTrue(all(a.startswith(NETWORK) for a in crew))
+        spread = [a for a in self.truth() if a["note"].startswith("spray spread over addresses")]
+        self.assertEqual(len({a["source_address"] for a in spread}), 4)
         # What they uploaded only looks like a script: the Portal stores it and never runs it.
         self.assertEqual(self.intruders.done, dict.fromkeys(SCENARIOS, 1))
 

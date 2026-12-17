@@ -18,12 +18,14 @@ sub_agents:
   - name: weakness_closer
     title: Weakness Closer
     mission: Fixes the weak points the attack used.
-    tools: [list_weaknesses, close_weakness, get_attack_paths]
+    tools: [list_weaknesses, close_weakness, virtual_patch, get_attack_paths]
     effort: low
     instructions: |
       List the weak points on the hosts you are given, and request a fix for those this attack used
       or could use next. Get the attack paths to see which step is most likely next and what
       closing it costs the business. Give the weakness ID and the likely side effects in the reason.
+      When the real fix must wait, request a virtual patch for the same weakness ID: the gateway
+      then refuses whatever would use it, for everyone, until the real fix is in.
   - name: spread_blocker
     title: Spread Blocker
     mission: Blocks the attack's behavior on computers it has not reached.

@@ -20,6 +20,7 @@ from .telemetry import Store
 QUIET_KINDS = ("heartbeat", "request", "control", "decoy_port_ready", "delivery_restored", "login_success", "login_password_ok", "records_read",
                "payment_created", "signin")
 CONTAINING = ("block_indicator", "disable_account", "isolate_host", "block_behavior", "force_recheck")
+EXPLOITING = ("initial_access", "persistence", "lateral_movement", "collection")  # past looking and guessing: the attack got something
 SLA = {"critical": 15 * 60, "high": 60 * 60, "medium": 4 * 3600, "low": 24 * 3600}  # the charter's response times, in seconds
 
 
@@ -32,6 +33,7 @@ class Metrics:
                  activity: Any = None):
         self.store, self.detector, self.responder, self.verifier = store, detector, responder, verifier
         self.behavior, self.predictor, self.activity = behavior, predictor, activity
+        self.recovery: Any = None  # soc_app/recovery.py, when it runs
         self._cache: dict[str, tuple[float, Any]] = {}
 
     def cached(self, name: str, seconds_: float, work: Any) -> Any:
@@ -90,13 +92,22 @@ class Metrics:
             repaired = state.rows(self.store, """SELECT MAX(time) AS t FROM actions WHERE campaign = ? AND action = 'verify_repair' AND outcome = 'done'
                                                  AND result LIKE '%"passed": true%'""", c["id"])[0]["t"]
             created = first[0]["created"]
+            # Early warning: how long before its first exploit the SOC had already raised an alert on this attack. An attack that was
+            # contained and never got past looking and guessing was stopped before any exploit.
+            exploit = state.rows(self.store, f"SELECT MIN(created) AS t FROM alerts WHERE campaign = ? AND stage IN ({','.join('?' * len(EXPLOITING))})",
+                                 c["id"], *EXPLOITING)[0]["t"]
             rows.append({"campaign": c["id"], "severity": c["severity"], "status": c["status"], "first_time": c["first_time"],
                          "detect_seconds": round(max(0.0, created - seen), 2) if seen else None,
                          "contain_seconds": round(max(0.0, seconds(contained) - created), 2) if contained else None,
-                         "repair_seconds": round(max(0.0, seconds(repaired) - created), 2) if repaired else None})
+                         "repair_seconds": round(max(0.0, seconds(repaired) - created), 2) if repaired else None,
+                         "warning_seconds": round(max(0.0, exploit - created), 2) if exploit else None,
+                         "stopped_before_exploit": bool(contained) and not exploit})
         return {"campaigns": rows, "detect": middle([r["detect_seconds"] for r in rows if r["detect_seconds"] is not None]),
                 "contain": middle([r["contain_seconds"] for r in rows if r["contain_seconds"] is not None]),
                 "repair": middle([r["repair_seconds"] for r in rows if r["repair_seconds"] is not None]),
+                "warning": middle([r["warning_seconds"] for r in rows if r["warning_seconds"]]),
+                "stopped_before_exploit": sum(r["stopped_before_exploit"] for r in rows),
+                "reached_exploit": sum(r["warning_seconds"] is not None for r in rows),
                 "contained": sum(r["contain_seconds"] is not None for r in rows), "repaired": sum(r["repair_seconds"] is not None for r in rows)}
 
     # --- Business resilience ---
@@ -159,6 +170,11 @@ class Metrics:
             age = time.time() - r["at"]
             out.append({"id": r["id"], "what": r["question"], "where": "Users and entities", "severity": "high", "waiting_seconds": round(age),
                         "left_seconds": round(30 * 60 - age), "campaign": r["campaign"]})
+        if self.recovery is not None:  # every attack not yet recovered, against its recovery deadline
+            for r in self.recovery.overview()["running"]:
+                out.append({"id": r["campaign"], "what": f"Recover {r['campaign']}: {'; '.join(r['missing'][:2]) or 'checking'}", "where": "Response",
+                            "severity": "critical", "waiting_seconds": round(time.time() - seconds(r["started"])), "left_seconds": r["left_seconds"],
+                            "campaign": r["campaign"]})
         return sorted(out, key=lambda r: r["left_seconds"])
 
     # --- Coverage of attack techniques ---
@@ -181,4 +197,5 @@ class Metrics:
     def overview(self) -> dict[str, Any]:
         return {"funnel": self.funnel(), "speed": self.speed(), "resilience": self.resilience(), "deadlines": self.deadlines(),
                 "coverage": self.coverage(), "ai": self.activity.usage() if self.activity else None,
-                "prediction": self.predictor.accuracy() if self.predictor else None}
+                "prediction": self.predictor.accuracy() if self.predictor else None,
+                "recovery": self.recovery.overview() if self.recovery is not None else None}

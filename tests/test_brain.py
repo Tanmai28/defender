@@ -135,7 +135,11 @@ class Verdicts(Brain):
         again = [a for a in self.detector.alerts() if a["rule"] == "DET-015"][0]
         self.assertNotEqual(again["campaign"], first["campaign"])
         reasons = self.verdicts()["DET-015"]["reasons"]
-        self.assertTrue(any(r["points"] == 20 and f"{ATTACKER} was part of {first['campaign']}" in r["text"] for r in reasons), reasons)
+        # The shield's report on the second request (DET-109) is an alert too, and with the gap patched away it is a campaign of
+        # its own: the reason may name that one or the first. Either way it is another attack of this address, rated real.
+        others = {a["campaign"] for a in self.detector.alerts() if a["campaign"] != again["campaign"]}
+        self.assertIn(first["campaign"], others)
+        self.assertTrue(any(r["points"] == 20 and any(f"{ATTACKER} was part of {c}," in r["text"] for c in others) for r in reasons), reasons)
 
     def test_an_owners_forgotten_password_is_a_false_alarm_and_nothing_changes(self):
         self.approve()
@@ -456,7 +460,10 @@ class UnlikeCustomers(Brain):
             self.ask("GET", path, User_Agent=BROWSER)
         self.think()
         found = self.unlike()
-        self.assertEqual([(a["key"], a["subjects"], len(a["evidence"])) for a in found], [(ATTACKER, [f"address:{ATTACKER}"], 3)])
+        self.assertEqual([(a["key"], len(a["evidence"])) for a in found], [(ATTACKER, 3)])
+        # its address, and the gateway's id for its client, which joins it to what the same client sends from another address
+        self.assertEqual(found[0]["subjects"][0], f"address:{ATTACKER}")
+        self.assertTrue(all(s.startswith("id:") for s in found[0]["subjects"][1:]), found[0]["subjects"])
         self.assertIn(f"{ATTACKER} did 3 things no customer does", found[0]["explanation"])
         self.assertIn("3 kinds of request", found[0]["explanation"])
         self.assertEqual({a["rule"] for a in self.detector.alerts(size=50)}, {"DET-101"})  # no rule saw anything, and no customer is named
@@ -494,7 +501,7 @@ class UnlikeCustomers(Brain):
         self.think()
         self.assertEqual(self.unlike(), [])
 
-    def test_rated_real_it_is_a_persons_block_because_behavior_alone_is_only_medium(self):
+    def test_rated_real_it_is_slowed_at_once_because_behavior_alone_is_only_medium(self):
         self.approve()
         self.customers()
         for n in range(6):  # a program asking for pages that do not exist
@@ -503,9 +510,9 @@ class UnlikeCustomers(Brain):
         self.think()
         self.assertEqual(self.verdicts()["DET-101"]["verdict"], "real")
         self.assertEqual(self.blocks(), set())  # the approved plan blocks by itself only from severity high
-        asked = [w for w in self.responder.overview()["waiting"] if (w["action"], w["target"]) == ("block_indicator", ATTACKER)]
-        self.assertEqual(len(asked), 1)
-        self.assertEqual(self.responder.decide(asked[0]["id"], True)["outcome"], "done")
+        slowed = [a for a in self.actions() if (a["action"], a["target"]) == ("block_behavior", ATTACKER)]
+        self.assertEqual([(a["outcome"], a["approved_by"]) for a in slowed], [("done", "plan")])  # slowed now, not left waiting
+        self.assertEqual(self.responder.act("block_indicator", {"target": ATTACKER, "reason": "a person blocks it"})["outcome"], "done")
         self.assertEqual(self.ask("GET", "/")[0], 403)
         self.assertEqual(self.ask("GET", "/", source=self.customer(0)[2])[0], 200)
 

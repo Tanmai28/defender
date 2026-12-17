@@ -91,7 +91,11 @@ class Playbook(Responding):
             self.ask("GET", "/")
         self.respond()
         self.assertEqual(self.blocks(), set())
-        self.assertIn("only for high severity or above; this is medium", self.responder.overview()["waiting"][0]["why"])
+        self.assertIn("only for high severity or above; this is medium", self.responder.why_ask("block_indicator", ATTACKER, "medium"))
+        # Not left waiting for a person: the plan allows a speed limit at medium, so the sender is slowed now, not blocked.
+        slowed = [a for a in self.actions() if a["action"] == "block_behavior"]
+        self.assertEqual([(a["target"], a["outcome"], a["approved_by"]) for a in slowed], [(ATTACKER, "done", "plan")])
+        self.assertNotIn(("block_indicator", ATTACKER), [(w["action"], w["target"]) for w in self.responder.overview()["waiting"]])
 
     def test_a_taken_over_account_is_locked_and_signed_out(self):
         self.approve()
@@ -120,6 +124,7 @@ class Playbook(Responding):
         self.respond()
         self.assertEqual(self.blocks(), set())
         self.assertIn("never", self.responder.overview()["waiting"][0]["why"])
+        self.assertFalse(any(a["action"] == "block_behavior" for a in self.actions()))  # asked, not slowed in its place
 
 
 class Plans(Responding):

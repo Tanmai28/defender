@@ -239,6 +239,39 @@ function Record({ actions, act }) {
   )
 }
 
+function Patching({ act }) {
+  const [p, setP] = useState(null)
+  const [gate, setGate] = useState({})
+  useEvery(4000, () => Promise.all([
+    api('patching').then(setP, () => {}),
+    api('readiness').then((r) => setGate(r.gateway ?? {}), () => {}),
+  ]))
+  if (!p?.enabled && p?.enabled !== false) return null
+  const open = p.last?.open ?? []
+  const patches = Object.entries(gate.patches ?? {})
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2><Icon name="protect" />Patching before and during an attack</h2>
+        <span className={`chip ${p.enabled ? 'good' : 'warn'}`}>{p.enabled ? 'On: open weak points are closed by themselves' : p.settings?.paused ? 'Paused by a person' : 'Off in the plan'}</span>
+      </div>
+      <p className="note">Before an attack, the self-scan closes what it finds every {p.every_seconds} seconds, through the approved plan. During one,
+        the gateway first refuses, for everyone, what would use the weak point (a virtual patch), then the Portal is fixed and the patch is lifted.</p>
+      <dl className="pairs">
+        <dt>Open now</dt><dd className="mono">{open.join(', ') || 'none'}</dd>
+        <dt>Closed before any attack</dt><dd>{p.closed_before_attack}, of which {p.proven} proven on the Portal</dd>
+        <dt>Covered at the gateway</dt><dd className="mono">{patches.map(([id]) => id).join(', ') || 'none'}</dd>
+      </dl>
+      <div className="controls">
+        {p.settings?.paused
+          ? <button className="primary" onClick={() => act('response/patching', { paused: false }, 'Let the self-scan close weak points by itself again?')}>Resume patching</button>
+          : <button className="quiet" onClick={() => act('response/patching', { paused: true }, 'Pause patching before an attack? The self-scan keeps reporting but closes nothing by itself, for example during a round.')}>Pause patching</button>}
+        <a className="text-link" href="#/readiness">Every weak point on the Readiness page</a>
+      </div>
+    </section>
+  )
+}
+
 export function Response() {
   const [overview, setOverview] = useState(null)
   const [error, setError] = useState('')
@@ -268,6 +301,7 @@ export function Response() {
           <Safety overview={overview} act={act} />
           <Shield shield={overview.shield} kill={overview.kill_switch} act={act} />
           <Plan plan={overview.plan} act={act} />
+          <Patching act={act} />
           <AttackTypes campaigns={overview.attack_types ?? []} />
           <Waiting waiting={overview.waiting} act={act} />
           <State state={overview.state} checks={overview.checks} act={act} />

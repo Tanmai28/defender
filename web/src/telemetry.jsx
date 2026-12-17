@@ -146,6 +146,31 @@ function Events() {
   )
 }
 
+function Watch() {
+  const [r, setR] = useState(null)
+  useEvery(5000, () => api('readiness').then(setR, () => {}), [])
+  if (!r?.enabled) return null
+  const f = r.flood
+  const changes = r.assets?.changes ?? []
+  return (
+    <div className="cols">
+      <section className="card">
+        <div className="card-head"><h2>Alert flood guard</h2><small>{f.flooding ? 'flooding now' : 'calm'}</small></div>
+        <div className="flood">
+          <span className="clock-track"><i className={f.flooding ? 'bad' : f.per_minute >= f.flood_at / 2 ? 'warn' : 'good'} style={{ width: `${Math.min(100, 100 * f.per_minute / f.flood_at)}%` }} /></span>
+          <small>{f.per_minute} alerts in the last minute; {f.flood_at} or more is a flood (DET-106). During one, only critical attacks get an AI case.</small>
+        </div>
+      </section>
+      <section className="card">
+        <div className="card-head"><h2>Asset discovery</h2><a className="text-link" href="#/readiness">Readiness</a></div>
+        <p className="note">Ports, Portal accounts and sensors, swept every {r.assets?.every_seconds} seconds from the operating system's own list; nothing is sent to any port.</p>
+        <p>{Object.entries(r.assets?.counts ?? {}).map(([k, c]) => `${c.total} ${k}s`).join(' · ')}</p>
+        {changes.length > 0 && <p className="note">Latest change: {changes[0].name} {changes[0].change} at {changes[0].time.slice(11, 19)} UTC.</p>}
+      </section>
+    </div>
+  )
+}
+
 export function Telemetry() {
   const [overview, setOverview] = useState(null)
   const [error, setError] = useState('')
@@ -162,6 +187,7 @@ export function Telemetry() {
       {overview?.enabled && (
         <>
           <Sensors overview={overview} />
+          <Watch />
           <Siem siem={overview.siem} />
           <Kinds overview={overview} />
           <Events />

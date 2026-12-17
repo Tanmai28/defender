@@ -33,6 +33,11 @@ CLIENT = re.compile(r"[0-9a-f]{16}")
 SERVICES = ("portal", "records")
 RECORDS_PREFIX = "/records-api"
 MAX_REPLY = 5_000_000
+# Virtual patches: the gateway stands in for a fix of the Portal that is not in place yet. Each covers one planted weak point, for
+# everyone, until the SOC lifts it or it expires. A weak point the shield has a signature for is covered by refusing that signature;
+# the missing sign-in lockout is covered by the gateway counting failed sign-ins itself.
+PATCHABLE = {covers: signature for signature, (_, covers) in SIGNATURES.items() if covers} | {"W-NO-LOCKOUT": "lockout"}
+LOGIN_FAILURES = (5, 15 * 60)  # what the stand-in lockout allows: failed sign-ins per address, and the seconds they count and hold for
 
 
 def target(value: Any) -> str:
@@ -56,15 +61,32 @@ class Enforcement:
         self.isolated: set[str] = set(saved.get("isolated", []))
         self.recent: dict[str, deque[float]] = defaultdict(deque)
         self.shield = Shield(saved.get("shield", {}))
+        self.patches: dict[str, dict[str, Any]] = {k: v for k, v in saved.get("patches", {}).items() if k in PATCHABLE}  # weak point -> until, reason
+        self.login_failures: dict[str, deque[float]] = defaultdict(deque)
 
     def save(self) -> None:
-        write_json(self.file, {"blocks": self.blocks, "limits": self.limits, "isolated": sorted(self.isolated), "shield": self.shield.saved()})
+        write_json(self.file, {"blocks": self.blocks, "limits": self.limits, "isolated": sorted(self.isolated), "shield": self.shield.saved(),
+                               "patches": self.patches})
 
     def status(self) -> dict[str, Any]:
         with self.lock:
             now = time.time()
             return {"blocks": {t: b for t, b in self.blocks.items() if not b["until"] or b["until"] > now}, "limits": dict(self.limits),
-                    "isolated": sorted(self.isolated), "shield": self.shield.status()}
+                    "isolated": sorted(self.isolated), "shield": self.shield.status(),
+                    "patches": {w: p for w, p in self.patches.items() if p["until"] > now}, "patchable": sorted(PATCHABLE)}
+
+    def patched(self, weakness: str) -> bool:
+        patch = self.patches.get(weakness)
+        return bool(patch) and patch["until"] > time.time()
+
+    def too_many_failures(self, address: str, failed: bool = False) -> bool:
+        """The stand-in for the Portal's lockout: count a failed sign-in, or say whether this address has had too many lately."""
+        now, seen = time.time(), self.login_failures[address]
+        while seen and seen[0] < now - LOGIN_FAILURES[1]:
+            seen.popleft()
+        if failed:
+            seen.append(now)
+        return len(seen) >= LOGIN_FAILURES[0]
 
     def refused(self, address: str, client: str) -> str:
         """Why this request is refused, or an empty string."""
@@ -106,11 +128,33 @@ class Public(Handler):
         except ValueError:
             sent = None  # too large to read: the application refuses it as before
         found = content(self.url.path, self.url.query, self.headers.get("User-Agent", ""), self.headers.get("Content-Type", "").lower(), sent)
+        if found and self._virtual_patch(SIGNATURES[found][1], found):
+            return
+        sign_in = self.command == "POST" and self.service == "portal" and self.url.path == "/login"
+        if sign_in and enforcement.patched("W-NO-LOCKOUT"):
+            with enforcement.lock:
+                over = enforcement.too_many_failures(self.peer)
+            if over:
+                return self._virtual_patch("W-NO-LOCKOUT", "lockout", status=429)
         if found and self._shield(found):
             return
         self._forward()
+        if sign_in and getattr(self, "status", 0) == 401:
+            with enforcement.lock:
+                enforcement.too_many_failures(self.peer, failed=True)
         if getattr(self, "status", 0) == 404 and enforcement.shield.guessed(self.peer):
             self._shield("guessing", answered=True)
+
+    def _virtual_patch(self, weakness: str, signature: str, status: int = 403) -> bool:
+        """Refuse a request that would use a weak point the SOC has covered with a virtual patch, whoever sends it. True if refused.
+        Unlike the shield's stop mode, the sender is not held: the patch closes the door, it does not judge the person."""
+        enforcement: Enforcement = self.server.enforcement
+        if not weakness or not enforcement.patched(weakness):
+            return False
+        self.outcome = f"virtual patch {weakness}"
+        self.server.log("virtual_patch", weakness=weakness, signature=signature, path=self.url.path[:300], **self.who())
+        self.page(status, "Refused", "The security gateway refused this request.")
+        return True
 
     def _shield(self, signature: str, answered: bool = False) -> bool:
         """Report what the shield recognized. In stop mode also refuse the request, unless it was `answered` already, and hold
@@ -228,6 +272,14 @@ class Admin(Handler):
                 if t not in SERVICES:
                     raise ValueError
                 (enforcement.isolated.add if action == "isolate" else enforcement.isolated.discard)(t)
+            elif action == "virtual_patch":  # minutes 0 lifts it
+                t, minutes = str(body.get("weakness")), int(body.get("minutes", 0))
+                if t not in PATCHABLE or not 0 <= minutes <= 1440:
+                    raise ValueError
+                if minutes:
+                    enforcement.patches[t] = {"until": time.time() + 60 * minutes, "reason": reason, "signature": PATCHABLE[t]}
+                else:
+                    enforcement.patches.pop(t, None)
             elif action == "shield":  # the mode, and the established customers the shield must never hold
                 mode, trusted = body.get("mode"), body.get("trusted", [])
                 if mode not in MODES or not isinstance(trusted, list) or len(trusted) > 5000:

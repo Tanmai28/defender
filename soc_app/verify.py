@@ -12,22 +12,28 @@ No AI decides here, and no text from an event is ever treated as an instruction.
 """
 
 import json
+import math
 import re
 import threading
 import time
 from typing import Any
 
-from . import state
+from . import audit, state
 from .state import addresses, seconds, users
 from .telemetry import Store
 
 REAL, UNSURE, FALSE = "real", "unsure", "false_alarm"
 REAL_FROM, FALSE_UP_TO = 70, 35
-RECENT = 30 * 60        # seconds in which an alert that is not yet real is judged again
+RECENT = 30 * 60        # seconds in which an alert that is not yet real is judged again at every step
+LONG_RECENT = 6 * 3600  # seconds in which an unsure alert is still judged again, every LONG_EVERY seconds: a slow attacker's evidence arrives late
+LONG_EVERY = 60
 ESTABLISHED_AFTER = 600  # seconds a client must have been known, with clean sign-ins, to count as an established customer
 WEIGHT = {"low": 0.25, "medium": 0.5, "high": 0.75, "critical": 1.0}
+DECOY_RULES = ("DET-001", "DET-002", "DET-007", "DET-008")  # rules no customer can raise: the model never second-guesses them
 DECOY_KINDS = ("decoy_touched", "decoy_port_touched", "decoy_credential_used")
-TOOL_AGENT = re.compile(r"curl|wget|python|httpx|aiohttp|go-http|java/|libwww|nmap|nikto|sqlmap|masscan|zgrab|gobuster|ffuf|hydra|scrapy|^$", re.I)
+TOOL_AGENT = re.compile(r"curl|wget|python|httpx|aiohttp|go-http|java/|libwww|nmap|nikto|sqlmap|masscan|zgrab|gobuster|ffuf|hydra|scrapy|"
+                        r"headless|phantomjs|puppeteer|playwright|selenium|webdriver|^$", re.I)
+HEADLESS_AGENT = re.compile(r"headless|phantomjs|puppeteer|playwright|selenium|webdriver", re.I)
 
 # How much a rule's match means by itself, before anything else is known. From what the rule looks at:
 # a decoy has no legitimate use; a count of requests or failed sign-ins can also come from a busy or forgetful person.
@@ -57,6 +63,22 @@ FIDELITY: dict[str, tuple[int, str]] = {
     "DET-023": (90, "The infrastructure's own log shipper always has the collector's token."),
     "DET-100": (40, "A sensor can fail by itself; it can also be stopped."),
     "DET-101": (50, "Behaving like no customer is not proof of an attack: a lost visitor or a broken program can do the same."),
+    "DET-102": (60, "A service that appeared outside any release is how a backdoor listens; it can also be a change nobody recorded."),
+    "DET-103": (65, "An account that appeared outside the Portal's own sign-up is rarely legitimate here: there is no sign-up."),
+    "DET-104": (55, "A steady timer is a program's mark; a monitoring tool or a partner's integration keeps one too."),
+    "DET-105": (70, "Failing on several accounts from one address is a spray, however slowly; a forgetful customer fails on one."),
+    "DET-106": (60, "Alerts in a flood are meant to bury the real one; a broken sensor can also repeat itself."),
+    "DET-107": (90, "A real secret in a served file can be read by anyone who downloads it."),
+    "DET-108": (70, "A client that tried other accounts, probed or was flagged before it got in is not the account's owner; a shared office can look alike."),
+    "DET-109": (65, "The shield recognizes an attack in one request; a customer rarely writes text that looks like one."),
+    "DET-110": (60, "Addresses that share a client, a program and the same targets are one operator; a shared network can look alike."),
+    "DET-111": (75, "One account failing from many addresses at once is a distributed spray; one person has one or two places."),
+    "DET-112": (55, "Bursts on a schedule are a program's mark; a cron job of a partner keeps one too."),
+    "DET-113": (70, "The second step finished from another address, or long after the password, is how a code is relayed; a slow phone can do it too."),
+    "DET-114": (60, "A headless browser is a program, not a person; monitoring tools use them too."),
+    "DET-116": (70, "A company service connecting out to a place nobody declared is how data leaves; an unrecorded update can do it too."),
+    "DET-117": (85, "A real secret in the project's files is published with them."),
+    "DET-118": (60, "The AI key used far beyond its pattern can be stolen or a loop gone wrong."),
     **{f"DET-{n:03d}": (60, "Wazuh's own rules raised it, at its level 7 or more; how reliable each of them is here is not yet measured.")
        for n in range(24, 31)},
     "DET-031": (55, "Wazuh rates it high, but names no ATT&CK tactic, so what it means for this attack is open."),
@@ -68,6 +90,7 @@ DEFAULT = (55, "A rule the SOC's agents wrote; its reliability is not yet known.
 class Verifier:
     def __init__(self, store: Store, detector: Any, responder: Any = None, behavior: Any = None, every: float = 1.0):
         self.store, self.detector, self.responder, self.behavior, self.every = store, detector, responder, behavior, every
+        self.fpmodel: Any = None  # the false-alarm model (soc_app/fpmodel.py), set by App.attach
         self.stopped, self.thread, self.errors = threading.Event(), None, 0
         self.judging = threading.Lock()
         state.prepare(store)
@@ -77,6 +100,7 @@ class Verifier:
                     alert TEXT PRIMARY KEY, number INTEGER, time TEXT, verdict TEXT NOT NULL, confidence INTEGER NOT NULL, risk INTEGER NOT NULL,
                     reasons TEXT NOT NULL, updated REAL NOT NULL, held INTEGER NOT NULL DEFAULT 0, first_verdict TEXT, changes INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS verdict_overrides (alert TEXT PRIMARY KEY, said TEXT NOT NULL, by TEXT NOT NULL, time TEXT NOT NULL, note TEXT);
+                CREATE TABLE IF NOT EXISTS fp_features (alert TEXT PRIMARY KEY, features TEXT NOT NULL, updated REAL NOT NULL);
             """)
 
     # --- Running ---
@@ -102,6 +126,13 @@ class Verifier:
         found = state.rows(self.store, """SELECT a.* FROM alerts a LEFT JOIN verdicts v ON v.alert = a.id
                                           WHERE v.alert IS NULL OR a.updated > v.updated OR (v.verdict != 'real' AND a.created > ?)
                                           ORDER BY a.number LIMIT 200""", time.time() - RECENT)
+        if time.time() - getattr(self, "_long_judged", 0) >= LONG_EVERY:  # older unsure alerts: evidence from a slow attacker still arrives
+            self._long_judged = time.time()
+            known = {a["id"] for a in found}
+            found += [a for a in state.rows(self.store, """SELECT a.* FROM alerts a JOIN verdicts v ON v.alert = a.id
+                                                          WHERE v.verdict = 'unsure' AND a.created <= ? AND a.created > ?
+                                                          ORDER BY a.number DESC LIMIT 200""", time.time() - RECENT, time.time() - LONG_RECENT)
+                      if a["id"] not in known]
         for a in found:
             a["evidence"], a["subjects"] = json.loads(a["evidence"]), json.loads(a["subjects"])
             self.judge(a)
@@ -121,11 +152,18 @@ class Verifier:
             decoys = self.store.db.execute(
                 f"SELECT COUNT(*) FROM events WHERE client_address = ? AND kind IN ({','.join('?' * len(DECOY_KINDS))})",
                 (address, *DECOY_KINDS)).fetchone()[0]
+            # Before its first sign-in: an attacker with a guessed or stolen password got in after failures or after the shield saw it;
+            # a customer who later forgets a password fails after many clean sign-ins, which does not count here.
+            entry = self.store.db.execute(
+                """SELECT COALESCE(SUM(kind = 'login_failure'), 0), COALESCE(SUM(kind = 'shield'), 0) FROM events
+                   WHERE client_address = ? AND time < COALESCE((SELECT MIN(time) FROM events WHERE client_address = ? AND kind = 'login_success'), ?)""",
+                (address, address, before)).fetchone()
         found = dict(row)
         found["decoys"] = decoys
+        found["failed_before_entry"], found["shield"] = entry[0], entry[1]
         found["known_for"] = round(seconds(before) - seconds(found["first"])) if found["first"] else 0
         found["established"] = bool(found["sign_ins"] >= 2 and found["accounts"] == 1 and found["accounts_failed"] <= 1 and not decoys
-                                    and found["known_for"] >= ESTABLISHED_AFTER)
+                                    and found["known_for"] >= ESTABLISHED_AFTER and entry[0] <= 2 and not entry[1])
         return found
 
     def established(self, address: str) -> bool:
@@ -179,6 +217,14 @@ class Verifier:
         first = events[0]["time"] if events else a["first_time"]
         clients, accounts = addresses(a["subjects"]), users(a["subjects"])
         profiles = {c: self.profile(c, first) for c in clients[:3]}
+        # The same facts as numbers, for the false-alarm model (soc_app/fpmodel.py). Its labels never come from these verdicts.
+        feats: dict[str, Any] = {"fidelity": base / 100, "severity": WEIGHT.get(a["severity"], 0.5),
+                                 "hits": min(1.0, math.log1p(a.get("hits") or 1) / math.log(50)),
+                                 "established": int(any(p["established"] for p in profiles.values())),
+                                 "new_client": int(any(p["known_for"] < 300 for p in profiles.values())),
+                                 "decoys": int(a["rule"] not in DECOY_RULES and any(p["decoys"] for p in profiles.values())),
+                                 "failed_accounts": int(any(p["accounts_failed"] >= 3 for p in profiles.values())),
+                                 "known_hours": min(1.0, max((p["known_for"] for p in profiles.values()), default=0) / 86400)}
         for client, p in profiles.items():
             if p["established"]:
                 add(-25, f"{client} is an established customer: {p['sign_ins']} clean sign-ins as one account over {p['known_for'] // 60} minutes.")
@@ -191,17 +237,20 @@ class Verifier:
 
         if a.get("campaign"):
             rules, sources = self._sources(a["campaign"], a["rule"])
+            feats["other_rules"], feats["sensors"] = min(3, len(rules)) / 3, min(3, len(sources)) / 3
             if rules:
                 add(min(24, 8 * len(rules)), f"{len(rules)} other rule(s) fired on the same client or file: {', '.join(sorted(rules)[:6])}.")
             if len(sources) >= 2:
                 add(10, f"Seen by {len(sources)} independent sensors: {', '.join(sorted(sources))}.")
 
         if back := self._seen_before(a):
+            feats["seen_before"] = 1
             add(20, f"{back['subject']} was part of {back['campaign']}, an earlier attack rated real, {back['ago']} before this.")
 
         requests = [e for e in events if e["kind"] == "request"]
         if len(requests) >= 5:
             missing = sum(e["status"] in (404, 403, 401) for e in requests)
+            feats["refused_share"], feats["all_served"] = missing / len(requests), int(not missing)
             if missing * 2 >= len(requests):
                 add(15, f"{missing} of {len(requests)} requests in the evidence were refused or found nothing: guessing, not browsing.")
             elif not missing and a["rule"] in ("DET-003", "DET-004"):
@@ -209,12 +258,14 @@ class Verifier:
         agents = {str(e["data"].get("user_agent", "")) for e in events if "user_agent" in e["data"]}
         if agents and all(TOOL_AGENT.search(x) for x in agents):
             add(10, "The requests came from a program, not a browser.")
+            feats["tool_agent"] = 1
 
         if a["rule"] in ("DET-006", "DET-009"):  # who failed to sign in: the account's own user, or someone else?
             account = a["key"] if a["rule"] == "DET-006" else (accounts[0] if accounts else str(events[-1]["username"]) if events else "")
             sources = sorted({e["client_address"] for e in events if e["client_address"]})
             if account and sources:
                 usual = [s for s in sources if self._usual(account, s, first)]
+                feats["usual_place"] = int(len(usual) == len(sources))
                 if len(usual) == len(sources):
                     add(-30, f"Every attempt came from {', '.join(usual[:3])}, where {account} has signed in before: probably a forgotten password.")
                 else:
@@ -224,12 +275,23 @@ class Verifier:
         if self.behavior is not None:
             for name in [*clients[:2], *accounts[:2]]:
                 risk = self.behavior.risk(name)
+                feats["risk"] = max(feats.get("risk", 0), min(1.0, risk / 100))
                 if risk >= 60:
                     add(10, f"Behavior analytics rates {name} at {round(risk)} of 100.")
                     break
 
-        score = max(0, min(100, sum(r["points"] for r in reasons)))
         said = state.rows(self.store, "SELECT said, by FROM verdict_overrides WHERE alert = ?", a["id"])
+        model_may = not said and a["rule"] not in DECOY_RULES and not (a["severity"] == "critical" and a["stage"] in ("lateral_movement", "collection"))
+        if self.fpmodel is not None and model_may:
+            try:
+                if found := self.fpmodel.points(feats):
+                    add(*found)
+            except Exception:  # noqa: BLE001  the model is extra; the verdict stands without it
+                self.errors += 1
+        score = max(0, min(100, sum(r["points"] for r in reasons)))
+        with self.store.lock, self.store.db:
+            self.store.db.execute("INSERT INTO fp_features VALUES (?, ?, ?) ON CONFLICT (alert) DO UPDATE SET features = excluded.features, "
+                                  "updated = excluded.updated", (a["id"], json.dumps(feats), time.time()))
         if said:
             score = 100 if said[0]["said"] == REAL else 5
             reasons.append({"points": 0, "text": f"{said[0]['by']} said this is {'real' if said[0]['said'] == REAL else 'expected activity'}. "
@@ -279,6 +341,8 @@ class Verifier:
             self.store.db.execute("INSERT INTO verdict_overrides VALUES (?, ?, ?, ?, ?) ON CONFLICT (alert) DO UPDATE SET said = excluded.said, "
                                   "by = excluded.by, time = excluded.time, note = excluded.note",
                                   (alert, REAL if real else FALSE, by[:60], state.stamp(), note[:300]))
+            audit.prepare(self.store.db)
+            audit.append(self.store.db, by, "verdict_said", alert, {"said": REAL if real else FALSE, "note": note[:300]})
         a = found[0]
         a["evidence"], a["subjects"] = json.loads(a["evidence"]), json.loads(a["subjects"])
         return self.judge(a)

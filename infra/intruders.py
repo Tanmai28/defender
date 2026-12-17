@@ -370,11 +370,50 @@ def around_the_gateway(me: Intruder, rng: random.Random) -> Iterator[None]:
     yield
 
 
+HEADLESS = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/126.0.0.0 Safari/537.36"
+
+
+def operation(me: Intruder, rng: random.Random) -> Iterator[None]:
+    """An operation run the way an AI-driven attacker (ARTEX-style) runs one: several addresses with one program and one plan, each
+    doing only a little, in timed waves; a spray on one account spread over the addresses; then a leaked password used from one of
+    them. No single address looks like much; together they are one attack."""
+    crew = [me] + [Intruder(me.settings, f"{NETWORK}{rng.randrange(1, 250)}.{rng.randrange(1, 250)}", me.truth) for _ in range(3)]
+    for m in crew:
+        m.agent = HEADLESS
+    words = rng.sample(PAGES, 4 * len(crew))
+    for wave in range(3):  # recon, a little from each address, in waves with the same quiet between them
+        for i, m in enumerate(crew):
+            for path in words[(wave + i) % len(words):(wave + i) % len(words) + 2]:
+                if m.shut_out:
+                    continue
+                status, text = m.ask("GET", path)
+                m.did("reconnaissance", "T1595.003", f"GET {path}", status, text, status == 200, f"operation wave {wave + 1}")
+                pause(rng.uniform(0.1, 0.3))
+        yield
+        pause(rng.uniform(20, 25))
+    user, own = rng.choice(sorted(me.settings.secrets["customers"].items()))
+    for m in crew:  # one account, one try from each address: no address fails twice
+        status, text, inside = m.sign_in(user, rng.choice(PASSWORDS))
+        m.did("credential_access", "T1110.003", "POST /login", status, text, inside, f"spray spread over addresses, account {user}")
+        pause(rng.uniform(0.5, 1.5))
+    yield
+    last = crew[-1]
+    status, text, inside = last.sign_in(user, own["password"])
+    last.did("initial_access", "T1078", "POST /login", status, text, inside, f"leaked password of {user}, after the spray")
+    yield
+    if inside:
+        for path in ("/account", "/upload"):
+            status, text = last.ask("GET", path)
+            last.did("collection", "T1213", f"GET {path}", status, text, status == 200, "reading the account")
+            pause(rng.uniform(1, 2))
+    yield
+
+
 SCENARIOS: dict[str, Scenario] = {
     "port_scan": port_scan, "crawler": crawler, "scanner": scanner, "injection_by_hand": injection_by_hand, "bait_login": bait_login,
     "bait_key": bait_key, "password_spray": password_spray, "low_and_slow": low_and_slow, "break_in": break_in, "data_theft": data_theft,
     "key_guessing": key_guessing, "words_for_the_analyst": words_for_the_analyst, "flood": flood, "stolen_password": stolen_password,
-    "around_the_gateway": around_the_gateway,
+    "around_the_gateway": around_the_gateway, "operation": operation,
 }
 
 

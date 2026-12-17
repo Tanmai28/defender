@@ -20,7 +20,7 @@ from typing import Any, Callable
 
 from soc_factory.tools import CATALOG, Refused
 
-from .detection import STAGES, Detector, check_rule
+from .detection import SHADOW_SECONDS, STAGES, Detector, check_rule
 from .response import SCRIPT_SUFFIXES, SERVICE_ACCOUNT, Responder, stamp
 from .telemetry import COMPONENTS, Store
 
@@ -149,6 +149,15 @@ class RealEnvironment:
             return {"type": f"Portal account ({accounts[name]})", "department": department, "criticality": criticality,
                     "purpose": "Decoy account: nobody legitimate uses it." if accounts[name] == "decoy" else f"A {accounts[name]} account on the Portal.",
                     "locked": name in status["locked"], "sessions": status["sessions_by_user"].get(name, 0)}
+        with self.store.lock:
+            try:  # what the SOC's own sweep found (soc_app/assets.py): ports, sensors, accounts, with when they appeared
+                row = self.store.db.execute("SELECT * FROM assets WHERE name = ? OR name = ?", (name, f"port:{name}")).fetchone()
+            except Exception:  # noqa: BLE001  no inventory in this SOC
+                row = None
+        if row is not None:
+            return {"type": f"discovered {row['kind']}", "declared": bool(row["declared"]), "status": row["status"], "first_seen": row["first_seen"],
+                    "last_seen": row["last_seen"], "details": json.loads(row["details"]),
+                    "note": "Found by the SOC's own sweep." if not row["declared"] else "Declared by the company."}
         return "Not in inventory. For an address or a client id, use lookup_indicator."
 
     def _list_assets(self, department: str) -> Any:
@@ -324,9 +333,11 @@ class RealEnvironment:
         if not draft["replayed"]:
             raise Refused("Replay the rule first. It must match the attack before it can be deployed.")
         self.detector.deploy(draft["rule"], reason)
+        said = (f"{draft['rule'].id} runs in shadow from the next event on: its alerts are judged but not acted on. After "
+                f"{SHADOW_SECONDS // 60} minutes without a false alarm it becomes active by itself.")
         self.responder._record(self.actor, "deploy_detection_rule", draft["rule"].id, {"target": target, "reason": reason}, reason,
-                               self.approved_by, "done", f"{draft['rule'].id} is active from the next event on.", self.campaign)
-        return f"{draft['rule'].id} is active from the next event on."
+                               self.approved_by, "done", said, self.campaign)
+        return said
 
     # --- Manage ---
 
@@ -370,6 +381,7 @@ class CaseDesk:
         self.cases: dict[str, Any] = {}  # campaign -> its latest run
         self.opened: list[float] = []
         self.lock = threading.Lock()
+        self.guard: Any = None  # the flood guard (soc_app/guard.py), set by App.attach
 
     def settings(self) -> dict[str, Any]:
         with self.store.lock:
@@ -431,6 +443,8 @@ class CaseDesk:
             self.opened = [t for t in self.opened if t > time.time() - 3600]
             if len(self.opened) >= self.MAX_PER_HOUR:
                 break
+            if self.guard is not None and self.guard.quiet_for(c["severity"]):
+                continue  # an alert flood: only critical campaigns get an AI case now; the rest wait, nothing is dropped
             if c["status"] == "open" and not c["cases"] and severity_at_least(c["severity"], settings["min_severity"]):
                 try:
                     self.open(c["id"], "automatic cases")

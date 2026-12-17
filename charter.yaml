@@ -68,7 +68,7 @@ capabilities:
   - id: hardening
     phase: protect
     outcome: The weak points and behavior this attack uses are closed wherever it has not reached.
-    tools: [list_weaknesses, close_weakness, block_behavior, get_attack_paths]
+    tools: [list_weaknesses, close_weakness, virtual_patch, block_behavior, plant_decoy, get_attack_paths]
   - id: recovery
     phase: heal
     outcome: Malware, persistence and stolen credentials are removed from everything affected.

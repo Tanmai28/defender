@@ -46,13 +46,13 @@ class Step:
 
 STEPS: tuple[Step, ...] = (
     Step("scan_ports", "Scan for open ports", "reconnaissance", "T1046", ("DET-002",)),
-    Step("explore", "Crawl the Portal for hidden pages", "reconnaissance", "T1595.003", ("DET-001", "DET-003", "DET-004")),
+    Step("explore", "Crawl the Portal for hidden pages", "reconnaissance", "T1595.003", ("DET-001", "DET-003", "DET-004", "DET-104", "DET-110", "DET-112", "DET-114")),
     Step("decoy_login", "Try the login found in the page source", "credential_access", "T1552", ("DET-007",), ("explore",)),
-    Step("find_secret", "Read the service password from the diagnostics page", "credential_access", "T1552", ("DET-015",), (),
+    Step("find_secret", "Read the service password from the diagnostics page", "credential_access", "T1552", ("DET-015", "DET-107"), (),
          ("W-DEBUG-PAGE",), (("close_weakness", "W-DEBUG-PAGE"),), "None for customers: the diagnostics page is not for them."),
-    Step("guess_passwords", "Guess or spray passwords", "credential_access", "T1110", ("DET-005", "DET-006"), (), ("W-NO-LOCKOUT",),
+    Step("guess_passwords", "Guess or spray passwords", "credential_access", "T1110", ("DET-005", "DET-006", "DET-105", "DET-111"), (), ("W-NO-LOCKOUT",),
          (("close_weakness", "W-NO-LOCKOUT"),), "A customer who mistypes a password five times waits a few minutes."),
-    Step("take_account", "Sign in with a guessed password", "initial_access", "T1078", ("DET-009",), ("guess_passwords",),
+    Step("take_account", "Sign in with a guessed password", "initial_access", "T1078", ("DET-009", "DET-108", "DET-113"), ("guess_passwords",),
          ("W-WEAK-PASSWORD", "W-NO-SECOND-STEP"), (("close_weakness", "W-WEAK-PASSWORD"), ("close_weakness", "W-NO-SECOND-STEP")),
          "The staff account with the common password gets a new one, and every sign-in needs a code from the user's app."),
     Step("upload_script", "Upload a script", "persistence", "T1505.003", ("DET-010",), ("take_account",), ("W-UPLOAD-TYPE",),

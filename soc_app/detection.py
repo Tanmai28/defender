@@ -44,7 +44,40 @@ UNLIKE_RULE = {"id": "DET-101", "name": "Client behaves like no customer", "seve
 UNLIKE_TEXT = ("{key} did {value} things no customer does, without ever signing in: {pages} kinds of request that no customer has sent and "
                "that failed or carried extra fields, and failed sign-ins to {accounts} different accounts. No rule names what it is doing; "
                "it was noticed because it does not behave like the customers.")
-IN_CODE = (SILENT_RULE, UNLIKE_RULE)  # alerts raised in code, shown beside the rules
+# Raised by the asset inventory (assets.py): something appeared that nobody declared.
+NEW_SERVICE_RULE = {"id": "DET-102", "name": "Service not in the inventory", "severity": "high", "technique": "T1571", "stage": "persistence"}
+NEW_ACCOUNT_RULE = {"id": "DET-103", "name": "Account not in the inventory", "severity": "high", "technique": "T1136", "stage": "persistence"}
+# Raised by behavior analytics (ueba.py) from timing alone: what a program does and a person does not.
+PACED_RULE = {"id": "DET-104", "name": "Machine-paced client", "severity": "medium", "technique": "T1595.002", "stage": "reconnaissance"}
+SLOW_SPRAY_RULE = {"id": "DET-105", "name": "Slow password spray", "severity": "high", "technique": "T1110.003", "stage": "credential_access"}
+# Raised by the flood guard (guard.py): alerts arriving faster than any one attack makes them, to drown the SOC.
+FLOOD_RULE = {"id": "DET-106", "name": "Alert flood", "severity": "high", "technique": "T1499", "stage": "defense_evasion"}
+# Raised by the self-scan (patching.py): a real secret found where the Portal serves files.
+LEAK_RULE = {"id": "DET-107", "name": "Secret exposed in served files", "severity": "critical", "technique": "T1552.001", "stage": "credential_access"}
+# Raised by behavior analytics (ueba.py): valid credentials used by a client that behaved like an attacker before it got in.
+STRANGER_RULE = {"id": "DET-108", "name": "Sign-in by a suspicious stranger", "severity": "high", "technique": "T1078", "stage": "initial_access",
+                 "link_user": True}
+# Raised by behavior analytics from the gateway shield's own reports: one request that is an attack by itself.
+SHIELD_RULE = {"id": "DET-109", "name": "Gateway shield recognized an attack", "severity": "medium", "technique": "T1190", "stage": "initial_access"}
+# Raised by the operations correlator (operations.py): several addresses that are one operator.
+OPERATION_RULE = {"id": "DET-110", "name": "Several addresses, one operation", "severity": "high", "technique": "T1090", "stage": "reconnaissance"}
+# Raised by behavior analytics: what a spread-out or relayed attack does that no one address shows.
+SPREAD_SPRAY_RULE = {"id": "DET-111", "name": "One account failed from many addresses", "severity": "high", "technique": "T1110.003",
+                     "stage": "credential_access", "link_user": True}
+WAVES_RULE = {"id": "DET-112", "name": "Attack in timed waves", "severity": "medium", "technique": "T1029", "stage": "reconnaissance"}
+RELAY_RULE = {"id": "DET-113", "name": "Second step finished elsewhere or late", "severity": "high", "technique": "T1557", "stage": "credential_access",
+              "link_user": True}
+HEADLESS_RULE = {"id": "DET-114", "name": "Headless or automated browser", "severity": "medium", "technique": "T1595", "stage": "reconnaissance"}
+# Raised by the asset inventory (assets.py): one of the company's own services connects out to a place nobody declared.
+EGRESS_RULE = {"id": "DET-116", "name": "Unexpected outbound connection", "severity": "high", "technique": "T1041", "stage": "collection"}
+# Raised by the self-scan (patching.py): a secret in the project's own files, where a repository would publish it.
+REPO_SECRET_RULE = {"id": "DET-117", "name": "Secret in the project's files", "severity": "high", "technique": "T1552.001", "stage": "credential_access"}
+# Raised by the AI spending guard (activity.py): the AI key used far beyond its pattern.
+AI_KEY_RULE = {"id": "DET-118", "name": "AI key used beyond its pattern", "severity": "high", "technique": "T1496", "stage": "defense_evasion"}
+IN_CODE = (SILENT_RULE, UNLIKE_RULE, NEW_SERVICE_RULE, NEW_ACCOUNT_RULE, PACED_RULE, SLOW_SPRAY_RULE, FLOOD_RULE, LEAK_RULE, STRANGER_RULE,
+           SHIELD_RULE, OPERATION_RULE, SPREAD_SPRAY_RULE, WAVES_RULE, RELAY_RULE, HEADLESS_RULE, EGRESS_RULE, REPO_SECRET_RULE,
+           AI_KEY_RULE)  # shown beside the rules
+SHADOW_SECONDS = 600  # a rule a person approved first runs in shadow: it raises alerts that nothing acts on, then becomes active
 
 
 @dataclass
@@ -88,7 +121,7 @@ def check_rule(raw: Any) -> Rule:
         rule.kind not in KINDS and f"kind must be one of {KINDS}",
         rule.severity not in SEVERITIES and f"severity must be one of {SEVERITIES}",
         rule.stage not in STAGES and f"stage must be one of {list(STAGES)}",
-        rule.status not in ("active", "draft") and "status must be active or draft",
+        rule.status not in ("active", "draft", "shadow") and "status must be active, shadow or draft",
         (type(rule.at_least) is not int or rule.at_least < 1) and "at_least must be a whole number from 1",
         (type(rule.within) is not int or not 0 <= rule.within <= 86_400) and "within must be 0 to 86400 seconds",
         rule.kind == "sequence" and isinstance(rule.first, dict) and (type(rule.first.get("within")) is not int
@@ -199,9 +232,10 @@ class Hit:
     event: dict[str, Any]
     evidence: list[int]
     value: Any = None
+    extra: tuple = ()  # more subjects that code worked out, such as the other addresses of one operation
 
     def subjects(self) -> list[str]:
-        e, found = self.event, []
+        e, found = self.event, [s for s in self.extra if isinstance(s, str) and s.partition(":")[0] in ("address", "client", "user")]
         for name in SUBJECTS:
             if e.get(name):
                 found.append(f"{name.split('_')[1]}:{e[name]}")
@@ -214,7 +248,7 @@ class Hit:
             found.append(f"file:{e['stored']}")
         elif e.get("kind") == "uploaded_file_requested" and e.get("file"):
             found.append(f"file:uploads/{e['file']}")
-        return found
+        return list(dict.fromkeys(found))
 
     def text(self) -> str:
         values = {**self.event, "key": self.key, "value": self.value, "within": self.rule.within or self.rule.first.get("within"),
@@ -280,7 +314,7 @@ class Detector:
         self.store, self.every = store, every
         self.raised = threading.Event()  # set when an alert is stored or grows, so response need not wait for its next round
         self.rules = load_rules() if rules is None else rules
-        self.engine = Engine([r for r in self.rules if r.status == "active"])
+        self.engine = Engine([r for r in self.rules if r.status in ("active", "shadow")])
         self.stopped, self.thread = threading.Event(), None
         self.silent: set[str] = set()
         self.watching_since = time.time()  # the SOC cannot say a sensor went silent while it was not listening itself
@@ -299,16 +333,18 @@ class Detector:
                     severity TEXT, stages TEXT NOT NULL, subjects TEXT NOT NULL, alerts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS deployed_rules (id TEXT PRIMARY KEY, rule TEXT NOT NULL, deployed TEXT NOT NULL, reason TEXT);
             """)
-            try:
-                store.db.execute("ALTER TABLE campaigns ADD COLUMN cases TEXT NOT NULL DEFAULT '[]'")  # stores from before cases existed
-            except sqlite3.OperationalError:
-                pass
+            for change in ("ALTER TABLE campaigns ADD COLUMN cases TEXT NOT NULL DEFAULT '[]'",  # stores from before cases existed
+                           "ALTER TABLE deployed_rules ADD COLUMN stage TEXT NOT NULL DEFAULT 'active'"):  # from before the shadow stage
+                try:
+                    store.db.execute(change)
+                except sqlite3.OperationalError:
+                    pass
             row = store.db.execute("SELECT value FROM detector WHERE name = 'last_event'").fetchone()
-            deployed = [check_rule(json.loads(r[0])) for r in store.db.execute("SELECT rule FROM deployed_rules ORDER BY deployed")]
+            deployed = [check_rule({**json.loads(r[0]), "status": r[1]}) for r in store.db.execute("SELECT rule, stage FROM deployed_rules ORDER BY deployed")]
         self.last = int(row[0]) if row else 0
         known = {r.id for r in self.rules}
         self.rules += [r for r in deployed if r.id not in known]  # rules that a person approved after agents wrote and replayed them
-        self.engine = Engine([r for r in self.rules if r.status == "active"])
+        self.engine = Engine([r for r in self.rules if r.status in ("active", "shadow")])
         self._warm()
 
     # --- Running ---
@@ -328,6 +364,7 @@ class Detector:
                 while self.step() and not self.stopped.is_set():
                     pass
                 self.check_sensors()
+                self.promote_due()
             except sqlite3.Error:
                 self.errors += 1  # the store is busy or closing; the next round tries again from the same event
             self.stopped.wait(self.every)
@@ -379,10 +416,17 @@ class Detector:
     def unlike_customers(self, address: str, event: dict[str, Any], evidence: list[int], pages: int, accounts: int) -> None:
         """Behavior analytics found a client that never signed in doing things no customer does. Stored like any alert, so it gets a
         verdict, a campaign and, when it is rated real, the response."""
-        rule = Rule(**UNLIKE_RULE, kind="match", key="client_address", explain=UNLIKE_TEXT)
-        hit = Hit(rule, address, {**event, "client_address": address, "pages": pages, "accounts": accounts}, evidence[-EVIDENCE:], pages + accounts)
+        self.raise_in_code(UNLIKE_RULE, "client_address", address, {**event, "client_address": address, "pages": pages, "accounts": accounts},
+                           evidence, pages + accounts, UNLIKE_TEXT)
+
+    def raise_in_code(self, raw: dict[str, Any], key: str, value: str, event: dict[str, Any], evidence: list[int], measure: Any, text: str,
+                      extra: tuple | list = ()) -> None:
+        """An alert that another part of the SOC worked out in code (IN_CODE). Stored like any alert: it gets a verdict, a campaign and,
+        when it is rated real, the response. `text` is the SOC's own wording; values from events fill it in only as data."""
+        rule = Rule(**raw, kind="match", key=key, explain=text)
+        event = {**event, key: value, "time": event.get("time") or stamp(time.time())}
         with self.store.lock, self.store.db:
-            self._save(hit)
+            self._save(Hit(rule, str(value)[:200], event, [i for i in evidence if isinstance(i, int)][-EVIDENCE:], measure, tuple(extra)[:30]))
         self.raised.set()
 
     # --- Alerts and campaigns ---
@@ -400,11 +444,12 @@ class Detector:
             return
         subjects = hit.subjects()
         number = (db.execute("SELECT COALESCE(MAX(number), 0) FROM alerts").fetchone()[0]) + 1
-        campaign = self._campaign(subjects, hit, when) if subjects else None
+        shadow = rule.status == "shadow"  # seen and judged, but joins no campaign, so nothing acts on it
+        campaign = self._campaign(subjects, hit, when) if subjects and not shadow else None
         db.execute("""INSERT INTO alerts (number, id, rule, name, severity, technique, stage, key, explanation, first_time, last_time, created,
-                      updated, hits, evidence, subjects, campaign, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'new')""",
+                      updated, hits, evidence, subjects, campaign, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)""",
                    (number, f"AL-{number:06d}", rule.id, rule.name, rule.severity, rule.technique, rule.stage, hit.key, hit.text(), when, when,
-                    now, now, json.dumps(hit.evidence), json.dumps(subjects), campaign))
+                    now, now, json.dumps(hit.evidence), json.dumps(subjects), campaign, "shadow" if shadow else "new"))
 
     def _campaign(self, subjects: list[str], hit: Hit, when: str) -> str:
         """The campaign this alert belongs to. Campaigns that it shows to be one attack are joined into the oldest."""
@@ -486,21 +531,63 @@ class Detector:
                 "SELECT rule, COUNT(*) AS alerts, SUM(hits) AS hits FROM alerts GROUP BY rule")}
             pending = self.store.db.execute("SELECT COUNT(*) FROM events WHERE id > ?", (self.last,)).fetchone()[0]
         rules = [{"id": r.id, "name": r.name, "kind": r.kind, "severity": r.severity, "technique": r.technique, "stage": r.stage,
-                  "stage_label": STAGES[r.stage], "status": r.status, "alerts": counts.get(r.id, (0, 0))[0], "hits": counts.get(r.id, (0, 0))[1]}
+                  "stage_label": STAGES[r.stage], "status": r.status, "alerts": counts.get(r.id, (0, 0))[0], "hits": counts.get(r.id, (0, 0))[1],
+                  "in_code": any(raw["id"] == r.id for raw in IN_CODE)}
                  for r in [*self.rules, *(Rule(**raw, kind="match", key="component", explain="") for raw in IN_CODE)]]
         return {"rules": rules, "campaigns": self.campaigns(), "checked_up_to": self.last, "waiting": pending, "errors": self.errors,
-                "stages": STAGES, "running": bool(self.thread and self.thread.is_alive())}
+                "stages": STAGES, "running": bool(self.thread and self.thread.is_alive()), "deployed": self.shadow_rules(),
+                "shadow_minutes": SHADOW_SECONDS // 60}
 
-    def deploy(self, rule: Rule, reason: str) -> None:
-        """Make a draft rule active, from the next event on. Only after a person said yes; the caller checks that."""
-        active = check_rule({**{k: getattr(rule, k) for k in Rule.__dataclass_fields__}, "status": "active"})
-        if any(r.id == active.id for r in self.rules):
-            raise ValueError(f"A rule {active.id} already exists.")
+    def deploy(self, rule: Rule, reason: str, shadow: bool = True) -> None:
+        """Turn on a draft rule, from the next event on. Only after a person said yes; the caller checks that.
+
+        It runs in shadow first, for SHADOW_SECONDS: its alerts are stored and judged, but join no campaign, so nothing acts on them. Then
+        promote_due makes it active by itself, unless the Verifier rated one of its shadow alerts a false alarm: then it stays in shadow
+        and a person decides. The person's yes covers both stages; the shadow only proves the rule on live traffic first."""
+        if any(r.id == rule.id for r in self.rules):
+            raise ValueError(f"A rule {rule.id} already exists.")
+        stage = "shadow" if shadow else "active"
+        live = check_rule({**{k: getattr(rule, k) for k in Rule.__dataclass_fields__}, "status": stage})
         with self.store.lock, self.store.db:
-            self.store.db.execute("INSERT INTO deployed_rules VALUES (?, ?, ?, ?)",
-                                  (active.id, json.dumps({k: getattr(active, k) for k in Rule.__dataclass_fields__}), stamp(time.time()), reason[:300]))
-        self.rules.append(active)
-        self.engine.rules.append(active)
+            self.store.db.execute("INSERT INTO deployed_rules (id, rule, deployed, reason, stage) VALUES (?, ?, ?, ?, ?)",
+                                  (live.id, json.dumps({k: getattr(live, k) for k in Rule.__dataclass_fields__}), stamp(time.time()), reason[:300], stage))
+        self.rules.append(live)
+        self.engine.rules.append(live)
+
+    def promote_due(self, now: float | None = None) -> list[str]:
+        """Shadow rules whose time is up become active, if none of their shadow alerts was rated a false alarm. Returns those promoted."""
+        now = time.time() if now is None else now
+        with self.store.lock:
+            due = [dict(r) for r in self.store.db.execute("SELECT id, deployed FROM deployed_rules WHERE stage = 'shadow'")]
+        promoted = []
+        for d in due:
+            if now - seconds(d["deployed"]) < SHADOW_SECONDS:
+                continue
+            with self.store.lock:
+                try:
+                    noisy = self.store.db.execute("""SELECT COUNT(*) FROM alerts a JOIN verdicts v ON v.alert = a.id
+                                                     WHERE a.rule = ? AND a.status = 'shadow' AND v.verdict = 'false_alarm'""", (d["id"],)).fetchone()[0]
+                except sqlite3.OperationalError:  # no Verifier in this SOC: nothing has been rated
+                    noisy = 0
+            if noisy:
+                continue  # a person looks at it on the Detection page; it keeps running in shadow meanwhile
+            rule = next((r for r in self.rules if r.id == d["id"]), None)
+            if rule is None:
+                continue
+            rule.status = "active"
+            with self.store.lock, self.store.db:
+                self.store.db.execute("UPDATE deployed_rules SET stage = 'active' WHERE id = ?", (d["id"],))
+            promoted.append(d["id"])
+        return promoted
+
+    def shadow_rules(self) -> list[dict[str, Any]]:
+        with self.store.lock:
+            found = [dict(r) for r in self.store.db.execute("SELECT id, deployed, stage, reason FROM deployed_rules ORDER BY deployed DESC LIMIT 50")]
+            for d in found:
+                d["shadow_alerts"] = self.store.db.execute("SELECT COUNT(*) FROM alerts WHERE rule = ? AND status = 'shadow'", (d["id"],)).fetchone()[0]
+        for d in found:
+            d["active_from"] = stamp(seconds(d["deployed"]) + SHADOW_SECONDS) if d["stage"] == "shadow" else None
+        return found
 
     def campaign(self, ident: str) -> dict[str, Any] | None:
         return next((c for c in self.campaigns() if c["id"] == ident), None)

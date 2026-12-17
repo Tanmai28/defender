@@ -33,7 +33,7 @@ function Alert({ a, act }) {
     <details className={`signal ${a.verdict ?? ''}`}>
       <summary>
         <span className="mono">{clock(a.last_time)}</span>
-        <span><b>{a.rule}</b> {a.name}<small>{a.key}{a.hits > 1 ? ` · ${num(a.hits)} matches` : ''}</small></span>
+        <span><b>{a.rule}</b> {a.name}<small>{a.key}{a.hits > 1 ? ` · ${num(a.hits)} matches` : ''}{a.fp && <> · <span className={a.fp.false_alarm >= 0.5 ? 'good-ink' : ''}>false-alarm chance {pct(100 * a.fp.false_alarm)}</span></>}</small></span>
         <Sev value={a.severity} />
         <Verdict value={a.verdict} score={a.confidence} />
         {a.held ? <span className="chip warn">response held</span> : <span />}
@@ -46,6 +46,11 @@ function Alert({ a, act }) {
             {a.reasons.map((r, i) => <li key={i} className={r.points > 0 ? 'up' : r.points < 0 ? 'down' : ''}><b>{r.points > 0 ? `+${r.points}` : r.points}</b>{r.text}</li>)}
           </ul>
         ) : <p className="note">Not judged yet.</p>}
+        {a.fp && (
+          <p className="note"><b>False-alarm model:</b> {pct(100 * a.fp.false_alarm)} chance this is a false alarm, mostly from{' '}
+            {a.fp.because.map((b) => `${words(b.feature)} (towards ${b.pushes})`).join(', ') || 'nothing in particular'}.{' '}
+            {a.fp.trusted ? 'The model is trusted, so it moved the score by at most 15 points.' : 'The model is not trusted yet, so the score above does not use it.'}</p>
+        )}
         <p className="note">
           Score {a.confidence ?? '–'} of 100. {a.first_verdict && a.first_verdict !== a.verdict ? `First rated ${words(a.first_verdict)}; changed ${a.changes} time(s) as more evidence came in. ` : ''}
           {a.campaign && <>Part of <a className="text-link" href={`#/trajectory/${a.campaign}`}>{a.campaign}</a>. </>}
@@ -60,6 +65,31 @@ function Alert({ a, act }) {
         </div>
       </div>
     </details>
+  )
+}
+
+function Model({ m }) {
+  const v = m.validation ?? {}
+  const c = v.confusion ?? {}
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>The false-alarm model</h2>
+        <span className={`chip ${m.trusted ? 'good' : 'warn'}`}>{m.trusted ? 'Trusted: it moves scores by up to 15 points' : 'Learning: shown, not used'}</span>
+      </div>
+      <p className="note">Machine learning (logistic regression) on each alert's score and pattern: how reliable its rule is, who the client is,
+        decoys, other rules and sensors, refused requests, a program instead of a browser, behaviour risk. It learns from what people said on
+        this page, from decoy alerts, and from how customers behave. Never from the Verifier's own verdicts. Each answer you give below trains it.</p>
+      <Stats items={[
+        ['Labelled alerts', num(m.labels), m.classes ? `${num(m.classes.real)} real, ${num(m.classes.false_alarm)} false alarms` : 'none yet'],
+        ['Precision', v.precision != null ? pct(100 * v.precision) : '–', 'of what it calls a false alarm, measured on alerts it never saw', v.precision >= 0.9 ? 'good' : v.precision != null ? 'warn' : ''],
+        ['Recall', v.recall != null ? pct(100 * v.recall) : '–', 'of the false alarms, how many it finds'],
+        ['Accuracy', v.accuracy != null ? pct(100 * v.accuracy) : '–', `5-fold cross-validation over ${num(v.tested ?? 0)} alerts`],
+        ['Learned from', m.sources ? Object.entries(m.sources).map(([k, n]) => `${n} ${k}`).join(', ') : '–', m.trained ? `trained ${clock(m.trained)} UTC` : ''],
+      ]} />
+      {!m.trusted && m.why_not && <p className="note">Not used yet: {m.why_not}</p>}
+      {v.tested > 0 && <p className="note">Held-out results: {num(c.false_alarm_said_false_alarm)} false alarms found, {num(c.real_said_false_alarm)} real attacks wrongly called false alarms, {num(c.false_alarm_missed)} false alarms missed.</p>}
+    </section>
   )
 }
 
@@ -89,6 +119,7 @@ export function Signals() {
         ['Kept away from analysts', total ? pct(100 * data.counts.false_alarm / total) : '–', 'share of alerts rated false alarm'],
         ['Overruled by a person', num(data.overrides.length), 'recorded below'],
       ]} />
+      {data.fpmodel && <Model m={data.fpmodel} />}
       {f && (
         <section className="card">
           <div className="card-head"><h2>From events to action</h2><small>last {f.minutes} minutes</small></div>

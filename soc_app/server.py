@@ -61,10 +61,19 @@ class App:
 
     # --- Putting the SOC together ---
 
-    def attach(self, store: Any, collector: Any, controls: Any, folder: Path) -> Telemetry:
+    def attach(self, store: Any, collector: Any, controls: Any, folder: Path, decoy_ports: Any = ()) -> Telemetry:
         """Build every live part of the SOC on one store, and connect them. Called once, where the SOC starts."""
         from .activity import Activity
         from .arena import Arena
+        from .assets import Inventory
+        from .fallback import Fallback
+        from .operations import Operations
+        from .reposcan import RepoScan
+        from .seals import Sealer
+        from .fpmodel import FalseAlarmModel
+        from .guard import FloodGuard
+        from .patching import Patcher
+        from .recovery import RecoveryClock
         from .dataset import Dataset
         from .detection import Detector
         from .metrics import Metrics
@@ -84,10 +93,21 @@ class App:
         responder.verifier = behavior.verifier = verifier
         predictor = Predictor(store, detector, responder, verifier)
         metrics = Metrics(store, detector, responder, verifier, behavior, predictor, activity)
+        inventory = Inventory(store, controls, detector, decoy_ports)
+        patcher = Patcher(store, responder, detector)
+        recovery = metrics.recovery = RecoveryClock(store, detector, responder)
+        guard = FloodGuard(store, detector)
+        guard.activity = activity
+        fpmodel = verifier.fpmodel = FalseAlarmModel(store, verifier)
+        fallback = Fallback(responder)
+        operations = Operations(store, behavior, detector)
+        reposcan = RepoScan(store, detector)
+        sealer = Sealer(store)
         arena = Arena(store, detector, metrics)
         dataset = Dataset(store, folder.parent / "datasets")
         wazuh = Wazuh(store)  # follows the SIEM's alert file when there is one; says so when there is none
         desk = CaseDesk(store, detector, responder, self.start_real_case)
+        desk.guard = guard
         supervisor = Supervisor(store, detector, self.company, self.start_work, lambda: list(self.runs.values()), activity, metrics)
         self.company.log = activity
         if activity.llm not in ai.listeners:
@@ -95,7 +115,10 @@ class App:
         self.real_case_parts = {"store": store, "detector": detector, "responder": responder, "folder": folder, "finished": desk.finished,
                                 "verifier": verifier, "behavior": behavior, "predictor": predictor, "metrics": metrics, "supervisor": supervisor}
         self.telemetry = Telemetry(store, collector, detector, responder, desk, verifier=verifier, behavior=behavior, predictor=predictor,
-                                   metrics=metrics, arena=arena, supervisor=supervisor, activity=activity, dataset=dataset, wazuh=wazuh)
+                                   metrics=metrics, arena=arena, supervisor=supervisor, activity=activity, dataset=dataset, wazuh=wazuh,
+                                   inventory=inventory, patcher=patcher, recovery=recovery, guard=guard, fpmodel=fpmodel,
+                                   fallback=fallback, operations=operations, reposcan=reposcan,
+                                   sealer=sealer)
         return self.telemetry
 
     def part(self, name: str) -> Any:
@@ -122,7 +145,8 @@ class App:
             "agents": len(self.company.specs), "sub_agents": sum(len(s.sub_agents) for s in self.company.specs),
             "created_agents": len(self.company.repository.created), "phone": self.phone_file.exists(), "ai": self.models(),
             "telemetry": self.telemetry is not None,
-            "parts": {n: self.has(n) for n in ("detector", "responder", "verifier", "behavior", "predictor", "metrics", "arena", "supervisor", "desk")},
+            "parts": {n: self.has(n) for n in ("detector", "responder", "verifier", "behavior", "predictor", "metrics", "arena", "supervisor", "desk",
+                                                "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer")},
         }
 
     def pulse(self) -> dict[str, Any]:
@@ -234,7 +258,18 @@ class App:
     def signals(self) -> dict[str, Any]:
         if not self.has("verifier"):
             return {"enabled": False}
-        return {"enabled": True, **self.telemetry.verifier.overview(), "funnel": self.telemetry.metrics.funnel() if self.has("metrics") else None}
+        out = {"enabled": True, **self.telemetry.verifier.overview(), "funnel": self.telemetry.metrics.funnel() if self.has("metrics") else None}
+        if self.has("fpmodel"):  # the false-alarm model's chance for each alert shown, and how far it can be trusted
+            model = self.telemetry.fpmodel
+            ids = [a["id"] for a in out["alerts"]]
+            features = {r["alert"]: json.loads(r["features"]) for r in state.rows(
+                self.telemetry.store, f"SELECT alert, features FROM fp_features WHERE alert IN ({','.join('?' * len(ids))})", *ids)} if ids else {}
+            for a in out["alerts"]:
+                a["fp"] = model.predict(features[a["id"]]) if a["id"] in features else None
+            m = model.overview()["model"] or {}
+            out["fpmodel"] = {"labels": m.get("labels"), "classes": m.get("classes"), "trusted": m.get("trusted"), "why_not": m.get("why_not"),
+                              "validation": m.get("validation"), "sources": m.get("sources"), "trained": m.get("trained")}
+        return out
 
     def say_verdict(self, body: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(body.get("alert"), str) or not re.fullmatch(r"AL-\d{6,9}", body["alert"]) or not isinstance(body.get("real"), bool):
@@ -313,7 +348,111 @@ class App:
             return {"enabled": False}
         t = self.telemetry
         return {"enabled": True, **t.metrics.overview(), "funnel_day": t.metrics.funnel(24 * 60), "arena": t.arena.overview() if t.arena else None,
-                "scorecards": self._scorecards()}
+                "scorecards": self._scorecards(), "readiness": self.readiness()}
+
+    # --- Asset discovery, patching, recovery, the audit chain, the flood guard and the false-alarm model ---
+
+    def _overview_of(self, name: str) -> dict[str, Any]:
+        if not self.has(name):
+            return {"enabled": False}
+        return {"enabled": True, **getattr(self.telemetry, name).overview()}
+
+    def assets_overview(self) -> dict[str, Any]:
+        return self._overview_of("inventory")
+
+    def patching_overview(self) -> dict[str, Any]:
+        return self._overview_of("patcher")
+
+    def recovery_overview(self) -> dict[str, Any]:
+        return self._overview_of("recovery")
+
+    def flood_overview(self) -> dict[str, Any]:
+        return self._overview_of("guard")
+
+    def _practice(self) -> dict[str, Any]:
+        """The catch rate of the practice rounds, scored after each ended against the practice attackers' own log (outside the SOC)."""
+        if not self.has("arena"):
+            return {"rounds": []}
+        rounds = [{"id": r["id"], "name": r["name"], "started": r["started"], "status": r["status"],
+                   **{k: (r["score"] or {}).get(k) for k in ("truth_actions", "caught", "caught_share", "median_seconds_to_alert", "attacker_addresses",
+                                                          "furthest_stage", "precision")}}
+                  for r in self.telemetry.arena.overview()["rounds"] if str(r["name"] or "").startswith("Practice")]
+        scored = [r for r in rounds if r["caught_share"] is not None]
+        return {"rounds": rounds[:12], "caught_share": scored[0]["caught_share"] if scored else None,
+                "average": round(sum(r["caught_share"] for r in scored) / len(scored), 1) if scored else None}
+
+    def reposcan_overview(self) -> dict[str, Any]:
+        return self._overview_of("reposcan")
+
+    def operations_overview(self) -> dict[str, Any]:
+        return self._overview_of("operations")
+
+    def fallback_overview(self) -> dict[str, Any]:
+        return self._overview_of("fallback")
+
+    def fpmodel_overview(self) -> dict[str, Any]:
+        return self._overview_of("fpmodel")
+
+    def audit_overview(self) -> dict[str, Any]:
+        if self.telemetry is None:
+            return {"enabled": False}
+        from . import audit
+        return {"enabled": True, "chain": audit.verify(self.telemetry.store), "recent": audit.recent(self.telemetry.store),
+                "events": self.telemetry.sealer.overview() if self.has("sealer") else None}
+
+    def set_patching(self, body: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(body.get("paused"), bool):
+            raise BadRequest("Say paused: true or false.")
+        return self.part("patcher").set_paused(body["paused"], "person")
+
+    def readiness_page(self) -> dict[str, Any]:
+        """Everything the Readiness page shows, in one answer: before, during and after an attack."""
+        if self.telemetry is None:
+            return {"enabled": False}
+        from . import artex
+        t = self.telemetry
+        speed = t.metrics.speed() if self.has("metrics") else {}
+        return {"enabled": True, "patching": self.patching_overview(), "recovery": self.recovery_overview(), "assets": self.assets_overview(),
+                "audit": self.audit_overview(), "flood": self.flood_overview(), "fpmodel": self.fpmodel_overview(),
+                "fallback": self.fallback_overview(), "operations": self.operations_overview(), "reposcan": self.reposcan_overview(),
+                "practice": self._practice(),
+                "warning": {k: speed.get(k) for k in ("warning", "stopped_before_exploit", "reached_exploit")},
+                "warning_campaigns": [c for c in speed.get("campaigns", []) if c.get("warning_seconds") is not None or c.get("stopped_before_exploit")][:20],
+                "gateway": self._gateway_patches(), "artex": artex.coverage(t.store)}
+
+    def artex_coverage(self) -> dict[str, Any]:
+        if self.telemetry is None:
+            return {"enabled": False}
+        from . import artex
+        return {"enabled": True, **artex.coverage(self.telemetry.store)}
+
+    def _gateway_patches(self) -> dict[str, Any]:
+        if not self.has("responder"):
+            return {}
+        try:
+            status = self.telemetry.responder.controls.call("gateway", "status")
+        except Exception as e:  # noqa: BLE001  the gateway may be restarting
+            return {"error": str(e)}
+        return {"patches": status.get("patches", {}), "patchable": status.get("patchable", [])}
+
+    def readiness(self) -> dict[str, Any]:
+        """One line each for the parts that keep the SOC ahead of an attack."""
+        t, out = self.telemetry, {}
+        if self.has("recovery"):
+            r = t.recovery.overview()
+            out["recovery"] = {k: r.get(k) for k in ("met", "missed", "met_share", "median_seconds")}
+        if self.has("patcher"):
+            p = t.patcher.overview()
+            out["patching"] = {k: p.get(k) for k in ("enabled", "closed_before_attack", "proven")}
+        if self.has("inventory"):
+            i = t.inventory.overview()
+            out["assets"] = {"counts": i["counts"], "changes": len(i["changes"])}
+        if self.has("fpmodel"):
+            m = t.fpmodel.overview()["model"] or {}
+            out["false_alarm_model"] = {"labels": m.get("labels"), "trusted": m.get("trusted"), "why_not": m.get("why_not"),
+                                        "validation": m.get("validation")}
+        out["audit"] = self.audit_overview().get("chain")
+        return out
 
     # --- What the SOC hands to others: the dataset, its rules as Sigma, a campaign's indicators and report ---
 
@@ -583,7 +722,9 @@ class App:
 GET = {"/api/overview": "overview", "/api/pulse": "pulse", "/api/agents": "agents", "/api/telemetry": "telemetry_overview",
        "/api/detection": "detection_overview", "/api/response": "response_overview", "/api/cases": "cases_overview", "/api/signals": "signals",
        "/api/entities": "entities", "/api/trajectory": "trajectory", "/api/evaluation": "evaluation", "/api/supervisor": "supervisor",
-       "/api/dataset": "dataset_overview"}
+       "/api/dataset": "dataset_overview", "/api/assets": "assets_overview", "/api/patching": "patching_overview",
+       "/api/recovery": "recovery_overview", "/api/audit": "audit_overview", "/api/fpmodel": "fpmodel_overview", "/api/flood": "flood_overview", "/api/fallback": "fallback_overview", "/api/operations": "operations_overview", "/api/reposcan": "reposcan_overview",
+       "/api/readiness": "readiness_page", "/api/artex": "artex_coverage"}
 EXPORTS = {"/api/dataset/file": "dataset", "/api/export/sigma": "sigma", "/api/export/stix": "stix", "/api/export/report": "report"}
 
 
@@ -696,6 +837,8 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(lambda: app.cases(path.rsplit("/", 1)[1], body))
         elif path in ("/api/supervisor/fill", "/api/supervisor/auto", "/api/supervisor/dismiss"):
             self._answer(lambda: app.supervise(path.rsplit("/", 1)[1], body))
+        elif path == "/api/response/patching":
+            self._answer(lambda: app.set_patching(body))
         elif path == "/api/signals/verdict":
             self._answer(lambda: app.say_verdict(body))
         elif m := re.fullmatch(r"/api/checks/(CHK-\d{5,8})", path):

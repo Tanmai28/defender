@@ -5,7 +5,8 @@ gateway on port 8100. The project answers a three-part problem statement: (a) de
 represent it, (c) create the agents that create those agents. `PLAN.md` is the agreed plan and its progress.
 
 Everything shown is live: computed from the SOC's own database, traceable to the events behind it. Nothing is simulated except
-what is labelled so on purpose: the 20 customers, the practice attackers and the planted weak points of the Portal. What the
+what is labelled so on purpose: the 20 customers, the practice attackers, the planted weak points of the Portal, and the
+Defense Simulation page, a scripted scenario that says so on the page. What the
 customers and the practice attackers send is real: requests through the gateway, logged and judged like anyone's.
 
 There are three groups of agents, so say which one you mean:
@@ -98,7 +99,19 @@ repository that must never be committed to.
 | `soc_app/predict.py` | The attack graph (`STEPS`), next-step predictions, their measured accuracy, hardening in advance |
 | `soc_app/response_plan.yaml` | The response plan a person approves: what the SOC may do by itself, and the playbook |
 | `soc_app/response.py` | The real response tools, the plan check, requests for a person, the record, repair checks, the stop switch, change limit and undo |
-| `soc_app/defense.py` | The defense for each kind of attack, worked out in code |
+| `soc_app/defense.py` | The defense for each kind of attack, worked out in code, including the virtual patch before the real fix |
+| `soc_app/assets.py` | Asset discovery: declared systems, listening ports, Portal accounts and sensors, swept every 20 s; DET-102 and DET-103 for what appears |
+| `soc_app/patching.py` | Patching before the attack: the Portal's self-test and secret scan every 30 s, patches through the plan, proof, DET-107 |
+| `soc_app/recovery.py` | The recovery clock: from the first suspicious event to contained and every repair proven, within `recover_within_minutes` |
+| `soc_app/guard.py` | The flood guard: DET-106 when alerts arrive faster than anyone can read, and only critical automatic cases meanwhile |
+| `soc_app/fpmodel.py` | The false-alarm model: logistic regression on the Verifier's features, labels from people and decoys, cross-validated |
+| `soc_app/audit.py` | The hash-chained audit trail of every action and every person's word on an alert; `GET /api/audit` checks the chain |
+| `soc_app/artex.py` | The 32 behaviours of ARTEX-style attacks, how this SOC covers each, and which of its detections fired live |
+| `soc_app/fallback.py` | When nobody answers: past a deadline by severity, the lesser step the plan allows (a speed limit for a block, a re-check for a lock) |
+| `soc_app/operations.py` | The operations correlator: addresses that share a client, a program or targets joined into one operation, DET-110 |
+| `soc_app/reposcan.py` | The repository scan: real keys in the project's own files, DET-117. Never opens `.env`, `local/`, `runs/` |
+| `soc_app/seals.py` | Seals on the stored events (a hash chain over the evidence) and their retention, with an anchor for what was removed |
+| `infra/practice_rounds.py` | Practice rounds scored by themselves after each ends, against the practice attackers' own log, outside the SOC |
 | `soc_app/real.py` | Cases: the agent team's tools on the real infrastructure (`RealEnvironment`), and the desk that opens cases (`CaseDesk`) |
 | `soc_app/supervisor.py` | The Supervisor: gaps found in code, filled by the factory. The Rule Author's run |
 | `soc_app/activity.py` | Every agent step, handover and AI call; the hourly AI budget |
@@ -109,6 +122,7 @@ repository that must never be committed to.
 | `soc_app/runs.py` | Runs agent work in the background: cases, new agents, new rules |
 | `soc_app/server.py` | Web server and JSON API, standard library only, this computer only. `App.attach` puts the SOC together |
 | `web/src/` | The React code. `web/dist/` is built from it: never edit it |
+| `web/src/simulation.jsx` | The Defense Simulation page: a scripted scenario of 320 attacker agents, played in 110 seconds in the browser only and labelled a simulation. It reads nothing from the API and sends nothing |
 | `tests/` | Each test starts its own infrastructure in a temporary folder and sends real requests |
 | `CHANGELOG.md` | The record of every change, newest first |
 
@@ -129,7 +143,31 @@ These are the point of the design. Do not weaken one to make a test or a run pas
   ten minutes, and a hold ends after 15 minutes. The stop switch puts it back to watching, and a gateway whose stop mode no
   person chose in the SOC's record is set back to watching (`tell_shield`). It never reads a password. Do not loosen these.
 - Only alerts the Verifier rates real set off the playbook. Hardening in advance changes the application for everyone, so it
-  runs only for a campaign rated real and still active.
+  runs only for a campaign rated real and still active. The one exception, chosen by the user on 2026-12-17: patching before the
+  attack (`soc_app/patching.py`, `patch_before_attack` in the plan) closes the Portal's open weak points and quarantines exposed
+  secrets with no attack under way. It acts only through the approved plan, like every other action, and a person can pause it on
+  the Response page (`POST /api/response/patching`), for example so that a round's attacker finds the planted weak points open.
+- A virtual patch at the gateway (`virtual_patch`) refuses, for everyone, only requests that would use one weak point; it never
+  holds a sender, lasts 24 hours at most, and is lifted once the real fix is proven.
+- When a request for a real attack waits past its deadline (critical 5 minutes, high 10, medium 15, low 30), `soc_app/fallback.py`
+  takes the lesser step the plan allows: a speed limit instead of a block, a re-check instead of locking or resetting an account.
+  Only requests the playbook, the defense or the owner's "no" raised; never an established customer, and never a target the
+  plan's `never` list names for a person; the request itself still waits
+  for the person, and if the lesser step needs a person too, nothing more is asked. A real attack below the blocking severity is
+  slowed the same way at once (`_slow_instead`). Do not let the fallback take the full step.
+- A client that behaved like an attacker before it signed in (failed on other accounts, flagged by the shield, on a timer, alerted as
+  doing what no customer does (DET-101), or three failures on the account first) is never learned as the account's own place, and an address with
+  failures or shield reports before its first sign-in is never an established customer. Its sign-in is DET-108.
+- The operations correlator joins only addresses that never signed in as an owner, never by a program any customer uses, and
+  raises DET-110 only when one of them is already in an alert. A planted decoy path (`plant_decoy`) is never one of the Portal's
+  own pages or folders, at most 20 exist, at most 3 per campaign, only where the plan allows it, and never a path anyone but the
+  attacker's addresses asked for.
+- The repository scan never opens `.env` files, `local/` or `runs/`, and stores only the file, line, kind and a fingerprint.
+- A detection rule a person approves runs in shadow first (`SHADOW_SECONDS`): its alerts are judged but nothing acts on them. It
+  becomes active by itself only if none of its shadow alerts was rated a false alarm.
+- The false-alarm model (`soc_app/fpmodel.py`) is used only when trusted (enough labels of each kind, measured precision of at
+  least 0.9, and at least 10 alerts rated by a person), moves a score by at most 15 points, never for a decoy rule or a critical alert on the Records/Payments data, and
+  never against a person's word. Its labels never come from the Verifier's own verdicts. Do not loosen these.
 - An agent gets only tools its capabilities allow in `charter.yaml`. No agent may both judge an alert and contain it, or both
   repair a system and verify the repair. Agents the factory creates get read-only tools from one existing capability
   (`extend_team`). Do not widen that.
@@ -232,8 +270,35 @@ SDK and the network replaced.
   application, with the live AI checks of a new agent, a new rule and a whole case.
 - Not yet run: the Wazuh manager (`infra/wazuh/`). The adapter is tested on alert lines in Wazuh's format.
 - Left to the user: phone notifications (to the team lead's phone), and the company's AI gateway.
-- Not built yet, from `PLAN.md`: decoys created during an attack, a self-scan, roles and
-  two-person approval, hash-chained events and retention, detection of noise sent to distract the SOC.
+- Added on 2026-12-17, covered by `tests/test_readiness.py`, not yet watched on the live application: asset discovery,
+  patching before and during an attack (self-scan, virtual patch, proof), the 15-minute recovery clock, the hash-chained audit
+  trail of actions, the flood guard (DET-106), machine-paced clients (DET-104), slow password sprays (DET-105), rules in shadow,
+  and the false-alarm model. They are shown on the new Readiness page (`web/src/readiness.jsx`: before, during and after an
+  attack, and ARTEX coverage from `soc_app/artex.py`), with additions on the Command Center, Signals, Detection, Response,
+  Evaluation and Observability pages. Seen live on 2026-12-17: every endpoint answers and the pages load; no weak point was
+  closed, because the response plan is not approved.
+- Node.js 24 is unzipped in `%LOCALAPPDATA%\Programs\node-v24.24.0-win-x64`, not on the system PATH. To rebuild `web/dist`, put
+  that folder first on PATH in the session, then `npm run build` in `web/` (or `python run.py --build`).
+- Git (MinGit 2.56.1) is unzipped in `%LOCALAPPDATA%\Programs\MinGit-2.56.1.2-64-bit`, not on the system PATH: call
+  `cmd\git.exe` in that folder. This folder is a repository whose `origin` is the team's GitHub repository; it was pushed there on
+  2026-12-17 because the user asked. A push still needs the user's word each time. Line endings are kept as they are
+  (`core.autocrlf false`): the files on GitHub end their lines with LF.
+- Added on 2026-12-17 for the ARTEX gaps, covered by `tests/test_gaps.py` (29 tests), not yet watched on the live application:
+  DET-108 (sign-in by a suspicious stranger), DET-109 (the shield's reports), DET-110 (one operation over many addresses),
+  DET-111 (one account failed from many addresses), DET-112 (timed waves), DET-113 (second step finished elsewhere or late),
+  DET-114 (headless browsers), DET-116 (a service connecting out, read on Windows only), DET-117 (keys in the project's files),
+  DET-118 (the AI key used beyond its pattern); the fallback when nobody answers; slowing a medium real attack at once; repair
+  checks after a person's yes and for every system not waiting; unsure alerts judged again for six hours; decoys planted during an
+  attack; the practice `operation` attacker (four addresses, one plan); practice rounds scored by themselves; missed actions as
+  Supervisor gaps; seals and a 30-day retention for the events. ARTEX: 12 covered, 6 partial, 3 missing, 11 not in this lab.
+- Added on 2026-12-17 for a two-minute demo: the Defense Simulation page (`web/src/simulation.jsx`, `#/simulation`, or
+  `#/simulation/auto` to start by itself). It is the one scripted page: invented numbers, nothing read from or sent to the live
+  systems, and the live strip is left off it so that live and invented figures are never side by side. Its scenario keeps the
+  real limits (40 automatic changes in ten minutes, the shield's 30 senders and a person's choice of stop mode, a lock only for a
+  critical alert, the lesser step after the deadline, 15 minutes to recover): keep it so when a limit changes.
+- Not built yet: roles and two-person approval (the SOC has one sign-in key, so a second person cannot be told apart), an AI
+  brief at the start of an agent case (it would call the AI provider), known-tool fingerprints as a rule (left to the Supervisor's
+  route, as the user asked), DNS watching and pinned dependencies.
 - The demo machine is a Windows VM; `setup.ps1` sets the project up there.
 
 Update this section when it stops being true.

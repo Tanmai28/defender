@@ -30,6 +30,7 @@ import yaml
 
 from soc_factory.tools import CATALOG, Refused
 
+from . import audit
 from .defense import Defense, attack_type, plan_for, repair_again
 from .telemetry import Store
 
@@ -52,7 +53,10 @@ WINDOW = 600
 SHIELD_EVERY = 30     # seconds between telling the gateway's shield its mode and the established customers again
 SHIELD_MODES = ("watch", "stop")
 UNDO = {"block_indicator": "unblock", "block_behavior": "remove the limit", "disable_account": "unlock", "isolate_host": "reconnect",
-        "force_recheck": "stop requiring the second step"}
+        "force_recheck": "stop requiring the second step", "virtual_patch": "lift the virtual patch"}
+PLANT_PER_CAMPAIGN = 3   # decoy paths planted for one campaign at most
+DECOY_PATH = re.compile(r"/[A-Za-z0-9._\-/]{1,60}")
+PATCH_MINUTES = 24 * 60  # a virtual patch stands in for a real fix for a day at most; the self-scan lifts it once the fix is proven
 
 
 class ControlError(Exception):
@@ -126,17 +130,21 @@ class Plan:
     def minutes(self) -> int:
         return self.automatic.get("block_indicator", {}).get("minutes", 60)
 
-    def outside(self, action: str, target: str, severity: str | None) -> str:
-        """Why the plan does not allow this action, or an empty string if it does."""
-        rule = self.automatic.get(action)
-        if rule is None:
-            return f"The response plan does not allow {action} without a person."
+    def never(self, action: str, target: str) -> bool:
+        """Whether the plan names this target as one never to take this action on without a person."""
         def same(value: str) -> str:
             try:
                 return indicator(value) if action == "block_indicator" else value
             except Refused:
                 return value
-        if same(target) in {same(str(n)) for n in rule.get("never", [])}:
+        return same(target) in {same(str(n)) for n in (self.automatic.get(action) or {}).get("never", [])}
+
+    def outside(self, action: str, target: str, severity: str | None) -> str:
+        """Why the plan does not allow this action, or an empty string if it does."""
+        rule = self.automatic.get(action)
+        if rule is None:
+            return f"The response plan does not allow {action} without a person."
+        if self.never(action, target):
             return f"The response plan says never to {action} {target} without a person."
         level = rule.get("when_severity_at_least")
         if level and (severity not in SEVERITIES or SEVERITIES.index(severity) < SEVERITIES.index(level)):
@@ -176,8 +184,10 @@ class Responder:
                 store.db.execute("ALTER TABLE requests ADD COLUMN waits INTEGER NOT NULL DEFAULT 0")
             except sqlite3.OperationalError:
                 pass
+            audit.prepare(store.db)
         self.tools: dict[str, Callable[..., Any]] = {
             "block_indicator": self._block, "isolate_host": self._isolate, "disable_account": self._disable, "close_weakness": self._close,
+            "virtual_patch": self._virtual_patch, "plant_decoy": self._decoy,
             "clean_host": self._clean, "remove_persistence": self._remove, "reset_credentials": self._reset, "verify_repair": self._verify,
             "reconnect_host": self._reconnect, "block_behavior": self._limit, "force_recheck": self._recheck,
             UNBLOCK["name"]: self._unblock}
@@ -213,7 +223,8 @@ class Responder:
         agent waits on stay for the person; so does everything the plan or the code rules still send to a person."""
         with self.store.lock:
             rows = [dict(r) for r in self.store.db.execute(  # older requests may no longer fit the situation: a person decides those
-                "SELECT * FROM requests WHERE status = 'waiting' AND waits = 0 AND actor IN ('soc playbook', 'soc defense') AND created >= ? "
+                "SELECT * FROM requests WHERE status = 'waiting' AND waits = 0 AND actor IN ('soc playbook', 'soc defense', 'soc patcher', "
+                "'soc recovery') AND created >= ? "
                 "ORDER BY number", (stamp(time.time() - RELEASE_WITHIN),))]
         released, campaigns = [], []
         for row in rows:
@@ -268,7 +279,14 @@ class Responder:
             self._record(row["actor"], row["action"], row["target"], args, args.get("reason", ""), "person", "denied",
                          "A person said no. Nothing was done.", row["campaign"], row["alert"], ident)
             return {"outcome": "denied"}
-        return self._run(row["action"], args, row["actor"], "person", row["campaign"], row["alert"], ident)
+        done = self._run(row["action"], args, row["actor"], "person", row["campaign"], row["alert"], ident)
+        if done["outcome"] == "done" and row["action"] in REPAIRS and row["actor"] in (DEFENDER, "soc patcher", "soc recovery"):
+            try:  # the repair a person let run is proven at once, as the playbook proves its own
+                self._prove(self._system(row["action"], row["target"]), row["campaign"], row["alert"], row["severity"],
+                            f"approved by a person: {ident}")
+            except ControlError:
+                self.errors += 1
+        return done
 
     def _check(self, action: str, args: Any) -> None:
         if action == UNBLOCK["name"]:
@@ -384,6 +402,8 @@ class Responder:
                                      request, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                                   (stamp(), actor, action, target, json.dumps(args), reason[:300], approved_by, outcome, result[:1000], campaign,
                                    alert, request, ms))
+            audit.append(self.store.db, actor, action, target, {"args": args, "reason": reason[:300], "approved_by": approved_by, "outcome": outcome,
+                                                                "result": result[:300], "campaign": campaign, "alert": alert, "request": request})
 
     # --- The tools, for real ---
 
@@ -444,8 +464,34 @@ class Responder:
         self._service(target)
         if target != "portal":
             raise Refused("Only the Portal has planted weak points.")
-        self.controls.call("portal", "close_weakness", {"id": weakness_id.strip(), "reason": reason})
-        return f"{weakness_id.strip()} is closed on the Portal."
+        weakness = weakness_id.strip()
+        self.controls.call("portal", "close_weakness", {"id": weakness, "reason": reason})
+        closed = any(w["id"] == weakness and not w["open"] for w in self.controls.call("portal", "status")["weaknesses"])
+        if closed and weakness in self.controls.call("gateway", "status").get("patches", {}):  # the real fix is in: the stand-in goes
+            self.controls.call("gateway", "virtual_patch", {"weakness": weakness, "minutes": 0, "reason": f"{weakness} is closed on the Portal."})
+            return f"{weakness} is closed on the Portal, which confirms it, so the gateway no longer stands in for it."
+        return f"{weakness} is closed on the Portal."
+
+    def _virtual_patch(self, target: str, weakness_id: str, reason: str) -> str:
+        self._service(target)
+        weakness = weakness_id.strip()
+        patchable = self.controls.call("gateway", "status").get("patchable", [])
+        if target != "portal" or weakness not in patchable:
+            raise Refused(f"The gateway can stand in for these weak points of the Portal only: {', '.join(patchable)}.")
+        self.controls.call("gateway", "virtual_patch", {"weakness": weakness, "minutes": PATCH_MINUTES, "reason": reason})
+        return f"The gateway now refuses, for everyone, whatever would use {weakness}, for up to {PATCH_MINUTES // 60} hours or until the real fix is proven."
+
+    def _decoy(self, target: str, path: str, reason: str) -> str:
+        if self._service(target) != "portal":
+            raise Refused("Only the Portal answers decoy paths.")
+        self.controls.call("portal", "plant_decoy", {"path": path.strip(), "reason": reason})
+        return f"The Portal now answers {path.strip()[:60]} as a decoy: whoever asks for it is reported at once."
+
+    def lift_virtual_patch(self, weakness: str, reason: str) -> None:
+        """Once the real fix is proven, the stand-in at the gateway goes. Lifting it changes nothing for customers, so no plan check."""
+        self.controls.call("gateway", "virtual_patch", {"weakness": weakness, "minutes": 0, "reason": reason})
+        self._record("soc patcher", "lift_virtual_patch", weakness, {"target": "portal", "weakness_id": weakness}, reason, "not needed", "done",
+                     f"{weakness} is fixed on the Portal itself, so the gateway no longer stands in for it.")
 
     def _clean(self, target: str, reason: str) -> Any:
         if target != "portal":
@@ -591,6 +637,10 @@ class Responder:
             last = int(self._state("last_alert") or 0)
         alerts = self.detector.alerts(after=last, size=200, oldest_first=True)
         for a in alerts:
+            if a.get("status") == "shadow":  # a rule still proving itself: judged by the Verifier, acted on by nobody
+                with self.store.lock, self.store.db:
+                    self._set_state("last_alert", str(a["number"]))
+                continue
             verdict = self.verifier.judge(a) if self.verifier is not None else None
             if verdict and verdict["verdict"] != "real":
                 # Not clear enough to act on. The Verifier keeps judging it and releases it the moment it is real.
@@ -622,6 +672,8 @@ class Responder:
             if kind == "address" and self.plan.playbook.get("block_attacker"):
                 if blocked is None:
                     blocked = set(self.controls.call("gateway", "status")["blocks"])
+                if f"address:{value}" not in blocked and self._slow_instead(value, a, reason):
+                    continue  # a real attack below the blocking severity: slowed now, as the plan allows; a block still needs a person
                 if f"address:{value}" not in blocked:
                     done = self.request("block_indicator", {"target": value, "reason": reason}, "soc playbook", a["severity"], a["campaign"], a["id"])
                     if done["outcome"] == "done":
@@ -638,6 +690,50 @@ class Responder:
                 self._defend(a)
             except ControlError:  # a service did not answer: the record shows what ran; the next alerts carry on
                 self.errors += 1
+        if self.plan.playbook.get("plant_decoys"):
+            try:
+                self._plant(a, reason)
+            except ControlError:
+                self.errors += 1
+
+    def _plant(self, a: dict[str, Any], reason: str) -> None:
+        """Paths a real attacker asked for that the Portal does not have become decoys, at most PLANT_PER_CAMPAIGN of them: the same
+        wordlist from another address of the operation is then recognized at its first request. Never a path anyone else asked for."""
+        senders = [s.split(":", 1)[1] for s in a["subjects"] if s.startswith("address:")]
+        if not senders or not a.get("campaign") or self._why_ask("plant_decoy", "portal", a["severity"]):
+            return  # a decoy is worth having, not worth a person's time: planted only where the plan allows it
+        with self.store.lock:
+            done = self.store.db.execute("SELECT COUNT(*) FROM actions WHERE action = 'plant_decoy' AND campaign = ? AND outcome IN ('done', 'waiting')",
+                                         (a["campaign"],)).fetchone()[0]
+            asked = self.store.db.execute("SELECT COUNT(*) FROM requests WHERE action = 'plant_decoy' AND campaign = ? AND status = 'waiting'",
+                                          (a["campaign"],)).fetchone()[0]
+            if done + asked >= PLANT_PER_CAMPAIGN:
+                return
+            marks = ",".join("?" * len(senders))
+            paths = [r[0] for r in self.store.db.execute(
+                f"""SELECT path FROM events WHERE component = 'gateway' AND kind = 'request' AND status = 404 AND client_address IN ({marks})
+                    GROUP BY path ORDER BY COUNT(*) DESC LIMIT 10""", senders)]
+            paths = [p for p in paths if p and DECOY_PATH.fullmatch(p) and ".." not in p and not self.store.db.execute(
+                f"SELECT 1 FROM events WHERE path = ? AND client_address NOT IN ({marks}) LIMIT 1", (p, *senders)).fetchone()]
+        planted = set(self.controls.call("portal", "status").get("planted_decoys", []))
+        for path in [p for p in paths if p not in planted][:PLANT_PER_CAMPAIGN - done - asked]:
+            self.request("plant_decoy", {"target": "portal", "path": path, "reason": reason}, "soc playbook", a["severity"], a["campaign"], a["id"])
+
+    def _slow_instead(self, address: str, a: dict[str, Any], reason: str) -> bool:
+        """When the plan allows a speed limit but not a block at this severity, limit the sender's speed instead of waiting for a person.
+        True if that is what happened (or had happened already in this campaign)."""
+        severity = a.get("severity")
+        if not self.approval() or not self.plan.outside("block_indicator", address, severity) or self.plan.outside("block_behavior", address, severity):
+            return False
+        if self.plan.never("block_indicator", address):
+            return False  # the plan names this address as one a person decides about: it is asked, not slowed in its place
+        if self.verifier is not None and self.verifier.established(address):
+            return False  # an established customer is a person's decision, slowed or blocked
+        if self._done_in(a.get("campaign"), "block_behavior", address):
+            return True
+        done = self.request("block_behavior", {"target": address, "behavior": "a real attack below the blocking severity", "reason": reason},
+                            "soc playbook", severity, a.get("campaign"), a.get("id"))
+        return done["outcome"] == "done"
 
     # --- Limits on the SOC itself ---
 
@@ -732,6 +828,10 @@ class Responder:
                     result = f"{target} is unlocked. Its password is unchanged."
                 elif action == "force_recheck":
                     result = self.controls.call("portal", "clear_recheck", {"user": self._account(target), "reason": reason})["result"]
+                elif action == "virtual_patch":
+                    weakness = json.loads(row["args"]).get("weakness_id", "")
+                    self.controls.call("gateway", "virtual_patch", {"weakness": weakness, "minutes": 0, "reason": reason})
+                    result = f"The virtual patch for {weakness} was lifted."
                 else:
                     result = self._reconnect(target, reason)
                 outcome = "done"
@@ -747,17 +847,21 @@ class Responder:
         """The defense for the alert's attack type: each step checked against the plan, then the real repair checks. A failed check
         brings one more repair and check; after MAX_FAILED_CHECKS failures in a row, _why_ask sends the repair to a person."""
         portal = self.controls.call("portal", "status")
-        defense = plan_for(alert, portal)
+        patched = set(self.controls.call("gateway", "status").get("patches", {})) if self.plan.playbook.get("virtual_patch_first") else None
+        defense = plan_for(alert, portal, patched)
         campaign, severity, ident = alert.get("campaign"), alert.get("severity"), alert.get("id")
-        waiting = False
+        waiting: set[str] = set()  # the systems with a step still waiting for a person
         for step in defense.steps:
             if step.action == "reset_credentials" and self._done_in(campaign, step.action, step.args["target"]):
                 continue  # once per campaign: a second new password would only interrupt the owner again
             outcome = self.request(step.action, step.args, DEFENDER, severity, campaign, ident)["outcome"]
-            waiting = waiting or outcome == "waiting"
-        if waiting:  # nothing to prove until a person lets the steps run
-            return defense
+            if outcome == "waiting":
+                waiting.add(self._system(step.action, step.args.get("target", "")))
+        # Each system is proven as soon as its own repairs ran. A step waiting for a person on another system no longer stops the proof;
+        # the waiting system is proven when the person lets its step run (decide).
         for target in defense.prove:
+            if target in waiting:
+                continue
             if self._done_in(campaign, "reset_credentials", target) or target == "portal":
                 self._prove(target, campaign, ident, severity, f"{defense.type.title}: {ident}" if defense.type else str(ident))
         return defense

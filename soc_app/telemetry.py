@@ -201,7 +201,8 @@ class Telemetry:
     """The store and everything that works on it, as the SOC application uses them. Each part is optional, so a test can
     run the few it needs."""
 
-    ORDER = ("wazuh", "detector", "verifier", "behavior", "responder", "predictor", "desk", "supervisor")  # started in this order, stopped in reverse
+    ORDER = ("wazuh", "detector", "verifier", "behavior", "responder", "predictor", "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer", "desk",
+             "supervisor")  # started in this order, stopped in reverse
 
     def __init__(self, store: Store, collector: Collector | None = None, detector: Any = None, responder: Any = None, desk: Any = None,
                  **more: Any):
@@ -209,6 +210,9 @@ class Telemetry:
         self.verifier, self.behavior, self.predictor = more.get("verifier"), more.get("behavior"), more.get("predictor")
         self.metrics, self.arena, self.supervisor, self.activity = more.get("metrics"), more.get("arena"), more.get("supervisor"), more.get("activity")
         self.dataset, self.wazuh = more.get("dataset"), more.get("wazuh")
+        self.inventory, self.patcher, self.recovery = more.get("inventory"), more.get("patcher"), more.get("recovery")
+        self.guard, self.fpmodel, self.fallback = more.get("guard"), more.get("fpmodel"), more.get("fallback")
+        self.operations, self.reposcan, self.sealer = more.get("operations"), more.get("reposcan"), more.get("sealer")
 
     def start(self) -> None:
         if self.collector:
