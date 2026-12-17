@@ -71,7 +71,7 @@ repository that must never be committed to.
 | `charter.yaml` | The same definition for the factory: phases, capabilities, allowed tools, separated duties |
 | `PLAN.md` | The agreed plan, its phases and what is done |
 | `FIXES.md` | Every fix the page-by-page review found, marked or waiting for the user's word, and the order to make them |
-| `PENDING.md` | Everything still open in one place: what waits for a person, the work stopped part-way, older open items. Take an item out when it is done |
+| `PENDING.md` | Everything still open in one place: the next steps in order, what waits for a person, older open items. Take an item out when it is done |
 | `ASSETS.md` | What counts as an asset, the least to know about each, and how the SOC finds them |
 | `ATTACKER_CONTRACT.md` | Scope, rules of engagement and the ground-truth log for the teammate's attacker |
 | `soc_factory/factory.py` | Factory agents and the retry loop |
@@ -325,8 +325,8 @@ SDK and the network replaced.
   that folder first on PATH in the session, then `npm run build` in `web/` (or `python run.py --build`).
 - Git (MinGit 2.56.1) is unzipped in `%LOCALAPPDATA%\Programs\MinGit-2.56.1.2-64-bit`, not on the system PATH: call
   `cmd\git.exe` in that folder. This folder is a repository whose `origin` is the team's GitHub repository. GitHub has everything up to
-  `0f5692c` (pushed by the user on 2026-12-17, and compared). The user pushes from their own window (`push-to-github.bat` in their
-  Downloads folder), because the sign-in cannot open here. A push still needs the user's word each time. Line endings are kept as they are
+  `dd67b73` (pushed on 2026-12-17 and compared). The user's stored sign-in works from here; if it ever asks for a new one, that window cannot open
+  here, and the user runs `push-to-github.bat` in their Downloads folder. A push still needs the user's word each time. Line endings are kept as they are
   (`core.autocrlf false`): the files on GitHub end their lines with LF.
 - Added on 2026-12-17 for the ARTEX gaps, covered by `tests/test_gaps.py` (29 tests), not yet watched on the live application:
   DET-108 (sign-in by a suspicious stranger), DET-109 (the shield's reports), DET-110 (one operation over many addresses),

@@ -5,6 +5,12 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Written: the next steps, in order, at the top of `PENDING.md`
+- **Why:** the user asked for everything that comes next to be noted in the project folder.
+- **What:** a table of eight steps with the reason for each and what it needs from a person; the list of what waits for a person is put in the same
+  order, without the push, which is done. `AGENTS.md` says what GitHub holds and how a push works now.
+- **Checked:** documents only; no code changed, so no test was run.
+
 ### Added: Trivy compares our packages with the published vulnerabilities, on the Assets page
 - **Why:** the register said of every software asset that it was not compared with any list of known vulnerabilities. The user asked for Trivy to be
   downloaded and connected to the Assets page.

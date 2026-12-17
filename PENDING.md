@@ -6,28 +6,38 @@ part-way that day, what waits for a person, and the older open items from `AGENT
 When an item is done, take it out of here and record the change in `CHANGELOG.md`. An item is done only when it is built, tested
 and, where it says so, seen on the live application.
 
+## Next steps, in order
+
+The order is a suggestion. "Needs" says what has to come from a person first; the numbers point to section 1.
+
+| # | Step | Why | Needs |
+|---|---|---|---|
+| 1 | Approve the response plan and watch one attack handled to the end: shielded, closed, proven | Until then the SOC finds and judges, but blocks and patches nothing | A person's approval (item 1) |
+| 2 | Auto patching of packages: when Trivy names a vulnerable one, prepare the fixed version on a separate copy, run all the tests there, and put it on the Response page for a person to accept | Today a vulnerable package is only shown | A yes to build it |
+| 3 | Decide about the two doors the register found, then close or keep them | Customer records can be asked for from outside, and uploaded documents open without a sign-in | Two decisions (item 2) |
+| 4 | One live run with the AI models: a case to its end, a new agent, a new rule | The agents have not been seen finishing a case | The lines in `.env`, and a yes, as it costs money (item 3) |
+| 5 | Read the assets of the Google Cloud project, read-only | The register knows this computer only: no cloud account, no other server or laptop | The project owner's yes (item 4) |
+| 6 | Connect one real security tool and test it | No connector has run against a real product | An account and key for one tool (section 2) |
+| 7 | A round against the teammate's attacker | All scores so far are against our own practice attackers | A time agreed with the teammate |
+| 8 | Roles and two-person approval | The SOC has one sign-in key, so it cannot tell people apart | Who the people are, and which decisions need two (item 6) |
+
+Smaller, after these: let Trivy check the Wazuh image (a download from Docker Hub, and Wazuh does not run here), and find a way to check Python and
+Windows themselves; try the Trivy set-up of `ASSETS.md` on a second computer.
+
 ## 1. Waiting for a person
 
 Nobody but a person can do these.
 
-1. **Push newer work to GitHub.** GitHub had everything up to `0f5692c` on 2026-12-17. Later work is in local commits: `push-to-github.bat` in your
-   Downloads folder pushes them.
-2. **Approve the response plan** on the Response page. It was approved at 05:21 UTC on 2026-12-17 and the plan changed later that day
+1. **Approve the response plan** on the Response page. It was approved at 05:21 UTC on 2026-12-17 and the plan changed later that day
    (the decoy step), which ends an approval. Until it is approved again the SOC detects and judges but changes nothing by itself.
-3. **Add the Vertex lines to `.env`** (`VERTEX.md`, "Set it up"), then **say yes to a live run that uses the AI models:** a case to its end, a new agent, a new rule. It was asked for on 2026-12-17 and
-   stopped before it began.
-4. **Phone notifications** (to the team lead's phone) and **the company's AI gateway** (replaces Claude by changing `.env` only).
-5. **Roles and two-person approval:** say who the people are and which decisions need two of them. The SOC has one sign-in key today,
-   so it cannot tell people apart.
-6. **The 3 findings of `FIXES.md` still open** (a case to its end, agents that act, an agent the factory created) need the live run of
-   item 3. Ten more are partly made; `FIXES.md` says what is left of each.
-
-7. **Two doors the asset register found** (Assets page): should the gateway pass `/records-api` on from outside at all, and should uploaded documents
-   need a sign-in? Both change the application, so a person decides.
-8. **The next sources for the asset register** (`ASSETS.md`): reading the Google Cloud project this machine runs in (read-only, with its owner's yes).
-   Asked on 2026-12-17, not answered yet.
-9. **What Trivy does not compare yet:** the Wazuh image (it would first be downloaded from Docker Hub, and Wazuh does not run here), Python and Windows
-   themselves. And a vulnerable package is only shown: whether the SOC should prepare the update for a person to accept is not decided.
+2. **Two doors the asset register found** (Assets page): should the gateway pass `/records-api` on from outside at all, and should uploaded documents
+   need a sign-in? Suggested: close the first (and move the decoy that lies behind it), and yes to the second.
+3. **Add the Vertex lines to `.env`** (`VERTEX.md`, "Set it up"), then **say yes to a live run that uses the AI models:** a case to its end, a new
+   agent, a new rule. It was asked for on 2026-12-17 and stopped before it began. The 3 findings of `FIXES.md` still open need this run. Ten
+   more are partly made; `FIXES.md` says what is left of each.
+4. **Reading the Google Cloud project this machine runs in**, read-only, with its owner's yes. Asked on 2026-12-17, not answered yet.
+5. **Phone notifications** (to the team lead's phone) and **the company's AI gateway** (replaces Claude by changing `.env` only).
+6. **Roles and two-person approval:** say who the people are and which decisions need two of them.
 
 ## 2. Connectors: what is left
 
@@ -66,7 +76,7 @@ From `AGENTS.md` (Current state) and `PLAN.md`:
 - **Attacks the SOC still misses**, from the first scored practice round (100 of 3,311 actions): mostly the taking of data with a valid
   account, and the request flood. The Evaluation page lists them by technique.
 - **Never run:** the Wazuh manager (`infra/wazuh/`); a round against the teammate's attacker.
-- **Not built:** roles and two-person approval (item 5 of section 1); the demo script (two demo videos exist, in the Downloads folder).
+- **Not built:** roles and two-person approval (item 6 of section 1); the demo script (two demo videos exist, in the Downloads folder).
 - **ARTEX rows not in this lab (11):** T7, T9, T10, T12 to T16, T18, T20, T30. They need an identity provider, a directory or a
   cloud account. Connectors to Okta and Entra ID would bring a part of T30 in.
 
@@ -78,5 +88,5 @@ From `AGENTS.md` (Current state) and `PLAN.md`:
 
 ## 6. Where things stand on this machine
 
-- Git: branch `main`, ahead of the team's repository by the commits made here since 2026-12-17.
+- Git: branch `main`. GitHub had everything up to `dd67b73` on 2026-12-17. Commits made after that wait here for the user's word to push.
 - Tools unzipped in the user's profile, not on PATH: Node.js 24 and portable Git. `AGENTS.md` says where.
