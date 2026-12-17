@@ -31,6 +31,46 @@ Command Center, Attack Trajectory (path map, timeline, replay), Agents (agent ma
 authoring, ATT&CK mapping), Signals (pool, funnel, verdicts, focus queue), Users & Entities, Business Resilience, Cases,
 Response, Detection, Observability, Evaluation.
 
+## Review, page by page
+
+The user goes through the application one page at a time (since 2026-12-17). Each page is checked by running its own code on a
+copy of the live database and comparing the result with the stored events. A fix is listed here when it is found and made when
+the user says so. "Marked" means the user agreed that it is to be made.
+
+### Attack Trajectory: marked 2026-12-17, not made yet
+
+1. An alert whose rule is not in the attack graph (DET-100, DET-101, DET-032, the SIEM's rules, a rule the agents wrote) is put on
+   the first step of its stage: a behavior alert shows as "Scan for open ports". Show it as what it is, and never predict or close
+   a door from it.
+2. Three rules sit on a step that says more than they show: DET-004 (a flood) on "Crawl the Portal", DET-008 (a bait key) and
+   DET-018 (key guessing) on "Call the Records API with the service password". The last two made the SOC change the Records
+   service password twice for nothing.
+3. Warning time is measured to the moment the alert was stored. Measure it to the attacker's request, and count a prediction as
+   right only when it was made before that request. The one hit on record was made 1.6 seconds after the request.
+4. "Stopped at a closed door" counts every sender's events: the 226 "sign-ins stopped at the second step" were customers' normal
+   sign-ins. Count only what the campaign's own sender ran into, and name it for what the event is.
+5. A sender blocked at the gateway still shows as active with next steps, and "Doors closed" does not show the block.
+6. Only the newest 12 campaigns are on the page: "Campaigns followed" is wrong, and a link to an older campaign opens another.
+7. Two of the three "Routes to the customers' records" end at a planted file. Name each route's goal.
+
+### Signals: found 2026-12-17, waiting for the user's word
+
+1. An alert rated "not clear" is judged again for 30 minutes only, and the owner's question ends after 30 minutes with no answer.
+   After that nothing happens: no response, nobody asked. 14 of 33 alerts were left so, 8 of them real attacks. The page still says
+   "the owner is asked; the response waits".
+2. "Focus on these" holds every alert ever rated real or not clear, by risk: 17 alerts whose sender was blocked hours ago stand
+   above the one that waits for a person's yes. Nothing says what the SOC did about an alert.
+3. No alert has been rated a false alarm, because no customer has raised an alert: there is nothing to show under "False alarms".
+4. A "Sensor went silent" alert stays open after the sensor is back.
+5. Figures that do not agree: the top row counts all time and the funnel the last hour, under the same names; "Signals" in the
+   funnel includes refused gateway requests that the two cards below leave out; "Rule matches" counts times an alert was raised or
+   grew, not events; "of the step before" is shown between counts that do not follow from each other; "Automatic actions"
+   includes opening a case.
+6. Only the last overrule of an alert is kept, and none is in the record of actions. Rating an alert a false alarm after the SOC
+   blocked its sender leaves the block, while the question says the SOC will not respond.
+7. For DET-101 the Verifier adds points for the behavior score that the same finding raised: the alert's cause counts twice.
+8. The funnel reads the whole events table on every refresh, holding the store's lock: 250 ms at 20,000 events, and growing.
+
 ## Decisions
 
 - Windows VM tomorrow; the user provides the company LLM gateway later. Until then Claude with the user's Anthropic key (since 2026-12-17; NVIDIA's API before), used only when needed.

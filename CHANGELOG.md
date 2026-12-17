@@ -5,6 +5,15 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-17
 
+### Recorded: what the page-by-page review found
+- **What:** `PLAN.md` has a new section, "Review, page by page". It lists seven fixes for the Attack Trajectory page, which the
+  user marked, and eight findings on the Signals page, which wait for the user's word. No code changed.
+- **Why:** the user is going through the application one page at a time and asked for the fixes to be marked before moving on.
+- **Files:** `PLAN.md`.
+- **How checked:** every finding comes from running the page's own code (`Predictor.overview`, `Verifier.overview`,
+  `Metrics.funnel`) on a copy of the live database, kept outside the project, and comparing it with the stored events. The pages
+  were not looked at in a browser. No test was run: nothing the tests load changed.
+
 ### Added: an alert for an attack that no rule names
 - **What:** the SOC now learns what kinds of request its customers send (the method, the path and the names of the query
   fields; never the values), from clients that signed in to one account. A client that has never signed in and, within two hours,
