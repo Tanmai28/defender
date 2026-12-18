@@ -15,7 +15,9 @@ The order is a suggestion. "Needs" says what has to come from a person first; th
 | 1 | Approve the response plan and watch one attack handled to the end: shielded, closed, proven | Until then the SOC finds and judges, but blocks and patches nothing | A person's approval (item 1) |
 | 2 | Auto patching of packages: when Trivy names a vulnerable one, prepare the fixed version on a separate copy, run all the tests there, and put it on the Response page for a person to accept | Today a vulnerable package is only shown | A yes to build it |
 | 3 | Decide about the two doors the register found, then close or keep them | Customer records can be asked for from outside, and uploaded documents open without a sign-in | Two decisions (item 2) |
-| 4 | One live run with the AI models: a case to its end, a new agent, a new rule | The agents have not been seen finishing a case | The lines in `.env`, and a yes, as it costs money (item 3) |
+| 0 | Protect the local Juice Shop: add it on the Applications page and start with `--real-only` | The user wants data from it instead of the practice traffic; the old data is archived | Its port or path, from the user |
+| 0b | A dynamic scan (DAST) with Nuclei, on a copy with its own ports | The code scans are done (`SECURITY_REVIEW.md`); the running application was not scanned from outside | A yes to download Nuclei 3.11.1 |
+| 4 | One live run with the AI models: a case to its end, a new agent, a new rule | The agents have not been seen finishing a case. The Vertex models are set in `.env` and answered on 2026-12-18 | A yes, as it costs money (item 3) |
 | 5 | Read the assets of the Google Cloud project, read-only | The register knows this computer only: no cloud account, no other server or laptop | The project owner's yes (item 4) |
 | 6 | Connect one real security tool and test it | No connector has run against a real product | An account and key for one tool (section 2) |
 | 7 | A round against the teammate's attacker | All scores so far are against our own practice attackers | A time agreed with the teammate |

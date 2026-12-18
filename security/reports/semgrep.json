@@ -1,0 +1,909 @@
+{
+ "engine_requested": "OSS",
+ "errors": [],
+ "paths": {
+  "scanned": [
+   ".env.example",
+   ".gitignore",
+   "agents\\asset_analyst.yaml",
+   "agents\\containment_lead.yaml",
+   "agents\\detection_engineer.yaml",
+   "agents\\exposure_analyst.yaml",
+   "agents\\hardening_lead.yaml",
+   "agents\\investigator.yaml",
+   "agents\\recovery_lead.yaml",
+   "agents\\repair_verifier.yaml",
+   "agents\\sensor_manager.yaml",
+   "agents\\signal_monitor.yaml",
+   "agents\\soc_manager.yaml",
+   "agents\\soc_reporter.yaml",
+   "agents\\threat_hunter.yaml",
+   "agents\\triage_analyst.yaml",
+   "AGENTS.md",
+   "ASSETS.md",
+   "ATTACKER_CONTRACT.md",
+   "CHANGELOG.md",
+   "charter.yaml",
+   "CLAUDE.md",
+   "DEMO.md",
+   "FIXES.md",
+   "infra\\__init__.py",
+   "infra\\__main__.py",
+   "infra\\apps.py",
+   "infra\\common.py",
+   "infra\\decoys.py",
+   "infra\\gateway.py",
+   "infra\\host_sensor.py",
+   "infra\\intruders.py",
+   "infra\\mlgate.py",
+   "infra\\model\\kit1_lite.npz",
+   "infra\\model\\kit1_lite_vocab.json",
+   "infra\\model\\licences\\fuzzdb-CC-BY-3.0.txt",
+   "infra\\model\\licences\\PayloadsAllTheThings-MIT.txt",
+   "infra\\model\\licences\\SecLists-MIT.txt",
+   "infra\\model\\LICENSE",
+   "infra\\model\\NOTICE",
+   "infra\\model\\README.md",
+   "infra\\netwatch.py",
+   "infra\\portal.py",
+   "infra\\practice_mcp.py",
+   "infra\\practice_rounds.py",
+   "infra\\records.py",
+   "infra\\setup.py",
+   "infra\\shield.py",
+   "infra\\shipper.py",
+   "infra\\site\\help.html",
+   "infra\\site\\static\\app.js",
+   "infra\\site\\static\\style.css",
+   "infra\\traffic.py",
+   "infra\\wazuh\\docker-compose.yml",
+   "infra\\wazuh\\local_rules.xml",
+   "infra\\wazuh\\ossec.conf",
+   "PENDING.md",
+   "PLAN.md",
+   "README.md",
+   "requirements.in",
+   "requirements.txt",
+   "run.py",
+   "SECURITY_REVIEW.md",
+   "setup.ps1",
+   "soc_app\\__init__.py",
+   "soc_app\\activity.py",
+   "soc_app\\applications.py",
+   "soc_app\\arena.py",
+   "soc_app\\artex.py",
+   "soc_app\\assets.py",
+   "soc_app\\audit.py",
+   "soc_app\\connect.py",
+   "soc_app\\connectors.py",
+   "soc_app\\dataset.py",
+   "soc_app\\defense.py",
+   "soc_app\\detection.py",
+   "soc_app\\detections.yaml",
+   "soc_app\\economy.py",
+   "soc_app\\egress.py",
+   "soc_app\\exports.py",
+   "soc_app\\fallback.py",
+   "soc_app\\fpmodel.py",
+   "soc_app\\guard.py",
+   "soc_app\\indicators.py",
+   "soc_app\\intake.py",
+   "soc_app\\learning.py",
+   "soc_app\\logsource.py",
+   "soc_app\\metrics.py",
+   "soc_app\\operations.py",
+   "soc_app\\packages.py",
+   "soc_app\\patching.py",
+   "soc_app\\predict.py",
+   "soc_app\\real.py",
+   "soc_app\\recovery.py",
+   "soc_app\\register.py",
+   "soc_app\\reposcan.py",
+   "soc_app\\repository.py",
+   "soc_app\\response.py",
+   "soc_app\\response_plan.yaml",
+   "soc_app\\restart.py",
+   "soc_app\\runs.py",
+   "soc_app\\seals.py",
+   "soc_app\\server.py",
+   "soc_app\\sources.py",
+   "soc_app\\state.py",
+   "soc_app\\supervisor.py",
+   "soc_app\\supplychain.py",
+   "soc_app\\tactics.py",
+   "soc_app\\telemetry.py",
+   "soc_app\\ueba.py",
+   "soc_app\\verify.py",
+   "soc_app\\vulnscan.py",
+   "soc_app\\wazuh.py",
+   "soc_app\\wire.py",
+   "SOC_DEFINITION.md",
+   "soc_factory\\__init__.py",
+   "soc_factory\\__main__.py",
+   "soc_factory\\factory.py",
+   "soc_factory\\gate.py",
+   "soc_factory\\llm.py",
+   "soc_factory\\models.py",
+   "soc_factory\\notify.py",
+   "soc_factory\\orchestrator.py",
+   "soc_factory\\routing.py",
+   "soc_factory\\scripted.py",
+   "soc_factory\\soc.py",
+   "soc_factory\\tools.py",
+   "soc_factory\\vertex.py",
+   "start.bat",
+   "VERTEX.md",
+   "web\\index.html",
+   "web\\package-lock.json",
+   "web\\package.json",
+   "web\\src\\after.jsx",
+   "web\\src\\agents.jsx",
+   "web\\src\\applications.jsx",
+   "web\\src\\assets.jsx",
+   "web\\src\\cases.jsx",
+   "web\\src\\command.jsx",
+   "web\\src\\cost.jsx",
+   "web\\src\\detection.jsx",
+   "web\\src\\entities.jsx",
+   "web\\src\\evaluation.jsx",
+   "web\\src\\icons.jsx",
+   "web\\src\\main.jsx",
+   "web\\src\\pipeline.jsx",
+   "web\\src\\pulse.jsx",
+   "web\\src\\readiness.jsx",
+   "web\\src\\resilience.jsx",
+   "web\\src\\response.jsx",
+   "web\\src\\settings.jsx",
+   "web\\src\\signals.jsx",
+   "web\\src\\simulation.jsx",
+   "web\\src\\store.js",
+   "web\\src\\styles.css",
+   "web\\src\\telemetry.jsx",
+   "web\\src\\trajectory.jsx",
+   "web\\src\\ui.jsx",
+   "web\\vite.config.js"
+  ]
+ },
+ "profiling_results": [],
+ "results": [
+  {
+   "check_id": "python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args",
+   "end": {
+    "col": 127,
+    "line": 57,
+    "offset": 2969
+   },
+   "extra": {
+    "engine_kind": "OSS",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "message": "Detected subprocess function 'Popen' with user controlled data. A malicious actor could leverage this to perform command injection. You may consider using 'shlex.quote()'.",
+    "metadata": {
+     "asvs": {
+      "control_id": "5.3.8 OS Command Injection",
+      "control_url": "https://github.com/OWASP/ASVS/blob/master/4.0/en/0x13-V5-Validation-Sanitization-Encoding.md#v53-output-encoding-and-injection-prevention-requirements",
+      "section": "V5: Validation, Sanitization and Encoding Verification Requirements",
+      "version": "4"
+     },
+     "category": "security",
+     "confidence": "MEDIUM",
+     "cwe": [
+      "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
+     ],
+     "cwe2021-top25": true,
+     "cwe2022-top25": true,
+     "impact": "MEDIUM",
+     "license": "Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license",
+     "likelihood": "MEDIUM",
+     "owasp": [
+      "A01:2017 - Injection",
+      "A03:2021 - Injection",
+      "A05:2025 - Injection"
+     ],
+     "references": [
+      "https://stackoverflow.com/questions/3172470/actual-meaning-of-shell-true-in-subprocess",
+      "https://docs.python.org/3/library/subprocess.html",
+      "https://docs.python.org/3/library/shlex.html",
+      "https://semgrep.dev/docs/cheat-sheets/python-command-injection/"
+     ],
+     "shortlink": "https://sg.run/pLGg",
+     "source": "https://semgrep.dev/r/python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args",
+     "subcategory": [
+      "vuln"
+     ],
+     "technology": [
+      "python"
+     ],
+     "vulnerability_class": [
+      "Command Injection"
+     ]
+    },
+    "severity": "ERROR",
+    "validation_state": "NO_VALIDATOR"
+   },
+   "path": "infra\\__main__.py",
+   "start": {
+    "col": 39,
+    "line": 57,
+    "offset": 2881
+   }
+  },
+  {
+   "check_id": "python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args",
+   "end": {
+    "col": 128,
+    "line": 102,
+    "offset": 5805
+   },
+   "extra": {
+    "engine_kind": "OSS",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "message": "Detected subprocess function 'Popen' with user controlled data. A malicious actor could leverage this to perform command injection. You may consider using 'shlex.quote()'.",
+    "metadata": {
+     "asvs": {
+      "control_id": "5.3.8 OS Command Injection",
+      "control_url": "https://github.com/OWASP/ASVS/blob/master/4.0/en/0x13-V5-Validation-Sanitization-Encoding.md#v53-output-encoding-and-injection-prevention-requirements",
+      "section": "V5: Validation, Sanitization and Encoding Verification Requirements",
+      "version": "4"
+     },
+     "category": "security",
+     "confidence": "MEDIUM",
+     "cwe": [
+      "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
+     ],
+     "cwe2021-top25": true,
+     "cwe2022-top25": true,
+     "impact": "MEDIUM",
+     "license": "Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license",
+     "likelihood": "MEDIUM",
+     "owasp": [
+      "A01:2017 - Injection",
+      "A03:2021 - Injection",
+      "A05:2025 - Injection"
+     ],
+     "references": [
+      "https://stackoverflow.com/questions/3172470/actual-meaning-of-shell-true-in-subprocess",
+      "https://docs.python.org/3/library/subprocess.html",
+      "https://docs.python.org/3/library/shlex.html",
+      "https://semgrep.dev/docs/cheat-sheets/python-command-injection/"
+     ],
+     "shortlink": "https://sg.run/pLGg",
+     "source": "https://semgrep.dev/r/python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args",
+     "subcategory": [
+      "vuln"
+     ],
+     "technology": [
+      "python"
+     ],
+     "vulnerability_class": [
+      "Command Injection"
+     ]
+    },
+    "severity": "ERROR",
+    "validation_state": "NO_VALIDATOR"
+   },
+   "path": "run.py",
+   "start": {
+    "col": 34,
+    "line": 101,
+    "offset": 5604
+   }
+  },
+  {
+   "check_id": "python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args",
+   "end": {
+    "col": 85,
+    "line": 62,
+    "offset": 4097
+   },
+   "extra": {
+    "engine_kind": "OSS",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "message": "Detected subprocess function 'run' with user controlled data. A malicious actor could leverage this to perform command injection. You may consider using 'shlex.quote()'.",
+    "metadata": {
+     "asvs": {
+      "control_id": "5.3.8 OS Command Injection",
+      "control_url": "https://github.com/OWASP/ASVS/blob/master/4.0/en/0x13-V5-Validation-Sanitization-Encoding.md#v53-output-encoding-and-injection-prevention-requirements",
+      "section": "V5: Validation, Sanitization and Encoding Verification Requirements",
+      "version": "4"
+     },
+     "category": "security",
+     "confidence": "MEDIUM",
+     "cwe": [
+      "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
+     ],
+     "cwe2021-top25": true,
+     "cwe2022-top25": true,
+     "impact": "MEDIUM",
+     "license": "Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license",
+     "likelihood": "MEDIUM",
+     "owasp": [
+      "A01:2017 - Injection",
+      "A03:2021 - Injection",
+      "A05:2025 - Injection"
+     ],
+     "references": [
+      "https://stackoverflow.com/questions/3172470/actual-meaning-of-shell-true-in-subprocess",
+      "https://docs.python.org/3/library/subprocess.html",
+      "https://docs.python.org/3/library/shlex.html",
+      "https://semgrep.dev/docs/cheat-sheets/python-command-injection/"
+     ],
+     "shortlink": "https://sg.run/pLGg",
+     "source": "https://semgrep.dev/r/python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args",
+     "subcategory": [
+      "vuln"
+     ],
+     "technology": [
+      "python"
+     ],
+     "vulnerability_class": [
+      "Command Injection"
+     ]
+    },
+    "severity": "ERROR",
+    "validation_state": "NO_VALIDATOR"
+   },
+   "path": "soc_app\\assets.py",
+   "start": {
+    "col": 34,
+    "line": 62,
+    "offset": 4046
+   }
+  },
+  {
+   "check_id": "python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args",
+   "end": {
+    "col": 67,
+    "line": 91,
+    "offset": 5535
+   },
+   "extra": {
+    "engine_kind": "OSS",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "message": "Detected subprocess function 'run' with user controlled data. A malicious actor could leverage this to perform command injection. You may consider using 'shlex.quote()'.",
+    "metadata": {
+     "asvs": {
+      "control_id": "5.3.8 OS Command Injection",
+      "control_url": "https://github.com/OWASP/ASVS/blob/master/4.0/en/0x13-V5-Validation-Sanitization-Encoding.md#v53-output-encoding-and-injection-prevention-requirements",
+      "section": "V5: Validation, Sanitization and Encoding Verification Requirements",
+      "version": "4"
+     },
+     "category": "security",
+     "confidence": "MEDIUM",
+     "cwe": [
+      "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
+     ],
+     "cwe2021-top25": true,
+     "cwe2022-top25": true,
+     "impact": "MEDIUM",
+     "license": "Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license",
+     "likelihood": "MEDIUM",
+     "owasp": [
+      "A01:2017 - Injection",
+      "A03:2021 - Injection",
+      "A05:2025 - Injection"
+     ],
+     "references": [
+      "https://stackoverflow.com/questions/3172470/actual-meaning-of-shell-true-in-subprocess",
+      "https://docs.python.org/3/library/subprocess.html",
+      "https://docs.python.org/3/library/shlex.html",
+      "https://semgrep.dev/docs/cheat-sheets/python-command-injection/"
+     ],
+     "shortlink": "https://sg.run/pLGg",
+     "source": "https://semgrep.dev/r/python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args",
+     "subcategory": [
+      "vuln"
+     ],
+     "technology": [
+      "python"
+     ],
+     "vulnerability_class": [
+      "Command Injection"
+     ]
+    },
+    "severity": "ERROR",
+    "validation_state": "NO_VALIDATOR"
+   },
+   "path": "soc_app\\assets.py",
+   "start": {
+    "col": 34,
+    "line": 91,
+    "offset": 5502
+   }
+  },
+  {
+   "check_id": "python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args",
+   "end": {
+    "col": 82,
+    "line": 120,
+    "offset": 6929
+   },
+   "extra": {
+    "engine_kind": "OSS",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "message": "Detected subprocess function 'run' with user controlled data. A malicious actor could leverage this to perform command injection. You may consider using 'shlex.quote()'.",
+    "metadata": {
+     "asvs": {
+      "control_id": "5.3.8 OS Command Injection",
+      "control_url": "https://github.com/OWASP/ASVS/blob/master/4.0/en/0x13-V5-Validation-Sanitization-Encoding.md#v53-output-encoding-and-injection-prevention-requirements",
+      "section": "V5: Validation, Sanitization and Encoding Verification Requirements",
+      "version": "4"
+     },
+     "category": "security",
+     "confidence": "MEDIUM",
+     "cwe": [
+      "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
+     ],
+     "cwe2021-top25": true,
+     "cwe2022-top25": true,
+     "impact": "MEDIUM",
+     "license": "Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license",
+     "likelihood": "MEDIUM",
+     "owasp": [
+      "A01:2017 - Injection",
+      "A03:2021 - Injection",
+      "A05:2025 - Injection"
+     ],
+     "references": [
+      "https://stackoverflow.com/questions/3172470/actual-meaning-of-shell-true-in-subprocess",
+      "https://docs.python.org/3/library/subprocess.html",
+      "https://docs.python.org/3/library/shlex.html",
+      "https://semgrep.dev/docs/cheat-sheets/python-command-injection/"
+     ],
+     "shortlink": "https://sg.run/pLGg",
+     "source": "https://semgrep.dev/r/python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args",
+     "subcategory": [
+      "vuln"
+     ],
+     "technology": [
+      "python"
+     ],
+     "vulnerability_class": [
+      "Command Injection"
+     ]
+    },
+    "severity": "ERROR",
+    "validation_state": "NO_VALIDATOR"
+   },
+   "path": "soc_app\\assets.py",
+   "start": {
+    "col": 30,
+    "line": 120,
+    "offset": 6877
+   }
+  }
+ ],
+ "skipped_rules": [],
+ "time": {
+  "fixpoint_timeouts": [
+   {
+    "error_type": "Fixpoint timeout",
+    "location": {
+     "end": {
+      "col": 19,
+      "line": 560,
+      "offset": 36950
+     },
+     "path": "soc_app\\applications.py",
+     "start": {
+      "col": 9,
+      "line": 560,
+      "offset": 36940
+     }
+    },
+    "message": "Fixpoint timeout while performing taint analysis at soc_app\\applications.py:560:8 [rules: 1, first: python.boto3.security.hardcoded-token.hardcoded-token]",
+    "severity": "warn"
+   },
+   {
+    "error_type": "Fixpoint timeout",
+    "location": {
+     "end": {
+      "col": 16,
+      "line": 114,
+      "offset": 6471
+     },
+     "path": "soc_app\\assets.py",
+     "start": {
+      "col": 5,
+      "line": 114,
+      "offset": 6460
+     }
+    },
+    "message": "Fixpoint timeout while performing taint analysis at soc_app\\assets.py:114:4 [rules: 1, first: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args]",
+    "severity": "warn"
+   },
+   {
+    "error_type": "Fixpoint timeout",
+    "location": {
+     "end": {
+      "col": 13,
+      "line": 99,
+      "offset": 5755
+     },
+     "path": "soc_app\\dataset.py",
+     "start": {
+      "col": 9,
+      "line": 99,
+      "offset": 5751
+     }
+    },
+    "message": "Fixpoint timeout while performing taint analysis at soc_app\\dataset.py:99:8 [rules: 1, first: python.boto3.security.hardcoded-token.hardcoded-token]",
+    "severity": "warn"
+   },
+   {
+    "error_type": "Fixpoint timeout",
+    "location": {
+     "end": {
+      "col": 16,
+      "line": 414,
+      "offset": 27899
+     },
+     "path": "soc_app\\predict.py",
+     "start": {
+      "col": 9,
+      "line": 414,
+      "offset": 27892
+     }
+    },
+    "message": "Fixpoint timeout while performing taint analysis at soc_app\\predict.py:414:8 [rules: 1, first: python.boto3.security.hardcoded-token.hardcoded-token]",
+    "severity": "warn"
+   },
+   {
+    "error_type": "Fixpoint timeout",
+    "location": {
+     "end": {
+      "col": 15,
+      "line": 153,
+      "offset": 10773
+     },
+     "path": "soc_app\\register.py",
+     "start": {
+      "col": 9,
+      "line": 153,
+      "offset": 10767
+     }
+    },
+    "message": "Fixpoint timeout while performing taint analysis at soc_app\\register.py:153:8 [rules: 1, first: python.boto3.security.hardcoded-token.hardcoded-token]",
+    "severity": "warn"
+   },
+   {
+    "error_type": "Fixpoint timeout",
+    "location": {
+     "end": {
+      "col": 16,
+      "line": 438,
+      "offset": 33381
+     },
+     "path": "soc_app\\register.py",
+     "start": {
+      "col": 9,
+      "line": 438,
+      "offset": 33374
+     }
+    },
+    "message": "Fixpoint timeout while performing taint analysis at soc_app\\register.py:438:8 [rules: 1, first: python.boto3.security.hardcoded-token.hardcoded-token]",
+    "severity": "warn"
+   },
+   {
+    "error_type": "Fixpoint timeout",
+    "location": {
+     "end": {
+      "col": 14,
+      "line": 480,
+      "offset": 36265
+     },
+     "path": "soc_app\\register.py",
+     "start": {
+      "col": 9,
+      "line": 480,
+      "offset": 36260
+     }
+    },
+    "message": "Fixpoint timeout while performing taint analysis at soc_app\\register.py:480:8 [rules: 1, first: python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http]",
+    "severity": "warn"
+   },
+   {
+    "error_type": "Fixpoint timeout",
+    "location": {
+     "end": {
+      "col": 15,
+      "line": 332,
+      "offset": 21467
+     },
+     "path": "soc_app\\supervisor.py",
+     "start": {
+      "col": 5,
+      "line": 332,
+      "offset": 21457
+     }
+    },
+    "message": "Fixpoint timeout while performing taint analysis at soc_app\\supervisor.py:332:4 [rules: 1, first: python.boto3.security.hardcoded-token.hardcoded-token]",
+    "severity": "warn"
+   },
+   {
+    "error_type": "Fixpoint timeout",
+    "location": {
+     "end": {
+      "col": 16,
+      "line": 438,
+      "offset": 31830
+     },
+     "path": "soc_app\\verify.py",
+     "start": {
+      "col": 9,
+      "line": 438,
+      "offset": 31823
+     }
+    },
+    "message": "Fixpoint timeout while performing taint analysis at soc_app\\verify.py:438:8 [rules: 1, first: python.boto3.security.hardcoded-token.hardcoded-token]",
+    "severity": "warn"
+   },
+   {
+    "error_type": "Fixpoint timeout",
+    "location": {
+     "end": {
+      "col": 14,
+      "line": 379,
+      "offset": 19346
+     },
+     "path": "soc_app\\wire.py",
+     "start": {
+      "col": 9,
+      "line": 379,
+      "offset": 19341
+     }
+    },
+    "message": "Fixpoint timeout while performing taint analysis at soc_app\\wire.py:379:8 [rules: 1, first: python.boto3.security.hardcoded-token.hardcoded-token]",
+    "severity": "warn"
+   },
+   {
+    "error_type": "Fixpoint timeout",
+    "location": {
+     "end": {
+      "col": 12,
+      "line": 434,
+      "offset": 22711
+     },
+     "path": "soc_factory\\llm.py",
+     "start": {
+      "col": 9,
+      "line": 434,
+      "offset": 22708
+     }
+    },
+    "message": "Fixpoint timeout while performing taint analysis at soc_factory\\llm.py:434:8 [rules: 1, first: python.boto3.security.hardcoded-token.hardcoded-token]",
+    "severity": "warn"
+   }
+  ],
+  "matching_time": {
+   "per_file_and_rule_time": {
+    "mean": 0.04718887675119196,
+    "std_dev": 0.021338346817306897
+   },
+   "total_time": 68.80138230323792,
+   "very_slow_rules_on_files": [
+    {
+     "fpath": "soc_app\\exports.py",
+     "rule_id": "python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http",
+     "time": 0.9677107334136963
+    },
+    {
+     "fpath": "infra\\portal.py",
+     "rule_id": "python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http",
+     "time": 1.0458195209503174
+    },
+    {
+     "fpath": "soc_app\\predict.py",
+     "rule_id": "python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http",
+     "time": 1.0541784763336182
+    },
+    {
+     "fpath": "soc_app\\supervisor.py",
+     "rule_id": "python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http",
+     "time": 1.0760931968688965
+    },
+    {
+     "fpath": "soc_app\\verify.py",
+     "rule_id": "python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http",
+     "time": 1.079054594039917
+    },
+    {
+     "fpath": "soc_app\\ueba.py",
+     "rule_id": "python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http",
+     "time": 1.2093722820281982
+    },
+    {
+     "fpath": "soc_app\\applications.py",
+     "rule_id": "python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http",
+     "time": 1.6574852466583252
+    },
+    {
+     "fpath": "soc_app\\register.py",
+     "rule_id": "python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http",
+     "time": 1.6849749088287354
+    },
+    {
+     "fpath": "soc_app\\response.py",
+     "rule_id": "python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http",
+     "time": 1.9612834453582764
+    },
+    {
+     "fpath": "soc_app\\server.py",
+     "rule_id": "python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http",
+     "time": 1.967153787612915
+    }
+   ],
+   "very_slow_stats": {
+    "count_ratio": 0.10219478737997256,
+    "time_ratio": 0.719272497095051
+   }
+  },
+  "max_memory_bytes": 921680000,
+  "parsing_time": {
+   "per_file_time": {
+    "mean": 0.002967408001014072,
+    "std_dev": 0.00039904331671369
+   },
+   "total_time": 4.326480865478516,
+   "very_slow_files": [
+    {
+     "fpath": "soc_app\\connectors.py",
+     "ftime": 0.44531798362731934
+    }
+   ],
+   "very_slow_stats": {
+    "count_ratio": 0.0006858710562414266,
+    "time_ratio": 0.10292845327956084
+   }
+  },
+  "prefiltering": {
+   "file_level_time": 0.0,
+   "project_level_time": 0.0,
+   "rules_matched_ratio": 0.07533177205308353,
+   "rules_selected_ratio": 0.07533177205308353,
+   "rules_with_file_prefilters_ratio": 0.9754586260733802,
+   "rules_with_project_prefilters_ratio": 0.0
+  },
+  "profiling_times": {
+   "config_time": 3.3011491298675537,
+   "core_time": 38.56223392486572,
+   "ignores_time": 0.0,
+   "total_time": 41.863383054733276
+  },
+  "rules": [],
+  "rules_parse_time": 0.5292844772338867,
+  "scanning_time": {
+   "per_file_time": {
+    "mean": 0.2362060706887468,
+    "std_dev": 0.7119893030815423
+   },
+   "total_time": 105.58411359786987,
+   "very_slow_files": [
+    {
+     "fpath": "soc_app\\supervisor.py",
+     "ftime": 2.6194732189178467
+    },
+    {
+     "fpath": "infra\\portal.py",
+     "ftime": 2.958775520324707
+    },
+    {
+     "fpath": "soc_factory\\llm.py",
+     "ftime": 3.76678466796875
+    },
+    {
+     "fpath": "soc_app\\predict.py",
+     "ftime": 3.7805097103118896
+    },
+    {
+     "fpath": "soc_app\\connectors.py",
+     "ftime": 4.870274066925049
+    },
+    {
+     "fpath": "soc_app\\applications.py",
+     "ftime": 5.416115999221802
+    },
+    {
+     "fpath": "soc_app\\ueba.py",
+     "ftime": 5.781327247619629
+    },
+    {
+     "fpath": "soc_app\\server.py",
+     "ftime": 6.373578786849976
+    },
+    {
+     "fpath": "soc_app\\register.py",
+     "ftime": 6.444182872772217
+    },
+    {
+     "fpath": "soc_app\\response.py",
+     "ftime": 7.674726247787476
+    }
+   ],
+   "very_slow_stats": {
+    "count_ratio": 0.0447427293064877,
+    "time_ratio": 0.6728250148294508
+   }
+  },
+  "tainting_time": {
+   "per_def_and_rule_time": {
+    "mean": 0.0020628483247860925,
+    "std_dev": 6.87673599258543e-05
+   },
+   "total_time": 24.601529121398926,
+   "very_slow_rules_on_defs": [
+    {
+     "fline": 77,
+     "fpath": "soc_app\\register.py",
+     "rule_id": "python.boto3.security.hardcoded-token.hardcoded-token",
+     "time": 0.12747597694396973
+    },
+    {
+     "fline": 886,
+     "fpath": "soc_app\\connectors.py",
+     "rule_id": "python.django.security.nan-injection.nan-injection",
+     "time": 0.13231372833251953
+    },
+    {
+     "fline": 1,
+     "fpath": "soc_app\\predict.py",
+     "rule_id": "python.boto3.security.hardcoded-token.hardcoded-token",
+     "time": 0.13327383995056152
+    },
+    {
+     "fline": 480,
+     "fpath": "soc_app\\register.py",
+     "rule_id": "python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http",
+     "time": 0.1357560157775879
+    },
+    {
+     "fline": 174,
+     "fpath": "soc_app\\response.py",
+     "rule_id": "python.boto3.security.hardcoded-token.hardcoded-token",
+     "time": 0.13863253593444824
+    },
+    {
+     "fline": 298,
+     "fpath": "soc_app\\applications.py",
+     "rule_id": "python.boto3.security.hardcoded-token.hardcoded-token",
+     "time": 0.14113831520080566
+    },
+    {
+     "fline": 1,
+     "fpath": "soc_app\\applications.py",
+     "rule_id": "python.boto3.security.hardcoded-token.hardcoded-token",
+     "time": 0.14432597160339355
+    },
+    {
+     "fline": 1,
+     "fpath": "soc_app\\connectors.py",
+     "rule_id": "python.boto3.security.hardcoded-token.hardcoded-token",
+     "time": 0.15282320976257324
+    },
+    {
+     "fline": 99,
+     "fpath": "soc_app\\dataset.py",
+     "rule_id": "python.boto3.security.hardcoded-token.hardcoded-token",
+     "time": 0.15921521186828613
+    },
+    {
+     "fline": 1,
+     "fpath": "soc_app\\server.py",
+     "rule_id": "python.boto3.security.hardcoded-token.hardcoded-token",
+     "time": 0.19484853744506836
+    }
+   ],
+   "very_slow_stats": {
+    "count_ratio": 0.005114875062887808,
+    "time_ratio": 0.22104966229429002
+   }
+  },
+  "targets": [],
+  "total_bytes": 0
+ },
+ "version": "1.190.0"
+}

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,8 @@ class Ntfy:
                 "priority": PRIORITY[severity], "tags": ["rotating_light"]}
         headers = {"Content-Type": "application/json"}
         if token := os.environ.get("NTFY_TOKEN"):  # only for servers that require sign-in
+            if not self.server.startswith("https://") and urllib.parse.urlsplit(self.server).hostname not in ("127.0.0.1", "localhost", "::1"):
+                raise ValueError("NTFY_TOKEN is sent only over https, or to this computer.")
             headers["Authorization"] = f"Bearer {token}"
         request = urllib.request.Request(self.server, json.dumps(body).encode(), headers, method="POST")
         with urllib.request.urlopen(request, timeout=10):

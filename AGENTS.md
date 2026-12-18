@@ -158,6 +158,7 @@ repository that must never be committed to.
 | `web/src/simulation.jsx` | The Defense Simulation page: a scripted scenario of 320 attacker agents, played in 110 seconds in the browser only and labelled a simulation. It reads nothing from the API and sends nothing |
 | `tests/` | Each test starts its own infrastructure in a temporary folder and sends real requests |
 | `CHANGELOG.md` | The record of every change, newest first |
+| `SECURITY_REVIEW.md`, `security/reports/` | The code scans (Bandit, Semgrep, Trivy): what was found, fixed and accepted, and how to run them again |
 
 ## Safety rules
 
@@ -395,6 +396,8 @@ SDK and the network replaced.
   Seen on a copy with the practice feeds, except the question and a prediction that came true. Not seen: a real vendor account.
 - Added on 2026-12-18, covered by additions to `tests/test_apps.py`, `test_readiness.py` and `test_connect.py`, and seen in one attack on a test shop: recovery that waits until nothing gets through, predictions for
   hosted applications, the check of an owner's repair, and the ids of the assets in each attack.
+- On 2026-12-18: the code scanned with Bandit, Semgrep and Trivy (`SECURITY_REVIEW.md`), two small fixes; no dynamic scan yet. The practice data was moved to
+  an archive in the user's Downloads folder, so `runs/` starts empty. The Vertex models are set in `.env` and answered `check`.
 - The demo machine is a Windows VM; `setup.ps1` sets the project up there.
 
 Update this section when it stops being true.

@@ -5,6 +5,23 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-18
 
+### Checked: the code with Bandit, Semgrep and Trivy; two small fixes; the practice data archived
+- **Why:** the user asked for SAST or DAST tools to be run, so that the code can be reviewed thoroughly, and for the existing data to be cleared, as data
+  will come from a local Juice Shop.
+- **Installed:** Bandit 1.9.4 and Semgrep 1.190.0 in their own environment `tools/sast` (not committed). Nuclei, for a dynamic scan, was not downloaded:
+  the download was stopped for the user's agreement.
+- **Found and fixed:** the asset sweep started `netstat` and `arp` by bare name, so a file of that name in the working folder could run instead; now by full
+  path from `System32` (`soc_app/assets.py`). The phone server's token could go over plain http; now only https or this computer (`soc_factory/notify.py`).
+  Tests: `tests/test_hardening.py` (new, 2).
+- **Accepted:** the other findings, each with its reason, in `SECURITY_REVIEW.md` (new); the tools' reports are in `security/reports/`, without this computer's paths.
+- **Also fixed:** two tests in `tests/test_llm.py` read the real `.env` that an earlier test had loaded, and failed once `.env` named Vertex. They blank those
+  settings now, as `tests/test_economy.py` already did.
+- **Data:** `runs/` (the practice data: about 216,000 events, the infrastructure's state, logs) moved out of the project to an archive folder in the user's
+  Downloads folder, not deleted. `local/` is kept.
+- **Also:** the Vertex models named in `.env` answered `python -m soc_factory check` (Claude Sonnet 4.6, DeepSeek V4.1 Flash; GLM 5.2 for reviews).
+- **Checked:** the whole suite, 417 tests, 0 failed (496 s in parallel parts). `validate` passes. The scans ran on a copy of the tracked files only, so no scanner read `.env`, `local/` or `runs/`.
+- **Not checked:** a dynamic scan of the running application.
+
 ### Fixed: four gaps that an attack from start to end on a hosted application had shown
 - **Why:** an attack on a weak test shop was defended, but the pages said things that were wrong or missing. The user asked to fix all four and to run the same attack again.
 - **Recovered too early** (`recovery.py`): an attack counted as recovered after about 3 seconds, while it was still going on, because slowing its sender was enough. Now every address of the attack must be contained, the hosted application

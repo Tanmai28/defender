@@ -30,6 +30,8 @@ from .detection import DEVICE_RULE, EGRESS_RULE, EXPOSED_RULE, NEW_ACCOUNT_RULE,
 from .telemetry import SENSORS, Store
 
 SWEEP_EVERY = 20       # seconds between sweeps
+# Windows' own programs, by their full path: a program of the same name in the working folder or on PATH is never started instead.
+SYSTEM32 = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
 EPHEMERAL = 49152      # from here up, ports are the operating system's short-lived ones: recorded, never an alert
 LISTEN = re.compile(r"^\s*TCP\s+(\S+):(\d+)\s+\S+\s+LISTENING", re.I | re.M)
 SERVICE_TEXT = ("Something started listening on port {key} of this computer ({where}). It is not in the inventory and was not there "
@@ -57,7 +59,7 @@ def listeners() -> dict[int, list[str]]:
     found: dict[int, list[str]] = {}
     if os.name == "nt":
         try:
-            out = subprocess.run(["netstat", "-an", "-p", "TCP"], capture_output=True, text=True, timeout=15,
+            out = subprocess.run([str(SYSTEM32 / "netstat.exe"), "-an", "-p", "TCP"], capture_output=True, text=True, timeout=15,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
         except (OSError, subprocess.SubprocessError):
             return found
@@ -86,7 +88,7 @@ def neighbours() -> dict[str, dict[str, Any]] | None:
     """The devices this computer lately spoke with on its own network, by hardware address. None when the system did not say."""
     if os.name == "nt":
         try:
-            out = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            out = subprocess.run([str(SYSTEM32 / "arp.exe"), "-a"], capture_output=True, text=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
         except (OSError, subprocess.SubprocessError):
             return None
         pairs = NEIGHBOUR.findall(out)
@@ -115,7 +117,7 @@ def connections(service_ports: dict[str, int]) -> dict[str, dict[str, Any]] | No
     if os.name != "nt":
         return None
     try:
-        out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=15,
+        out = subprocess.run([str(SYSTEM32 / "netstat.exe"), "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=15,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     except (OSError, subprocess.SubprocessError):
         return None

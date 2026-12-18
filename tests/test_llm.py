@@ -141,9 +141,13 @@ class ClaudeThroughItsOwnSdk(unittest.TestCase):
         self.assertNotIn(llm.FALLBACK_BETA, wire.headers[0].get("anthropic-beta", ""))
 
 
+# Settings an earlier test may have read from the real .env: blank, so that only what a test sets counts.
+QUIET = {"VERTEX_KEY_FILE": "", "LLM_LOOKUP_MODELS": "", "LLM_MEDIUM_MODELS": "", "LLM_ROUTING": ""}
+
+
 class WhichProvider(unittest.TestCase):
     def models(self, base: str) -> list[Model]:
-        env = {"LLM_BASE_URL": base, "LLM_API_KEY": "not-a-real-key", "LLM_MODELS": "one,two", "LLM_REVIEWER_MODELS": "three"}
+        env = {**QUIET, "LLM_BASE_URL": base, "LLM_API_KEY": "not-a-real-key", "LLM_MODELS": "one,two", "LLM_REVIEWER_MODELS": "three"}
         with unittest.mock.patch.dict("os.environ", env), unittest.mock.patch.object(llm, "load_env", lambda: None):
             os.environ.pop("LLM_MAX_TOKENS", None)  # the settings of this test only, whatever .env holds
             return [*llm.models(), *llm.models("reviewer")]
@@ -156,7 +160,7 @@ class WhichProvider(unittest.TestCase):
         self.assertEqual({m.max_tokens for m in found}, {32000})
 
     def test_lookups_use_their_own_model_first_and_the_agents_models_stand_behind_it(self):
-        env = {"LLM_BASE_URL": "https://api.anthropic.com", "LLM_API_KEY": "not-a-real-key", "LLM_MODELS": "one,two", "LLM_LOOKUP_MODELS": ""}
+        env = {**QUIET, "LLM_BASE_URL": "https://api.anthropic.com", "LLM_API_KEY": "not-a-real-key", "LLM_MODELS": "one,two"}
         with unittest.mock.patch.object(llm, "load_env", lambda: None):
             with unittest.mock.patch.dict("os.environ", env):
                 self.assertEqual([m.name for m in llm.models("lookup")], ["claude-haiku-5-5", "one", "two"])  # not set: the default for small work
