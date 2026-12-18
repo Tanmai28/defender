@@ -14,7 +14,8 @@ const FIELDS = [
 ]
 
 export function Applications({ picked }) {
-  const [data, error, reload] = useLive('applications', 4000)
+  const [data, error, reload] = useLive('applications', 2000)
+  const [azure, , reloadAzure] = useLive('azure', 5000)
   const [adding, setAdding] = useState(false)
   if (error) return <p role="alert">{error}</p>
   if (!data) return <p role="status">Loading...</p>
@@ -44,8 +45,57 @@ export function Applications({ picked }) {
           <button aria-current={adding ? 'true' : undefined} onClick={() => setAdding(true)}>Add an application</button>
         </div>
       )}
+      {azure?.enabled && <Azure s={azure} reload={reloadAzure} />}
+      {(data.apps.length > 0 || azure?.workspace) && <Shown apps={[...data.apps, ...(azure?.workspace ? [{ id: azure.app, title: 'Azure logs' }] : [])]}
+        shown={data.shown} since={data.since} reload={reload} />}
       {adding || !app ? <Add reload={reload} done={(id) => { setAdding(false); window.location.hash = `#/applications/${id}` }} /> : <One key={app.id} app={app} every={data.every} reload={reload} />}
     </>
+  )
+}
+
+// An Azure workspace's logs: a person gives its ID and turns the reading on. Off until then. Read only; the sign-in is the Azure CLI's.
+function Azure({ s, reload }) {
+  const [workspace, setWorkspace] = useState(s.workspace)
+  const [message, act] = useAct(reload)
+  const save = (on) => act('azure/save', { workspace, on }, undefined, (r) => (r.on ? 'Reading the workspace. The first records come within a minute.' : 'Reading stopped. What came in stays.'))
+  return (
+    <section className="card">
+      <div className="card-head"><h2><Icon name="server" />Azure logs</h2>
+        <small>{s.on ? `on: ${s.read} records read${s.last ? `, last asked ${day(s.last)}` : ''}` : 'off'}</small></div>
+      <p>Reads an Azure Log Analytics workspace: its App Service request logs and its activity log, every {s.every} seconds. Read only, with this
+        computer's Azure CLI sign-in. An attack seen there is detected, not refused.</p>
+      <div className="controls">
+        <label className="field"><span>Workspace ID</span>
+          <input value={workspace} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" spellCheck="false" autoComplete="off" onChange={(e) => setWorkspace(e.target.value)} /></label>
+        <label className="option"><input type="checkbox" checked={s.on} onChange={(e) => save(e.target.checked)} />Read this workspace's logs</label>
+      </div>
+      {s.sites.length > 0 && <p className="note">Sites seen: {s.sites.join(', ')}</p>}
+      {s.error && <p role="alert">{s.error}</p>}
+      {message && <p role="status">{message}</p>}
+    </section>
+  )
+}
+
+// For a demo: choose one application and press Start; the SOC's counts, live stream and chart then show its data from that moment.
+// Every application stays guarded and judged, and all its data is kept.
+function Shown({ apps, shown, since, reload }) {
+  const [chosen, setChosen] = useState(shown || apps[0].id)
+  const [message, act] = useAct(reload)
+  const title = (id) => apps.find((a) => a.id === id)?.title ?? id
+  return (
+    <section className="card">
+      <div className="card-head"><h2><Icon name="eye" />Data shown in the SOC</h2>
+        <small>{shown ? `Live: ${title(shown)}, since ${day(new Date(since * 1000).toISOString())}` : 'All applications'}</small></div>
+      <p>Choose an application and press Start: the counts, the live stream and the chart then show its data from that moment. Every application stays guarded either way.</p>
+      <div className="tabs" aria-label="Application to show">
+        {apps.map((a, i) => <button key={a.id} aria-current={chosen === a.id ? 'true' : undefined} onClick={() => setChosen(a.id)}>{`${i + 1}. ${a.title}`}</button>)}
+      </div>
+      <div className="controls">
+        <button className="primary" onClick={() => act('applications/show', { id: chosen }, undefined, () => `Started: the SOC shows the data of ${title(chosen)} from now on.`)}>Start</button>
+        {shown && <button className="quiet" onClick={() => act('applications/show', { id: '' }, undefined, 'The SOC shows the data of every application again.')}>Show all applications</button>}
+      </div>
+      {message && <p role="status">{message}</p>}
+    </section>
   )
 }
 

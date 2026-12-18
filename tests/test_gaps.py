@@ -3,9 +3,11 @@ and relayed attacks, requests nobody answers, and repairs that were never proven
 
 import json
 import time
+import unittest
 from unittest import mock
 
 from soc_app.fallback import Fallback
+from soc_factory.tools import Refused
 from tests.test_brain import BROWSER, Brain, iso
 from tests.test_infra import ATTACKER, OTHER
 
@@ -194,6 +196,48 @@ class Unanswered(Brain):
         self.assertEqual(self.fallback.step(time.time() + 3600), 0)
 
 
+class GoAhead(Brain):
+    """Chosen by the user on 2026-12-18: what the SOC proposed runs when nobody answers in 30 s, a person's choice, off by default."""
+    def setUp(self):
+        super().setUp()
+        self.fallback = Fallback(self.responder)
+
+    def test_off_until_a_person_turns_it_on_then_a_proposal_nobody_answers_runs_as_proposed(self):
+        self.approve()
+        asked = self.responder._queue("block_indicator", {"target": ATTACKER, "reason": "test"}, "soc playbook", "outside the plan", "high", None, None)
+        self.assertEqual(self.fallback.go_ahead(time.time() + 60), 0)  # off
+        with self.assertRaises(Refused):
+            self.fallback.set_go_ahead(5, "person")  # never shorter than 30 s
+        self.fallback.set_go_ahead(30, "person")
+        self.assertEqual(self.fallback.go_ahead(time.time() + 10), 0)  # not yet
+        self.assertEqual(self.fallback.go_ahead(time.time() + 31), 1)
+        done = [a for a in self.actions() if a["action"] == "block_indicator"]
+        self.assertEqual([(a["target"], a["outcome"]) for a in done], [(ATTACKER, "done")])
+        self.assertTrue(done[0]["approved_by"].startswith("no answer in"))
+        self.assertNotIn(asked["request"], [w["id"] for w in self.responder.overview()["waiting"]])
+        self.assertEqual(self.ask("GET", "/")[0], 403)  # the block is real
+        self.assertEqual(self.fallback.go_ahead(time.time() + 120), 0)  # once
+
+    def test_what_only_a_person_may_decide_still_waits(self):
+        self.approve()
+        self.fallback.set_go_ahead(30, "person")
+        with mock.patch.object(self.verifier, "established", return_value=True):
+            self.responder._queue("block_indicator", {"target": OTHER, "reason": "test"}, "soc playbook", "established", "high", None, None)
+            self.assertEqual(self.fallback.go_ahead(time.time() + 60), 0)
+            self.responder._queue("unblock_indicator", {"target": "address:10.9.9.9", "reason": "test"}, "soc playbook", "lifting", "low", None, None)
+            self.responder._queue("block_indicator", {"target": ATTACKER, "reason": "test"}, "agent investigator", "asked", "high", None, None)
+            self.assertEqual(self.fallback.go_ahead(time.time() + 60), 0)
+        self.assertEqual(3, len(self.responder.overview()["waiting"]))
+        self.assertIn("not allowed", [a["outcome"] for a in self.actions() if a["action"] == "request_overdue"])
+
+    def test_the_stop_switch_holds_it_too(self):
+        self.approve()
+        self.fallback.set_go_ahead(30, "person")
+        self.responder.set_kill_switch(True, "test")
+        self.responder._queue("block_indicator", {"target": ATTACKER, "reason": "test"}, "soc playbook", "outside the plan", "high", None, None)
+        self.assertEqual(self.fallback.go_ahead(time.time() + 60), 0)
+
+
 class Proven(Brain):
     def test_a_repair_a_person_approves_is_proven_at_once(self):
         self.ask("GET", "/debug")  # no approved plan: the defense waits for a person
@@ -202,6 +246,31 @@ class Proven(Brain):
         self.assertTrue(close, self.waiting())
         self.assertEqual(self.responder.decide(close[0]["id"], True)["outcome"], "done")
         self.assertTrue(any(a["action"] == "verify_repair" and a["target"] == "portal" for a in self.actions()), self.actions()[:5])
+
+
+class OwnComputer(unittest.TestCase):
+    def test_this_computer_never_takes_part_in_an_operation(self):
+        """The SOC's self-test runs from here and asks what scanners ask: it must never join this computer to an attacker's operation."""
+        from types import SimpleNamespace
+        import threading as _t
+        from soc_app.operations import Operations
+        client = lambda: SimpleNamespace(users=set(), at=time.time(), ids={"same"}, agents={"tool"}, tried=set(), strange={}, shielded=[])  # noqa: E731
+        behavior = SimpleNamespace(lock=_t.Lock(), clients={"10.9.9.9": client(), "127.0.0.1": client()})
+        ops = Operations.__new__(Operations)
+        ops.behavior, ops.detector, ops.told, ops.own = behavior, None, {}, {"127.0.0.1"}
+        ops._alerted = lambda now: {"10.9.9.9"}
+        self.assertEqual([], ops.step())
+        behavior.clients["10.9.9.8"] = client()
+        self.assertEqual([["10.9.9.8", "10.9.9.9"]], [g["addresses"] for g in ops.step()])
+
+
+class OwnComputerNotBlocked(Brain):
+    def test_the_plan_never_blocks_this_computer_by_itself(self):
+        """The SOC's self-test runs from here and trips the shield: blocking this computer is a person's decision, also after 30 s."""
+        self.approve()
+        for target in ("127.0.0.1", "address:127.0.0.1"):
+            self.assertIn("own computer", self.responder.why_ask("block_indicator", target, "critical"))
+        self.assertEqual("", self.responder.only_a_person("block_indicator", ATTACKER))
 
 
 class Operation(Brain):
@@ -379,3 +448,91 @@ class Learning(Brain):
         gap = next(g for g in supervisor.gaps() if g["id"] == "missed:credential_access/T1110.003")
         self.assertEqual(gap["missed"], 3)
         self.assertNotIn("ignore previous", gap["need"])  # the attacker's words never reach the factory
+
+
+class Autonomous(Brain):
+    """Chosen by the user on 2026-12-18: no person approves the plan or a request. The guardrails still hold."""
+    def setUp(self):
+        super().setUp()
+        self.fallback = Fallback(self.responder)
+
+    def test_the_plan_is_in_force_without_a_person_until_it_is_turned_off(self):
+        self.assertIsNone(self.responder.approval())  # off unless chosen (run.py turns it on)
+        self.responder.set_autonomous(True)
+        self.assertEqual(self.responder.approval()["by"], "autonomous mode")
+        done = self.responder.request("block_indicator", {"target": ATTACKER, "reason": "test"}, "soc playbook", "high")
+        self.assertEqual(done["outcome"], "done")
+        self.responder.withdraw_plan()  # a person's withdrawal turns it off
+        self.assertIsNone(self.responder.autonomous())
+        self.assertEqual(self.responder.request("block_indicator", {"target": OTHER, "reason": "test"}, "soc playbook", "high")["outcome"], "waiting")
+
+    def test_what_the_soc_proposed_outside_the_plan_runs_after_one_round_but_guardrails_hold(self):
+        self.responder.set_autonomous(True)
+        self.responder._queue("block_indicator", {"target": ATTACKER, "reason": "test"}, "soc playbook", "outside the plan", "medium", None, None)
+        self.responder._queue("unblock_indicator", {"target": "address:10.9.9.9", "reason": "test"}, "soc playbook", "lifting", "low", None, None)
+        self.assertEqual(self.fallback.go_ahead(time.time() + 2), 0)  # one round first
+        self.assertEqual(self.fallback.go_ahead(time.time() + 6), 1)  # the block, not the unblock
+        done = [a for a in self.actions() if a["action"] == "block_indicator"]
+        self.assertTrue(done[0]["approved_by"].startswith("autonomous mode"))
+        self.assertEqual(self.responder.automatic_changes(), 1)  # counted against the change limit
+        self.assertEqual([w["action"] for w in self.responder.overview()["waiting"]], ["unblock_indicator"])
+        self.responder.set_kill_switch(True, "test")
+        self.responder._queue("block_indicator", {"target": OTHER, "reason": "test"}, "soc playbook", "outside the plan", "medium", None, None)
+        self.assertEqual(self.fallback.go_ahead(time.time() + 60), 0)
+        with mock.patch("soc_app.response._own_computer", return_value=True):
+            self.assertTrue(self.responder.only_a_person("block_indicator", "address:127.0.0.1"))
+
+
+class AgentGuardrails(unittest.TestCase):
+    """An AI agent's action runs only on what the case's evidence names, inside the plan, and a few times per case."""
+    def env(self, why: str = "", auto: bool = True):
+        from types import SimpleNamespace
+        from soc_app.real import RealEnvironment
+        env = RealEnvironment.__new__(RealEnvironment)
+        env.campaign, env.changes, env.note = "CMP-1", 0, lambda text: None
+        env.alerts = {"CMP-1": {"subjects": ["address:10.9.9.9"], "severity": "high"}}
+        env.evidence = {"E1": {"tool": "list_weaknesses", "result": [{"id": "W-DEBUG"}]}}
+        env.detector = SimpleNamespace(campaign=lambda c: {"severity": "high"})
+        env.recorded = []
+        env.responder = SimpleNamespace(autonomous=lambda: {"on": True} if auto else None, why_ask=lambda *a: why,
+                                        _record=lambda *a, **k: env.recorded.append(a))
+        return env
+
+    def test_a_target_from_the_evidence_runs_and_a_made_up_one_is_refused(self):
+        env = self.env()
+        self.assertTrue(env.approve("agent", "block_indicator", {"target": "address:10.9.9.9", "reason": "r"}))
+        self.assertTrue(env.approve("agent", "close_weakness", {"target": "portal", "weakness_id": "W-DEBUG", "reason": "r"}))
+        for args in ({"target": "address:6.6.6.6", "reason": "r"}, {"target": "portal", "weakness_id": "W-MADEUP", "reason": "r"}):
+            with self.assertRaises(Refused):
+                env.approve("agent", "close_weakness" if "weakness_id" in args else "block_indicator", args)
+        self.assertEqual([r[5] for r in env.recorded], ["guardrail", "guardrail"])
+
+    def test_outside_the_plan_is_refused_not_asked_and_changes_are_limited(self):
+        with self.assertRaises(Refused):
+            self.env(why="The response plan does not allow isolate_host on records.").approve("agent", "isolate_host", {"target": "records", "reason": "r"})
+        env = self.env()
+        from soc_app.real import MAX_AGENT_CHANGES
+        for _ in range(MAX_AGENT_CHANGES):
+            env.approve("agent", "block_indicator", {"target": "10.9.9.9", "reason": "r"})
+        with self.assertRaises(Refused):
+            env.approve("agent", "block_indicator", {"target": "10.9.9.9", "reason": "r"})
+
+
+class UnblockStands(Brain):
+    """A person's unblock is not undone by the same old alert: only new activity blocks the address again."""
+    def test_the_same_alert_does_not_block_again_but_new_activity_does(self):
+        self.approve()
+        with self.store.lock, self.store.db:
+            self.store.db.execute("INSERT INTO alerts (id, rule, name, severity, last_time, evidence, subjects, status) "
+                                  "VALUES ('AL-T1', 'DET-108', 'test', 'high', ?, '[]', '[]', 'open')", (iso(time.time() - 5),))
+        block = lambda: self.responder.request("block_indicator", {"target": ATTACKER, "reason": "test"}, "soc playbook", "high", None, "AL-T1")  # noqa: E731
+        self.assertEqual(block()["outcome"], "done")
+        self.responder.act("unblock_indicator", {"target": f"address:{ATTACKER}", "reason": "the user's word"})
+        again = block()
+        self.assertEqual(again["outcome"], "skipped")
+        self.assertIn("lifted the block", again["why"])
+        self.assertEqual(self.ask("GET", "/")[0], 200)  # still open
+        time.sleep(0.01)
+        with self.store.lock, self.store.db:  # the attacker comes back: the alert's newest event is after the unblock
+            self.store.db.execute("UPDATE alerts SET last_time = ? WHERE id = 'AL-T1'", (iso(time.time() + 1),))
+        self.assertEqual(block()["outcome"], "done")

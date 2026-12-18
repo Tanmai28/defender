@@ -30,6 +30,7 @@ MAX_FILES = 20
 LONGEST = 8000            # characters of a line that are read
 ROOT = Path(__file__).resolve().parent.parent
 SUFFIXES = (".log", ".jsonl", ".ndjson", ".txt")
+ROTATED = re.compile(r".+\.log\.[0-9][0-9-]{0,15}", re.I)  # a log a day or a number at a time: access.log.2026-12-18 (Juice Shop), access.log.1
 COMBINED = re.compile(r'^(?P<client_address>\S+) \S+ (?P<username>\S+) \[(?P<time>[^\]]+)\] "(?P<line>(?:[^"\\]|\\.)*)" (?P<status>\d{3}) (?P<bytes>\d+|-)'
                       r'(?: "(?P<referer>(?:[^"\\]|\\.)*)" "(?P<user_agent>(?:[^"\\]|\\.)*)")?')
 STARTS = re.compile(r"^(?P<time>\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d\S*|[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d)\s+(?P<rest>.*)$")
@@ -122,7 +123,7 @@ class LogSource:
     def files(self, path: Path) -> list[Path]:
         if path.is_file():
             return [path]
-        found = [p for p in path.rglob("*") if p.suffix.lower() in SUFFIXES and p.is_file() and not {"node_modules", ".git", ".venv", "venv"} & set(p.parts)
+        found = [p for p in path.rglob("*") if (p.suffix.lower() in SUFFIXES or ROTATED.fullmatch(p.name)) and p.is_file() and not {"node_modules", ".git", ".venv", "venv"} & set(p.parts)
                  and p.name.lower() not in ("requirements.txt", "robots.txt", "license.txt", "readme.txt")]
         return sorted(found, key=lambda p: -p.stat().st_mtime)[:MAX_FILES]
 
@@ -137,7 +138,7 @@ class LogSource:
         if path == ROOT or ROOT in path.parents or path in ROOT.parents:
             raise ValueError("That is the SOC's own folder, or one around it. Choose the application's log.")
         if not (files := self.files(path)):
-            raise ValueError("There is no log file in that folder (.log, .jsonl, .ndjson or .txt).")
+            raise ValueError("There is no log file in that folder (.log, .jsonl, .ndjson or .txt, or a dated one such as access.log.2026-12-18).")
         offsets = {str(f): max(0, f.stat().st_size - FIRST) if past else f.stat().st_size for f in files}
         with self.busy:
             kept = {"path": str(path), "since": state.stamp(), "offsets": offsets, "lines": 0, "error": ""}

@@ -21,9 +21,10 @@ scoreboard proves it.
 | 4 | Real or fake: Verifier with reasons, risk-based focus queue, UEBA on real traffic, owner and user force-checks (answered in the SOC; phone delivery by the user) | done. Since 2026-12-17 also a false-alarm model (`soc_app/fpmodel.py`), used only once its measured precision is high enough |
 | 5 | Prediction: live attack graph, next-stage predictor with measured hit rate, pre-hardening, decoys created during an attack, approved self-scan | part. Done: the graph, the predictor and its accuracy, hardening in advance; since 2026-12-17 the self-scan and patching before the attack (`soc_app/patching.py`), and an early-warning figure (how long before an exploit step the SOC warned). Also decoys created during an attack (`plant_decoy`) |
 | 6 | Agents creating agents: Supervisor, gap detection, authoring agent (agent + rule + virtual patch), replay, probation, scorecards, retirement; a live factory build of the team | part. Done: the Supervisor, gaps, authoring of agents and rules, replay, scorecards, retirement, all tested with scripted model replies. Since 2026-12-17: virtual patches, new rules in shadow first, reviewed rules kept over a restart, and what a created agent was worth. Not done: a created agent or rule on a live model |
-| 7 | Governance: kill switch, change limits, undo, roles and two-person approval, business impact before acting, deadlines, LLM budget | part. Since 2026-12-17: recovery within 15 minutes, measured per campaign (`soc_app/recovery.py`), and new rules proven in shadow first. Not built: roles and two-person approval |
+| 7 | Governance: kill switch, change limits, undo, roles and two-person approval, business impact before acting, deadlines, LLM budget | part. Since 2026-12-17: recovery within 15 minutes, measured per campaign (`soc_app/recovery.py`), and new rules proven in shadow first. Since 2026-12-18: autonomous mode (the plan in force without a person) with guardrails in code for the agents: only targets the case's evidence names, inside the plan, at most 30 changes per case; and a person's unblock that the same old alert cannot undo. Not built: roles and two-person approval |
 | 8 | Arena: rounds, ground-truth upload, scorer, metrics, round 1 vs round 2 | done. Not yet run against the teammate's attacker |
-| 9 | Reporting: incident report, STIX indicators, Sigma rules, README, architecture, demo script | part. Done: the report draft, STIX, Sigma, the labelled dataset, README with the architecture. Not written: the demo script |
+| 9 | Reporting: incident report, STIX indicators, Sigma rules, README, architecture, demo script | done. The report draft, STIX, Sigma, the labelled dataset, `DEMO.md` (the walk-through), and since 2026-12-18 a README written for someone new: install, run, protect a real application, guardrails, troubleshooting |
+| 10 | A real application and a real attacker: OWASP Juice Shop behind the gateway, a pentester on another machine, practice data off by default, counts for the chosen application only, the SOC's own security scans | done on 2026-12-18. The pentester was blocked at the gateway automatically. SAST (Bandit, Semgrep, Trivy) and DAST (`security/dast.py`, 133 checks) pass |
 
 ## UI pages
 
@@ -46,3 +47,8 @@ The fixes the page-by-page review found, and what makes the application an agent
 - A detection rule the SOC is missing is not written by hand. The user asked on 2026-12-17 why the SOC was being changed when
   it is agentic: finding the gap is the Supervisor's work and writing the rule is the Rule Author's, with a person's approval.
 - The simulations are deleted from the app; they remain in the baseline commit.
+- Practice data is off by default (the user, 2026-12-18): the SOC shows only what really arrives until a person turns practice data
+  on. "Start from scratch" moves all data to an archive.
+- Autonomous mode (the user, 2026-12-18): no person approves the response plan or each action; the SOC responds and patches by itself.
+  The safety limits in code stay, and the AI agents get guardrails against acting on anything a model made up.
+- The pentester attacks only port 3000 (the user, 2026-12-18): Juice Shop moved to 3001 and the SOC's gateway took 3000.

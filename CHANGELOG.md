@@ -5,6 +5,272 @@ checked. Entries are never rewritten: a correction gets its own entry. No keys, 
 
 ## 2026-12-18
 
+### The README rewritten for someone new, and the other documents brought up to date
+- **Why:** the user asked for a README with which someone else can install, run and understand the application end to end, and for
+  `requirements.txt`, `AGENTS.md`, `CLAUDE.md`, `FIXES.md`, `PENDING.md` and `PLAN.md` to be brought up to date.
+- **What:** `README.md`: what it does, what you need, install, run and every option, protecting a real application (Juice Shop as the
+  example), autonomous mode and its guardrails, the pages, practice data and its files, AI models, optional parts, tests and
+  security checks, troubleshooting, where things are, status. `requirements.txt`: a header saying it was checked against the
+  installed environment (no package changed). `AGENTS.md`: README in the file table, the exception for autonomous mode in the
+  safety rules, test timings, the current state of 2026-12-18. `CLAUDE.md`: points a newcomer to the README. `FIXES.md`: what the
+  live demo preparation found and fixed. `PENDING.md`: items done taken out, new ones in. `PLAN.md`: phases 7 and 9, a phase 10, and
+  the day's decisions.
+- **Files:** the seven above.
+- **Checked:** each label the README quotes against the page's code, the package list against `pip freeze`, the commands against
+  the ones run that day. No code changed.
+
+### A person's unblock is no longer undone by the same old alert
+- **Why:** each time the pentester's address was unblocked on the user's word, the playbook blocked it again within a minute from the
+  same alert (AL-000013, last event at 07:52), with no new attack; with autonomous mode it would have been within seconds.
+- **What:** `Responder.lifted_after`: the SOC does not block or slow an address for an alert whose last event came before a person lifted
+  its block. `request` skips it, `go_ahead` ends the waiting request, `release_waiting` leaves it. A new alert, or a new event of the same
+  one, blocks again as before.
+- **Files:** `soc_app/response.py`, `tests/test_gaps.py` (`UnblockStands`).
+- **Checked:** the new test; the full suite.
+
+### Autonomous mode: the SOC responds and patches without a person, inside guardrails
+- **Why:** the user asked that no person need approve the response plan or each action, and that patching and the rest run by
+  themselves, while the agents keep to what they are meant to do and cannot act on something a model made up.
+- **What:** `Responder.autonomous` / `set_autonomous` (state `autonomous`; `run.py` sets it on, the Response page's new "Autonomous mode"
+  card turns it off, withdrawing the plan turns it off). While on, `approval()` returns the plan as in force "by autonomous mode", so the
+  playbook, the defense and the self-scan's patches run at once, and `Fallback.go_ahead` runs what the SOC's own code proposed outside
+  the plan after 5 s, recorded as "autonomous mode after N s". The change limit now also counts those and the 30 s go-ahead's changes.
+  Agents: `RealEnvironment.approve` refuses, without asking anyone, an action whose target, weakness, item or path is not in the case's
+  alert or a tool result (`ungrounded`), more than `MAX_AGENT_CHANGES` (30) per case, and, in autonomous mode, anything outside the plan
+  or the code rules; `soc_factory/soc.py` tells the agent why. Each refusal is recorded with "guardrail" as the approver.
+  Unchanged and still a person's: rules and lessons, the Records/Payments API, lifting a block, outside tools, a repair that failed three
+  times, this computer, established customers, the stop switch.
+- **Files:** `soc_app/response.py`, `soc_app/fallback.py`, `soc_app/real.py`, `soc_app/server.py` (`POST /api/response/autonomous`),
+  `soc_factory/soc.py`, `run.py`, `web/src/response.jsx`, `tests/test_gaps.py` (`Autonomous`, `AgentGuardrails`), `AGENTS.md`.
+- **Checked:** the new tests, the response, gaps, readiness, real-case and agent tests, `validate`, and on the running SOC.
+
+### Security: SAST again on the day's code, the first DAST, and three fixes
+- **Why:** the user asked for SAST and DAST of the application, with every vulnerability found fixed. The application scanned is the SOC
+  itself; Juice Shop is the user's deliberately vulnerable training target for the pentester and was left as it is.
+- **What:** Bandit, Semgrep and Trivy on a copy of the tracked and new files (never `.env`, `local/`, `runs/`, `tools/`): Trivy 0, Semgrep the
+  same 5 accepted, Bandit 106 with 33 new, each read. A new dynamic scan, `security/dast.py` (133 checks against its own SOC on free ports; also
+  `tests/test_dast.py`). Fixed: `az` and `npm` were found by bare name, which on Windows runs a program of that name in the current folder
+  (`soc_factory/programs.py` `find_program`, used by `soc_app/azurelogs.py`, `soc_factory/llm.py`, `run.py`); the SOC's web server and
+  collector named their Python version in `Server` (now `SOC`, `SOC collector`); no `Referrer-Policy` (now `no-referrer`). Reports in
+  `security/reports/`, the write-up in `SECURITY_REVIEW.md`.
+- **Files:** `soc_factory/programs.py` (new), `soc_app/azurelogs.py`, `soc_factory/llm.py`, `run.py`, `soc_app/server.py`, `soc_app/telemetry.py`,
+  `security/dast.py` (new), `security/reports/*.json`, `SECURITY_REVIEW.md`, `AGENTS.md`; tests `tests/test_hardening.py` (`ProgramsByName`),
+  `tests/test_dast.py` (new).
+- **Checked:** the DAST 133 of 133 after the fixes (3 failed before: the two headers, and one check of the scan itself that was too strict);
+  `test_hardening`, `test_llm`, `test_dast` OK; `test_response`, `test_gaps`, `test_readiness` 81 OK; the full suite run after.
+
+### Fixed: the plan blocked the SOC's own computer, because its self-test tripped the gateway's shield
+- **Why:** after the pentester's block was lifted, 127.0.0.1 was blocked at the gateway (07:58): the SOC's self-test of Juice Shop asks for
+  `/.env`, `/debug`, `/actuator` and the like through the gateway, the shield recognized them (DET-109), the Verifier rated that real and the
+  playbook blocked this computer, which also stops the SOC's own checks.
+- **What:** `Responder.only_a_person`: blocking or slowing one of this computer's own addresses (loopback and its network cards,
+  `operations.own_addresses`) always needs a person; the plan and the 30-second go-ahead cannot do it. The block on 127.0.0.1 and the pentester's
+  were lifted at the user's word.
+- **Files:** `soc_app/response.py`; `tests/test_gaps.py` (`OwnComputerNotBlocked`).
+- **Checked:** `OwnComputerNotBlocked` and `GoAhead` OK; `test_response`, `test_gaps`, `test_readiness` run in the background. Live: no block or
+  speed limit at the gateway after the restart.
+
+### Fixed: a page visit from this computer counted as an attack, and this computer was joined to the attacker's operation and blocked
+- **Why:** the user saw "Under attack" while the pentester was not attacking. The requests were the user's own browser on this computer (Juice
+  Shop's page calls `/socket.io/` every second). This computer's addresses were in alerts judged real, because the operations correlator
+  (DET-110) joined them to the pentester: the SOC's own self-test of Juice Shop runs from here and asks for the same paths scanners try. The plan
+  then blocked this computer at the gateway (07:02:59), and its 403s counted as attacks too.
+- **What:** `App.glance` judges each request on its own: an attack request is one the shield or the model recognized, or one from an attacker's
+  address that is not ordinary browsing (a browser's GET or HEAD answered below 400, and the page's `/socket.io/` calls); attackers are the
+  addresses that sent attack requests. `soc_app/operations.py` leaves this computer's own addresses (loopback and its network cards,
+  `own_addresses`) out of every operation. The application a person chose to show is kept over a restart (`shown_app` in `soc_state`). The blocks
+  on 127.0.0.1 and 10.90.5.4 were lifted at the user's word; the pentester's block stays.
+- **Files:** `soc_app/server.py`, `soc_app/operations.py`, `web/src/command.jsx`; tests `tests/test_whole.py` (a browser visit from an attacker's
+  address), `tests/test_gaps.py` (`OwnComputer`).
+- **Checked:** `test_whole`, `test_fresh`, `test_gaps.OwnComputer` and `Operation` OK. Live after a restart: 0 attack requests with no attack
+  under way; only 10.90.5.2 blocked. Not done: the eight older alerts naming this computer still stand as real; marking them false is a person's word.
+
+### Changed: the gateway guards Juice Shop on port 3000; a person can let proposals run after 30 s without an answer; blocked attackers on the dashboard
+- **Why:** the pentester can only attack port 3000, which went straight to Juice Shop, so nothing the SOC did could stop the attack. The user asked
+  that a proposal nobody answers within 30 s go ahead, that 10.90.5.2 be unblocked for the live demo, and that a block be visible on the dashboard.
+- **What:** with the user's yes, their Juice Shop was stopped and started again from its folder with `PORT=3001`, and re-added in the SOC with the
+  address `http://127.0.0.1:3001` and the guarded port 3000, so the gateway listens on 10.90.5.4:3000 and 127.0.0.1:3000 (no code change). The
+  block on 10.90.5.2 was lifted at the user's word. `fallback.Fallback.go_ahead` and `Responder.go_ahead`: a request the SOC raised that nobody
+  answers within the time a person chose (30 s to an hour; off by default, `POST /api/response/go-ahead`, the "When nobody answers" card on the
+  Response page) runs as proposed, recorded as "no answer in N s". `Responder.only_a_person` holds the code rules this never loosens: rules and
+  lessons, the Records/Payments API, lifting a block, outside tools, failed repairs, the stop switch, the change limit, established customers, a
+  restart; the plan's `never` list and requests an agent waits on stay a person's. The fallback looks every 5 s instead of 15. The Command Center
+  says which attacker addresses are blocked at the gateway, until when and why (`blocked_now` in `/api/glance`).
+- **Mistake found and fixed:** the first `Responder.go_ahead` held the store's lock while `only_a_person` took it again; the SOC stopped answering
+  as soon as the go-ahead was turned on, and was restarted after the fix.
+- **Files:** `soc_app/response.py`, `soc_app/fallback.py`, `soc_app/server.py`, `web/src/response.jsx`, `web/src/command.jsx`, `web/src/styles.css`,
+  `tests/test_gaps.py` (`GoAhead`, 3 tests).
+- **Checked:** `GoAhead` and `Unanswered` 9 OK; the full suite on the code before this change 440 OK. Live: a person set 30 s; the four predicted
+  patches that had waited since 06:01 ran (two done, two failed); 10.90.5.2 attacked on port 3000 and was blocked again under the plan at 06:52:46.
+  Found live: an earlier DET-110 alert joined this computer's own addresses (10.90.5.4 and 127.0.0.1, from the checks run here) and the plan blocked
+  them until 07:41; left for a person to lift, as lifting a block always is.
+
+### Added: "Door or not" on the Assets page, and the automatic response step by step on the Command Center
+- **Why:** the user asked to see in the page which paths were real doors and which were not (and how often an attacker asked for each, such as
+  `/backup`), and to show during a live attack what the SOC tested, planned and fixed by itself.
+- **What:** `Applications.asked` counts, from the stored requests, every path asked of each application: how often, how often by attackers, and
+  what it was (its own content, a real door; only the home page; not found; an error; refused), the SOC's self-test left out; in `/api/register` as
+  `asked`, shown in the new first tab of the Assets page with totals per application and the home page's size used to tell them apart. `App.story`
+  reads alerts, verdicts, actions, waiting requests and the applications' findings into one timeline (Detect, Judge, Respond, Fix, Prove, Person),
+  steps of one kind within ten seconds as one line, with who acted and whether the plan or a person allowed it; in `/api/glance` as `story`, shown
+  under the executive summary.
+- **Files:** `soc_app/applications.py`, `soc_app/server.py`, `web/src/assets.jsx`, `web/src/command.jsx`, `web/src/styles.css`; tests in
+  `tests/test_apps.py` (`HomePageIsNoPage`) and `tests/test_whole.py`.
+- **Checked:** those tests OK; on a copy of the live data and then on the running application: Juice Shop 92 paths asked, 29 real doors (the register
+  lists the same 29), 30 only the home page, 22 not found, 11 errors; `/backup` asked 24 times by attackers, a door; `/.env` 8 times, the home page.
+  The timeline shows the plan approved by a person at 06:01:56 and, in the same second, 21 addresses blocked, the virtual patches and the Portal's
+  weak points closed under the plan.
+
+### Fixed: the asset count counted the home page as doors; faster pages during an attack; an executive summary on the Command Center
+- **Why:** the user saw the asset count still wrong after the fix below, asked that pages refresh fast during a live attack, and asked for a
+  Command Center that shows executives events, attack numbers and unidentified users at a glance.
+- **What, assets:** the fix below did not reach the doors the register lists: those come from the pages `soc_app/applications.py` learns
+  (`app_pages`), which still counted the home page given for any path as an answer. `_learn` now leaves it out, with the home page's size
+  shared from `register.home_answer` and looked up in the stored events when a batch has not seen "/"; an attack request answered with only the
+  home page no longer counts as having reached the application. `Applications.recount` counts the pages again once from the stored events
+  (marker `app_pages_counted`), removes those never really answered and their doors from the register: a program on the data, not a hand edit.
+  The register lists only answered pages, up to 300 instead of the 40 asked for most.
+- **What, speed:** the register sweeps every 5 s instead of 20 (`server.py`); the strip polls every second, the attack pages (Signals,
+  Entities, Trajectory, Data Pipeline) every 1.5 s, Assets and Applications every 2 s; `useLive` and the strip never send a question while the
+  last is unanswered, nor while the tab is hidden. Event counts are remembered 2 s instead of 10.
+- **What, summary:** `GET /api/glance` (`App.glance`) and the card at the top of the Command Center (`web/src/command.jsx` `Glance`, refreshed every
+  second): events, requests, attack requests (from addresses in an alert judged real) and in the last minute, requests the shield or the model
+  recognized, attackers, signed-in users, unidentified senders (neither), alerts real/false/being judged, open attacks, refused and blocked,
+  assets, and requests waiting for a person. It turns red while attack requests arrive. Counts of the same data as the strip (`App._scope`);
+  an application's own log line for a request the gateway already reported (`via_gateway`) is now counted once, in the strip too.
+- Also: a `SyntaxWarning` in `UPKEEP` (same SQL text).
+- **Files:** `soc_app/applications.py`, `soc_app/register.py`, `soc_app/server.py`, `web/src/ui.jsx`, `web/src/pulse.jsx`, `web/src/command.jsx`,
+  `web/src/styles.css` and the page intervals in `assets.jsx`, `applications.jsx`, `signals.jsx`, `entities.jsx`, `trajectory.jsx`, `pipeline.jsx`,
+  `readiness.jsx`, `resilience.jsx`, `evaluation.jsx`; tests `tests/test_apps.py` (`HomePageIsNoPage`), `tests/test_whole.py` (the glance).
+- **Checked:** `test_fresh`, `test_whole`, `test_register`, `test_apps`: 68 OK. On the running application after a restart: the Juice Shop's doors
+  went from 40 to 26 real pages (`/backup`, `/ftp` and its files among them; `/.env`, `/.git/HEAD` and the like gone); all assets 68, of which 27 the
+  Juice Shop's and 41 the SOC's own lab. The summary: 697 events, 687 requests, all 687 from the 21 attacking addresses (667 from 10.90.5.2, 20 with
+  invented addresses), 62 recognized at the first request, 0 unidentified senders, 9 alerts (7 real, 2 being judged).
+
+### Fixed: an application's home page, given for a path it does not have, is no door; the Assets page shows one service at a time
+- **Why:** the user planted 5 assets in the Juice Shop (about 15 addresses) and the Assets page showed 86 assets, 75 not listed and 40 found by attack.
+  Checked on the running application: 40 were the Juice Shop's, the other 46 the SOC's own lab and this computer. Of the 40, 18 answered with real
+  content (the planted `/backup` among them); 22 (`/.env`, `/.git/HEAD`, `/config.json`, `/admin/console` and others) were only the Juice Shop's home
+  page, which it gives with 200 for any path it does not have. The attacker never asked for the other planted assets.
+- **What:** `soc_app/register.py` `catch_all`: an answer of exactly the size of the application's home page, for another path, proves no door; the
+  size is learned from its own answers to "/". It counts from the next requests on; what was counted before stays (the data is never edited by hand).
+  `web/src/assets.jsx`: "Show the assets of" one service, with the totals counted for it.
+- **Checked:** `tests/test_register.py` (`CatchAll`, new) with `tests/test_apps.py`: 54 tests pass. On the running application: no error; with the
+  filter on the Juice Shop, 41 assets (the system and its 40 doors, from the earlier count).
+
+### Fixed: the event count holds real traffic only; Juice Shop's log followed to its new folder
+- **Why:** during a live attack on the Juice Shop the user saw about 1,400 events for about 420 attacks, and asked for the count to hold only the
+  Juice Shop's traffic. The SOC was also still reading the log of the earlier Juice Shop copy, after the Juice Shop was started again from another folder.
+- **What:** `soc_app/server.py`: the counts leave out the SOC's own self-test of an application (from this computer), its judgments stored beside a
+  request (the shield's signature, the model's prediction: `OWN_TESTS`), and its own changes through the controls (`UPKEEP`). All of them are still
+  stored. Missing values in these tests no longer drop an event from the count. On the running application, the Juice Shop's log is now
+  `Downloads\Juice-Shop-repo\logs`, read from its start (`past`).
+- **Checked:** `tests/test_fresh.py` (one more case: the same user agent from another address counts). On the running application: 708 events, of which
+  704 are the Juice Shop's requests (689 from the attack tool, 20 from a browser on the attacker's address, 15 test requests by Claude) and the rest the
+  SOC's own sign-ins and clear; before the change 1,423. Five alerts, all rated real.
+
+### Added: an Azure workspace's logs, behind a toggle; practice data shown as a toggle, off by default
+- **Why:** the user owns an Azure training lab (App Service sites and a Log Analytics workspace) and asked for its logs to be monitored read-only and
+  attached to the SOC with a toggle, with no synthetic data shown unless a toggle is turned on.
+- **What:** `soc_app/azurelogs.py` (new): every 60 seconds, once a person gave the workspace's ID and turned it on (Applications page, card "Azure logs";
+  `GET /api/azure`, `POST /api/azure/save`), it asks the Log Analytics query API for new `AppServiceHTTPLogs` and `AzureActivity` records, with a token
+  from the Azure CLI sign-in that is held in memory only. Each request goes through the log reader's own step (`LogSource._events`: secrets hidden,
+  the gateway's signatures, the model) and is stored as `applog` of the application `azure-lab`, with its site; changes in Azure as `cloud_change`.
+  Read only: nothing in Azure is changed. It can be chosen in "Data shown in the SOC". `soc_app/telemetry.py` (`azure` part), `soc_app/server.py`,
+  `web/src/applications.jsx`. The practice data's button is now a toggle, off by default (`web/src/pulse.jsx`).
+- **Checked:** `tests/test_azurelogs.py` (new, 4: off until turned on, repeats stored once, a secret in a query hidden, an injection seen, the token never
+  stored or shown, an error in words). On the running application, with the workspace the user named: 178 records read in the first round (133 requests,
+  44 changes, two sites), no error; no practice event among the stored ones. Before it, read-only with the CLI: the resource group's resources and the
+  workspace's tables.
+- **Not read yet:** the console and platform logs, and Container Apps' logs (none deployed).
+
+### Connected: the Azure CLI, signed in by the user
+- **Why:** the user asked for the Azure CLI to be connected now, so that the website's resources can be named later and their logs read.
+- **What:** the user signed in themselves with `tools/azure-cli` (`az login --tenant ...` in the browser; the device-code sign-in was refused by the
+  directory's security defaults). The sign-in is kept in the user's profile, outside the project. No setting of the project changed.
+- **Checked:** `az account show` from the SOC's shell: one subscription, enabled, a user's sign-in. No resource was read or changed.
+
+### Changed: no practice data until a person presses Start; the lab's upkeep left out of the counts in every start; routing lines in `.env`
+- **Why:** the user saw synthetic data on the page as soon as the application started, and asked that none be made until a button on the page is
+  pressed. They also asked for `.env` to have the lines for model routing.
+- **What:** `run.py` starts the infrastructure with `--no-traffic --no-attacks`. `soc_app/practice.py` (new) starts the 20 practice customers and the
+  practice attackers only on a person's click, "Start practice data", on the Command Center and the Data Pipeline page (`POST /api/practice/start` and
+  `/stop`, `web/src/pulse.jsx`), and never with `--real-only`. `--practice` starts them at once, as before; after Start from scratch it is dropped, so
+  an empty SOC stays empty. The practice rounds start with the first click. In every start, the counts leave out the lab's upkeep (heartbeats and the
+  SOC's own questions to its parts, `UPKEEP` in `soc_app/server.py`); it is still stored. Choosing one application and pressing Start now works in
+  either start. `.env`: a commented section for routing appended at its end, without opening or printing the file; nothing in force changed
+  (the models read the same after it).
+- **Checked:** `tests/test_practice.py` (new, 4), `tests/test_fresh.py` (9), `tests/test_llm.py`; `validate`. On the running application, started the
+  normal way: after 30 seconds, no event from a practice customer or attacker; the count held only the two sign-ins; the button is offered. The Juice Shop
+  added again in this start (its data in `runs/`), guarded at port 8130.
+- **Not checked:** the button pressed in a browser (left to the user); the whole suite again.
+
+### Added: every model the application uses, on the AI Cost page
+- **Why:** the user asked to see on the page all the models the application uses, after a check that each of them is connected.
+- **What:** `soc_factory/llm.py` `in_use()`: each role (main agents, Reviewer, lookups, Orchestrator), its models in the order they are tried, their
+  price when the SOC knows it, the provider's host and how it signs in, never a key or a file's path. `soc_app/server.py` sends it with `/api/cost`;
+  `web/src/cost.jsx` shows it as the card "Models in use".
+- **Checked:** `tests/test_llm.py` (`ModelsInUse`, new; the module passes). On the running application: Vertex AI with a key file; main agents
+  claude-sonnet-4-6 then deepseek-v4.1-flash-maas, Reviewer glm-5.2-maas, lookups gemini-3.5-flash-lite first. Before it, a check of the four models
+  with one small request each (asked for by the user): all four worked. None of them has a price the SOC knows, so the daily dollar limit counts them as
+  nothing; that waits for the user's choice.
+
+### Added: a prompt for the Azure website's logs; the Azure CLI downloaded
+- **Why:** the user will host a website on Azure, whose team has not set up its logs yet, and asked for a prompt for them first, and then for the Azure CLI
+  to be connected so that its resources can be named later and their logs read.
+- **What:** `AZURE_LOGS_PROMPT.md` (new): what to switch on (a Log Analytics workspace; App Service, Front Door or Application Gateway, Container App or VM
+  logs; the Activity log; Entra sign-ins), what the application itself should log and never log, read-only roles for the SOC, and what to send back.
+  The Azure CLI, Microsoft's portable zip, unzipped in `tools/azure-cli/cli` (git-ignored; SHA-256 of the zip
+  105BAEC398C3D4026AEFCA78642D9023D2CD9973C1735986F729131742BDDF62; its Python is signed by the Python Software Foundation).
+- **Not done:** running the CLI and the sign-in (it waits for the user's agreement). The SOC has no reader for a Log Analytics workspace yet: the Sentinel
+  connector reads incidents, not a website's logs. That reader is for when the resources are named.
+
+### Added: Start for the chosen application; dated log files; the Juice Shop added as application 1
+- **Why:** the user asked for Juice Shop's log to be used, for it to be application 1, and for its data to flow in once an application is chosen and Start is pressed.
+- **What:** the card "Data shown in the SOC" now has a Start button: the counts, live stream and chart show the chosen application's events from that moment
+  (`shown_since` in `soc_app/server.py`, `web/src/applications.jsx`). The log reader also takes dated files such as `access.log.2026-12-18`, which Juice Shop
+  writes once a day (`ROTATED`, `soc_app/logsource.py`). On the user's word, the Juice Shop on this VM was added through the API as `juice-shop`: its address
+  `http://localhost:3000` (guarded at port 8130), its log folder and its folder, read from now on (not its past lines).
+- **Checked:** `tests/test_apps.py` (`DatedLogs`, new) and `tests/test_fresh.py`. On the running application: after Start the count was 0; three page requests
+  through the guarded address and one straight to port 3000 gave 7 events in 15 seconds (the gateway's 3, and the log's 4, which hold the same 3 again).
+  Then the choice was set back to all applications.
+- **Not checked:** the whole suite again.
+
+### Added: choose the one application whose data the SOC shows, for a demo of several applications
+- **Why:** the user wants three applications (a local Juice Shop and two public websites) and to show each one's data live, one at a time, as it is chosen.
+- **What:** on the Applications page, with `--real-only`, the card "Data shown in the SOC" picks one application or all. The pulse's counts, live stream
+  and chart then hold only that application's events (`App.show_app`, `POST /api/applications/show`, `soc_app/server.py`; `web/src/applications.jsx`,
+  `web/src/pulse.jsx`). It changes only what is shown: every application stays guarded, and its events are stored and judged. The choice is not kept
+  over a restart. No application was added: a person adds each one and confirms it is theirs or that its owner allows testing.
+- **Checked:** `tests/test_fresh.py` (one more, 9 in all): only with `--real-only`, only an application that exists, and a name that is no short name is
+  refused. Both websites answered from this VM (200). On the running application: the page's data says no application is chosen, no error.
+- **Not checked:** the card in a browser and with an application's traffic.
+
+### Changed: with `--real-only`, the counts are of the applications' data only
+- **Why:** after Start from scratch the user still saw the event count rise with no application added, and wants to see only the Juice Shop's data. Those
+  events were the lab's own parts saying they are alive (heartbeats) and the SOC's own questions to them (self-test, doors, shield): no sender, no traffic.
+- **What:** `soc_app/server.py`: `APPS_DATA`, what the applications, their log files and connected tools sent. With `--real-only`, the pulse's Events, Per
+  minute, the live stream and the chart count only those; the rest is given as `upkeep`. The lab's events are still stored, as evidence, and the
+  rule for what is left out of the logs (`own_poll`) is unchanged. The lab's parts still run: 48 calls in nine SOC modules expect them. `web/src/pulse.jsx`
+  says "Application events" in that mode.
+- **Checked:** `tests/test_fresh.py` (one more, 8 in all). On the running application: 0 application events, 1,466 upkeep, no error.
+- **Not checked:** the whole suite again after this change.
+
+### Added: "Start from scratch", a button that removes all the data for a demo that begins empty
+- **Why:** the user asked for the synthetic data to be removed and for a button that removes all data, so that a demo can start from an empty SOC, show the
+  data of a Juice Shop flowing in, and then defend it.
+- **What:** `soc_app/fresh.py` (new). On the Data Pipeline page a person types CLEAR. The SOC writes a short handover to `local/handover.json` (the applications
+  a person added, the sign-in key and the sessions; read once, deleted, ignored after two minutes), stops, moves all its data to `runs/archive/<mode>-<time>/`
+  (nothing is deleted), and `run.py`'s new launcher starts it again: empty, still signed in, the applications guarded again on the person's earlier word.
+  The response plan's approval is not carried over. `run.py`, `soc_app/server.py` (`POST /api/data/clear`), `web/src/pipeline.jsx`.
+- **Also:** a page's question that arrives while the SOC stops now gets "not running" instead of an error (`run.py`).
+- **Data:** the practice data was already archived; the few events the first real-only start collected (the lab's own services) were archived too.
+- **Checked:** `tests/test_fresh.py` (new, 7). On the running application, twice through the API with a signed-in session: a wrong word is refused; with CLEAR the SOC
+  was back in 18 seconds with an empty database, the same session was still signed in, the handover was gone, and the data was in `runs/archive`. The
+  second time, with the page asking every 0.3 seconds during the stop, no error. The whole suite (424 tests, 4 modules at a time, while the application ran): all passed but
+  two in `tests.test_brain`, which passed when it ran alone (50 tests); it does not use the changed files, so the load is the likely cause.
+- **Not checked:** the button in a browser, and with an application added (none was added yet; the restore of applications is covered by the tests).
+
 ### Checked: the code with Bandit, Semgrep and Trivy; two small fixes; the practice data archived
 - **Why:** the user asked for SAST or DAST tools to be run, so that the code can be reviewed thoroughly, and for the existing data to be cleared, as data
   will come from a local Juice Shop.

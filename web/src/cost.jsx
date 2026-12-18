@@ -8,6 +8,27 @@ const money = (n) => (n == null ? '–' : n >= 1000 ? `$${num(Math.round(n))}` :
 const WEIGHT = { code: ['Code, no AI', 'good'], small: ['Small model', ''], medium: ['Medium model', ''], heavy: ['Heavy model', 'warn'] }
 const Weight = ({ value }) => <span className={`chip ${WEIGHT[value]?.[1] ?? ''}`}>{WEIGHT[value]?.[0] ?? value}</span>
 
+// Every model the application uses, by role, in the order they are tried. From .env: the names only, never a key.
+function InUse({ data }) {
+  if (!data) return null
+  return (
+    <section className="card">
+      <div className="card-head"><h2><Icon name="orchestrate" />Models in use</h2>
+        <small>{data.host ? `${data.host}, signed in with ${data.sign_in || 'nothing'}` : 'No AI provider is set up in .env'}</small></div>
+      {data.roles.some((r) => r.models.length) ? (
+        <div className="table-wrap"><table>
+          <thead><tr><th>Role</th><th>What it does</th><th>First</th><th>Then, if it fails</th><th>Price a million tokens (in, out)</th></tr></thead>
+          <tbody>{data.roles.map((r) => (
+            <tr key={r.role}><td>{r.role}</td><td>{r.does}</td>
+              <td className="mono">{r.models[0]?.name ?? '–'}</td>
+              <td className="mono">{r.models.slice(1).map((m) => m.name).join(', ') || '–'}</td>
+              <td>{r.models[0]?.price ? `$${r.models[0].price.input}, $${r.models[0].price.output}` : 'not known to the SOC'}</td></tr>
+          ))}</tbody></table></div>
+      ) : <Empty>No models are set. Put them in .env (LLM_MODELS and the others in .env.example).</Empty>}
+    </section>
+  )
+}
+
 export function Cost() {
   const [size, setSize] = useState({ terabytes: 1, attacks: 50 })
   const [data, error, reload] = useLive(`cost?terabytes=${size.terabytes || 1}&attacks=${size.attacks || 0}`, 6000)
@@ -32,6 +53,7 @@ export function Cost() {
       ]} />
       {data.stopped && <p role="alert">{data.stopped}</p>}
       {l.upper_bound_calls > 0 && <p className="note">{num(l.upper_bound_calls)} older requests were recorded without noting what the cache served, so their cost is the most it can have been.</p>}
+      <InUse data={data.in_use} />
       <Projection data={data.projection} size={size} setSize={setSize} />
       <section className="card">
         <div className="card-head"><h2><Icon name="orchestrate" />Which work needs which model</h2><small>{data.by_weight.map((w) => `${WEIGHT[w.weight][0]}: ${w.features}`).join(' · ')}</small></div>

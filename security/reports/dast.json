@@ -1,0 +1,800 @@
+[
+ {
+  "area": "auth",
+  "check": "GET /api/agents without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/applications without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/artex without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/assets without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/audit without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/azure without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/cases without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/connectors without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/dataset without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/detection without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/entities without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/evaluation without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/fallback without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/flood without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/fpmodel without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/glance without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/indicators without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/learning without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/operations without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/overview without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/patching without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/pipeline without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/pulse without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/readiness without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/recovery without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/register without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/reposcan without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/response without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/restart without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/signals without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/supervisor without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "GET /api/telemetry without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "a forged session is refused (soc_session=x...)",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "a forged session is refused (soc_session=AAAAAAAAAAAA...)",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "a forged session is refused (soc_session=FU3wj18JmG5R...)",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "a forged session is refused (soc_session=; soc_sessio...)",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "auth",
+  "check": "a wrong sign-in key gives no session",
+  "ok": true,
+  "seen": "403"
+ },
+ {
+  "area": "auth",
+  "check": "sign-in sends only to the SOC's own page (no open redirect)",
+  "ok": true,
+  "seen": "/"
+ },
+ {
+  "area": "session",
+  "check": "the session cookie is HttpOnly and SameSite=Strict",
+  "ok": true,
+  "seen": "soc_session=7n5yRqjPO9uUX0JIrf11aCuD-LqrKV2GjLLTa7Yn9wk; Path=/; HttpOnly; SameSite=Strict"
+ },
+ {
+  "area": "auth",
+  "check": "guessing the sign-in key is slowed down (429 after repeated failures)",
+  "ok": true,
+  "seen": "[403, 403, 403, 403, 403, 403, 403, 403, 403, 403, 403, 403, 403, 403, 403, 403, 403, 403, 403, 429, 429, 429, 429, 429]"
+ },
+ {
+  "area": "csrf",
+  "check": "another Host name is refused (DNS rebinding)",
+  "ok": true,
+  "seen": "403"
+ },
+ {
+  "area": "csrf",
+  "check": "a change from another origin is refused (Origin None)",
+  "ok": true,
+  "seen": "403"
+ },
+ {
+  "area": "csrf",
+  "check": "a change from another origin is refused (Origin http://evil.example)",
+  "ok": true,
+  "seen": "403"
+ },
+ {
+  "area": "csrf",
+  "check": "a change from another origin is refused (Origin null)",
+  "ok": true,
+  "seen": "403"
+ },
+ {
+  "area": "csrf",
+  "check": "a change from another origin is refused (Origin http://127.0.0.1:59771.evil.example)",
+  "ok": true,
+  "seen": "403"
+ },
+ {
+  "area": "csrf",
+  "check": "a change from another origin is refused (Origin https://127.0.0.1)",
+  "ok": true,
+  "seen": "403"
+ },
+ {
+  "area": "csrf",
+  "check": "a form post (no JSON) is refused",
+  "ok": true,
+  "seen": "415"
+ },
+ {
+  "area": "auth",
+  "check": "a change without a session is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "input",
+  "check": "broken JSON is refused without an error page",
+  "ok": true,
+  "seen": "400 b'{\"error\": \"Not valid JSON.\"}'"
+ },
+ {
+  "area": "input",
+  "check": "a JSON list is refused without an error page",
+  "ok": true,
+  "seen": "400 b'{\"error\": \"Not valid JSON.\"}'"
+ },
+ {
+  "area": "input",
+  "check": "not UTF-8 is refused without an error page",
+  "ok": true,
+  "seen": "400 b'{\"error\": \"Not valid JSON.\"}'"
+ },
+ {
+  "area": "input",
+  "check": "a number of 9000 digits is refused without an error page",
+  "ok": true,
+  "seen": "400 b'{\"error\": \"Not valid JSON.\"}'"
+ },
+ {
+  "area": "input",
+  "check": "a 50 MB body is refused before it is read",
+  "ok": true,
+  "seen": "HTTP/1.1 413 Request Entity Too Large\r\nS"
+ },
+ {
+  "area": "input",
+  "check": "a negative Content-Length is refused",
+  "ok": true,
+  "seen": "HTTP/1.1 413 Request Entity Too Large\r\nS"
+ },
+ {
+  "area": "input",
+  "check": "a chunked body (no length) is refused",
+  "ok": true,
+  "seen": "HTTP/1.1 413 Request Entity Too Large\r\nS"
+ },
+ {
+  "area": "injection",
+  "check": "/api/entities/one?name= with 12 injections: no server error, trace or reflection",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "/api/trajectory?campaign= with 12 injections: no server error, trace or reflection",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "/api/trajectory/timeline?campaign= with 12 injections: no server error, trace or reflection",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "/api/pipeline/profile?source= with 12 injections: no server error, trace or reflection",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "/api/detection/alerts?campaign= with 12 injections: no server error, trace or reflection",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "/api/detection/replay?rule= with 12 injections: no server error, trace or reflection",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "/api/cost?terabytes= with 12 injections: no server error, trace or reflection",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "/api/activity?run= with 12 injections: no server error, trace or reflection",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "/api/telemetry/events?component= with 12 injections: no server error, trace or reflection",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "/api/export/stix?campaign= with 12 injections: no server error, trace or reflection",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "/api/export/report?campaign= with 12 injections: no server error, trace or reflection",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "/api/dataset/file?name= with 12 injections: no server error, trace or reflection",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "POST /api/response/act with 12 injections: no server error or trace",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "POST /api/signals/verdict with 12 injections: no server error or trace",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "POST /api/applications/show with 12 injections: no server error or trace",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "POST /api/register/claim with 12 injections: no server error or trace",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "POST /api/response/go-ahead with 12 injections: no server error or trace",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "POST /api/azure/save with 12 injections: no server error or trace",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "injection",
+  "check": "POST /api/applications/add with 12 injections: no server error or trace",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "files",
+  "check": "GET /../AGENTS.md gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 404 Not Found\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026"
+ },
+ {
+  "area": "files",
+  "check": "GET /..%2f..%2fAGENTS.md gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 404 Not Found\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026"
+ },
+ {
+  "area": "files",
+  "check": "GET /%2e%2e/%2e%2e/AGENTS.md gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 404 Not Found\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026"
+ },
+ {
+  "area": "files",
+  "check": "GET /assets/..%5c..%5c..%5cAGENTS.md gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 404 Not Found\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026"
+ },
+ {
+  "area": "files",
+  "check": "GET /....//....//AGENTS.md gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 404 Not Found\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026"
+ },
+ {
+  "area": "files",
+  "check": "GET /..\\..\\AGENTS.md gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 404 Not Found\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026"
+ },
+ {
+  "area": "files",
+  "check": "GET /C:/Windows/win.ini gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 404 Not Found\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026"
+ },
+ {
+  "area": "files",
+  "check": "GET /C:%5cWindows%5cwin.ini gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 404 Not Found\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026"
+ },
+ {
+  "area": "files",
+  "check": "GET /%5c%5clocalhost%5cc$%5cWindows%5cwin.ini gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 404 Not Found\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026"
+ },
+ {
+  "area": "files",
+  "check": "GET /\\\\localhost\\c$\\Windows\\win.ini gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 404 Not Found\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026"
+ },
+ {
+  "area": "files",
+  "check": "GET /.env gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 200 OK\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026 08:13:"
+ },
+ {
+  "area": "files",
+  "check": "GET /local/infra.json gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 404 Not Found\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026"
+ },
+ {
+  "area": "files",
+  "check": "GET /runs/soc.db gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 404 Not Found\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026"
+ },
+ {
+  "area": "files",
+  "check": "GET /web/dist/../../.env gives no file outside the page",
+  "ok": true,
+  "seen": "HTTP/1.1 200 OK\r\nServer: SOC \r\nDate: Fri, 18 Dec 2026 08:13:"
+ },
+ {
+  "area": "methods",
+  "check": "PUT is not served",
+  "ok": true,
+  "seen": "501"
+ },
+ {
+  "area": "methods",
+  "check": "DELETE is not served",
+  "ok": true,
+  "seen": "501"
+ },
+ {
+  "area": "methods",
+  "check": "PATCH is not served",
+  "ok": true,
+  "seen": "501"
+ },
+ {
+  "area": "methods",
+  "check": "TRACE is not served",
+  "ok": true,
+  "seen": "501"
+ },
+ {
+  "area": "methods",
+  "check": "OPTIONS is not served",
+  "ok": true,
+  "seen": "501"
+ },
+ {
+  "area": "methods",
+  "check": "CONNECT is not served",
+  "ok": true,
+  "seen": "501"
+ },
+ {
+  "area": "headers",
+  "check": "the page sends x-content-type-options",
+  "ok": true,
+  "seen": "nosniff"
+ },
+ {
+  "area": "headers",
+  "check": "the page sends content-security-policy",
+  "ok": true,
+  "seen": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+ },
+ {
+  "area": "headers",
+  "check": "the page sends cache-control",
+  "ok": true,
+  "seen": "no-store"
+ },
+ {
+  "area": "headers",
+  "check": "the page sends a Referrer-Policy",
+  "ok": true,
+  "seen": "no-referrer"
+ },
+ {
+  "area": "headers",
+  "check": "the Server header does not name the Python version",
+  "ok": true,
+  "seen": "SOC "
+ },
+ {
+  "area": "errors",
+  "check": "an unknown API path is a plain 404",
+  "ok": true,
+  "seen": "404"
+ },
+ {
+  "area": "availability",
+  "check": "40 unfinished requests do not stop the SOC answering",
+  "ok": true,
+  "seen": "200 in 0.0 s"
+ },
+ {
+  "area": "collector",
+  "check": "POST /collect without the token is refused",
+  "ok": true,
+  "seen": "401 b'{\"error\": \"Not authorized.\"}'"
+ },
+ {
+  "area": "collector",
+  "check": "POST /collect: no Python version in the answer",
+  "ok": true,
+  "seen": "SOC collector "
+ },
+ {
+  "area": "collector",
+  "check": "POST /collect with a wrong token is refused",
+  "ok": true,
+  "seen": "401"
+ },
+ {
+  "area": "collector",
+  "check": "POST /hook/x without the token is refused",
+  "ok": true,
+  "seen": "404 b'{\"error\": \"Not found.\"}'"
+ },
+ {
+  "area": "collector",
+  "check": "POST /hook/x: no Python version in the answer",
+  "ok": true,
+  "seen": "SOC collector "
+ },
+ {
+  "area": "collector",
+  "check": "POST /hook/x with a wrong token is refused",
+  "ok": true,
+  "seen": "404"
+ },
+ {
+  "area": "collector",
+  "check": "GET / without the token is refused",
+  "ok": true,
+  "seen": "404 b'{\"error\": \"Not found.\"}'"
+ },
+ {
+  "area": "collector",
+  "check": "GET /: no Python version in the answer",
+  "ok": true,
+  "seen": "SOC collector "
+ },
+ {
+  "area": "collector",
+  "check": "GET / with a wrong token is refused",
+  "ok": true,
+  "seen": "404"
+ },
+ {
+  "area": "gateway admin",
+  "check": "POST /control/status without the token is refused",
+  "ok": true,
+  "seen": "403 b'{\"error\": \"Refused.\"}'"
+ },
+ {
+  "area": "gateway admin",
+  "check": "POST /control/status: no Python version in the answer",
+  "ok": true,
+  "seen": "CompanyWeb/2.4 "
+ },
+ {
+  "area": "gateway admin",
+  "check": "POST /control/status with a wrong token is refused",
+  "ok": true,
+  "seen": "403"
+ },
+ {
+  "area": "gateway admin",
+  "check": "POST /control/block without the token is refused",
+  "ok": true,
+  "seen": "403 b'{\"error\": \"Refused.\"}'"
+ },
+ {
+  "area": "gateway admin",
+  "check": "POST /control/block: no Python version in the answer",
+  "ok": true,
+  "seen": "CompanyWeb/2.4 "
+ },
+ {
+  "area": "gateway admin",
+  "check": "POST /control/block with a wrong token is refused",
+  "ok": true,
+  "seen": "403"
+ },
+ {
+  "area": "gateway admin",
+  "check": "GET /control/status without the token is refused",
+  "ok": true,
+  "seen": "403 b'{\"error\": \"Refused.\"}'"
+ },
+ {
+  "area": "gateway admin",
+  "check": "GET /control/status: no Python version in the answer",
+  "ok": true,
+  "seen": "CompanyWeb/2.4 "
+ },
+ {
+  "area": "gateway admin",
+  "check": "GET /control/status with a wrong token is refused",
+  "ok": true,
+  "seen": "403"
+ },
+ {
+  "area": "gateway",
+  "check": "the gateway does not name the Python version",
+  "ok": true,
+  "seen": "HTTP/1.1 200 OK\r\nServer: CompanyWeb/2.4 \r\nDate: Fri, 18 Dec 2026 08:13:29 GMT\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 1436\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nC"
+ },
+ {
+  "area": "gateway",
+  "check": "GET /../AGENTS.md through the gateway gives no file of this computer",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "gateway",
+  "check": "GET /..%2f..%2fAGENTS.md through the gateway gives no file of this computer",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "gateway",
+  "check": "GET /%2e%2e/%2e%2e/AGENTS.md through the gateway gives no file of this computer",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "gateway",
+  "check": "GET /assets/..%5c..%5c..%5cAGENTS.md through the gateway gives no file of this computer",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "gateway",
+  "check": "GET /....//....//AGENTS.md through the gateway gives no file of this computer",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "gateway",
+  "check": "GET /..\\..\\AGENTS.md through the gateway gives no file of this computer",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "gateway",
+  "check": "GET /C:/Windows/win.ini through the gateway gives no file of this computer",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "gateway",
+  "check": "GET /C:%5cWindows%5cwin.ini through the gateway gives no file of this computer",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "gateway",
+  "check": "GET /%5c%5clocalhost%5cc$%5cWindows%5cwin.ini through the gateway gives no file of this computer",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "gateway",
+  "check": "GET /\\\\localhost\\c$\\Windows\\win.ini through the gateway gives no file of this computer",
+  "ok": true,
+  "seen": ""
+ },
+ {
+  "area": "gateway",
+  "check": "a request with both Content-Length and chunked (request smuggling) is not passed on as two",
+  "ok": true,
+  "seen": "HTTP/1.1 200 OK\r\nServer: CompanyWeb/2.4 \r\nDate: Fri, 18 Dec "
+ },
+ {
+  "area": "gateway",
+  "check": "the gateway answers with a status line",
+  "ok": true,
+  "seen": "HTTP/1.1 200 OK\r\nServer: CompanyWeb/2.4 "
+ },
+ {
+  "area": "gateway",
+  "check": "a folded header line does not crash the gateway",
+  "ok": true,
+  "seen": "HTTP/1.1 200 OK\r\nServer: CompanyWeb/2.4 "
+ }
+]

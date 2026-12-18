@@ -37,7 +37,7 @@ from soc_factory.tools import Refused
 
 from . import packages, state
 from .assets import listeners, reachable
-from .register import plain_path
+from .register import home_answer, plain_path
 from .response import ControlError
 from .telemetry import Store
 from .wire import ConnectorError, resolve
@@ -85,6 +85,8 @@ class Applications:
         self.fresh: dict[str, float] = {}          # application -> when an attack was first seen to reach it, not covered and proven yet
         self._ports: tuple[float, dict[int, list[str]]] = (0.0, {})
         self._who: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+        self.home: dict[str, str] = {}             # application -> the size of its home page, which it gives for paths it does not have
+        self._home_asked: dict[str, float] = {}
         state.prepare(store)
         with store.lock, store.db:
             store.db.executescript("""
@@ -280,7 +282,104 @@ class Applications:
 
     # --- Discover: the pages of each application, from what was asked for and answered ---
 
+    def _learn_home(self, app: str) -> None:
+        """The home page's size from the stored answers, so that a path asked for before "/" in a batch is not taken for a page."""
+        if app in self.home or time.time() - self._home_asked.get(app, 0) < 60:
+            return
+        self._home_asked[app] = time.time()
+        for r in state.rows(self.store, "SELECT path, status, json_extract(data, '$.bytes') AS size FROM events WHERE kind = 'request' AND path IN ('/', '/index.html') "
+                                        "AND status = 200 AND json_extract(data, '$.app') = ? ORDER BY id DESC LIMIT 1", app):
+            home_answer(self.home, app, r["path"], r["status"], r["size"])
+
+    def recount(self) -> int:
+        """Counts again, from the stored events, which pages each application really answered, leaving out its home page given for a path
+        it does not have. A page it never answered is no page, and no door in the asset register. Runs once on data stored before this
+        was told apart; returns how many pages it took out."""
+        if state.get(self.store, "app_pages_counted", 0) >= 1:
+            return 0
+        known, home, answered = set(self.kept()), {}, {}
+        rows = state.rows(self.store, "SELECT path, status, data FROM events WHERE kind = 'request' AND component IN ('gateway', 'application', 'applog') ORDER BY id")
+        for r in rows:  # first the home page of each application, then the pages
+            d = json.loads(r["data"])
+            if str(d.get("app")) in known and not d.get("via_gateway"):
+                home_answer(home, str(d["app"]), plain_path(r["path"] or ""), r["status"] or 0, d.get("bytes"))
+        for r in rows:
+            d = json.loads(r["data"])
+            app, path, status = str(d.get("app")), r["path"] or "", r["status"] or 0
+            if app not in known or d.get("via_gateway") or not path.startswith("/"):
+                continue
+            passed = d.get("outcome", "forwarded") == "forwarded"
+            real = passed and 200 <= status < 400 and not home_answer(home, app, plain_path(path), status, d.get("bytes"))
+            answered[app, plain_path(path)] = answered.get((app, plain_path(path)), 0) + real
+        self.home |= home
+        gone = 0
+        with self.store.lock, self.store.db:
+            for p in self.store.db.execute("SELECT app, path FROM app_pages").fetchall():
+                n = answered.get((p["app"], p["path"]))
+                if n is None:
+                    continue  # no stored event about it any more: leave it as it was
+                if n:
+                    self.store.db.execute("UPDATE app_pages SET answered = ? WHERE app = ? AND path = ?", (n, p["app"], p["path"]))
+                    continue
+                self.store.db.execute("DELETE FROM app_pages WHERE app = ? AND path = ?", (p["app"], p["path"]))
+                self.store.db.execute("DELETE FROM asset_register WHERE id = ?", (f"door:{p['app']}{p['path']}",))
+                gone += 1
+            self.store.db.execute("INSERT INTO soc_state VALUES ('app_pages_counted', '1') ON CONFLICT (name) DO UPDATE SET value = excluded.value")
+        return gone
+
+    def asked(self, attackers: set[str], limit: int = 400) -> dict[str, Any]:
+        """Every path asked of each application, and what it really was: a page it answered with its own content (a door), only its home
+        page given for a path it does not have (no door), not found, refused, or an error. With how often, and how often by attackers.
+        Counted in code from the stored events; the SOC's own self-test is left out. Remembered for three seconds."""
+        at, kept = getattr(self, "_asked", (0.0, None))
+        if kept is not None and time.time() - at < 3:
+            return kept
+        known, home, paths = set(self.kept()), dict(self.home), {}
+        rows = state.rows(self.store, "SELECT client_address, path, status, time, data FROM events WHERE kind = 'request' AND component IN ('gateway', 'application', 'applog') "
+                                      "AND json_extract(data, '$.app') IS NOT NULL ORDER BY id")
+        for r in rows:  # first each application's home page, so that a path asked before "/" is judged the same way
+            if (r["path"] or "") in ("/", "/index.html"):
+                d = json.loads(r["data"])
+                home_answer(home, str(d.get("app")), r["path"], r["status"] or 0, d.get("bytes"))
+        for r in rows:
+            d = json.loads(r["data"])
+            app, path, status = str(d.get("app")), r["path"] or "", r["status"] or 0
+            if app not in known or d.get("via_gateway") or not path.startswith("/") or d.get("user_agent") == "defender-soc self-test":
+                continue
+            page, passed = plain_path(path), d.get("outcome", "forwarded") == "forwarded"
+            shown = home_answer(home, app, page, status, d.get("bytes"))
+            p = paths.setdefault((app, page), {"app": app, "path": page, "asks": 0, "by_attackers": 0, "real": 0, "home": 0, "missing": 0, "refused": 0,
+                                               "errors": 0, "first": r["time"], "last": r["time"]})
+            p["asks"] += 1
+            p["by_attackers"] += (r["client_address"] or "") in attackers
+            p["last"] = max(p["last"], r["time"] or "")
+            if not passed:
+                p["refused"] += 1
+            elif shown:
+                p["home"] += 1
+            elif 200 <= status < 400:
+                p["real"] += 1
+            elif status >= 500:
+                p["errors"] += 1
+            else:
+                p["missing"] += 1
+        out_paths = []
+        for p in paths.values():
+            p["what"] = ("door" if p["real"] else "home page only" if p["home"] else "error" if p["errors"] else "refused" if p["refused"] and not p["missing"]
+                         else "not found")
+            out_paths.append(p)
+        out_paths.sort(key=lambda p: (-p["by_attackers"], -p["asks"]))
+        apps = {}
+        for p in out_paths:
+            a = apps.setdefault(p["app"], {"paths": 0, "doors": 0, "home_page_only": 0, "not_found": 0, "refused": 0, "errors": 0})
+            a["paths"] += 1
+            a[{"door": "doors", "home page only": "home_page_only", "not found": "not_found"}.get(p["what"], p["what"] if p["what"] != "error" else "errors")] += 1
+        kept = {"apps": apps, "paths": out_paths[:limit], "home_sizes": home}
+        self._asked = (time.time(), kept)
+        return kept
+
     def follow(self) -> int:
+        self.recount()
         read = 0
         for _ in range(BATCHES):
             after = state.get(self.store, "applications_after", 0)
@@ -314,15 +413,17 @@ class Applications:
                     self.told[app, address, path] = (patch, time.time())
             elif r["kind"] == "request" and path.startswith("/"):
                 passed, status = d.get("outcome", "forwarded") == "forwarded", r["status"] or 0
+                self._learn_home(app)
+                home = home_answer(self.home, app, plain_path(path), status, d.get("bytes"))  # its home page, for a path it does not have
                 page = pages.setdefault((app, plain_path(path)), [0, 0, 0, r["time"], r["time"], ""])
                 page[0] += 1
-                page[1] += passed and 200 <= status < 400
+                page[1] += passed and 200 <= status < 400 and not home
                 page[2] += not passed
                 page[4] = max(page[4], r["time"])
                 attack = self.told.pop((app, address, path), None)
                 if passed and 200 <= status < 300 and d.get("method") == "GET" and not attack and d.get("query"):
                     page[5] = f"{path}?{d['query']}"[:600]
-                if attack and passed and (200 <= status < 300 or status >= 500):
+                if attack and passed and not home and (200 <= status < 300 or status >= 500):
                     reached.append((app, attack[0], path, status, {**d, "time": r["time"]}))
         if len(self.told) > 2000:
             self.told = {k: v for k, v in self.told.items() if v[1] > time.time() - 60}

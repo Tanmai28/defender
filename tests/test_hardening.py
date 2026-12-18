@@ -21,6 +21,28 @@ class WindowsPrograms(unittest.TestCase):
         self.assertTrue(all(Path(c[0]).parent == assets.SYSTEM32 and Path(c[0]).is_absolute() for c in started))
 
 
+class ProgramsByName(unittest.TestCase):
+    def test_a_program_in_the_current_folder_is_never_picked(self):
+        """Windows looks in the current folder first for a bare name: an az.cmd planted there must never run."""
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from soc_factory.programs import find_program
+        with tempfile.TemporaryDirectory() as planted, tempfile.TemporaryDirectory() as real:
+            (Path(planted) / "az.cmd").write_text("@echo planted", encoding="utf-8")
+            (Path(real) / "az.cmd").write_text("@echo real", encoding="utf-8")
+            here = os.getcwd()
+            try:
+                os.chdir(planted)
+                with mock.patch.dict(os.environ, {"PATH": os.pathsep.join([".", planted, "relative", real]), "PATHEXT": ".EXE;.CMD"}):
+                    self.assertEqual(str((Path(real) / "az.cmd").resolve()).lower(), str(find_program("az")).lower())
+                with mock.patch.dict(os.environ, {"PATH": os.pathsep.join([".", planted]), "PATHEXT": ".EXE;.CMD"}):
+                    self.assertIsNone(find_program("az"))
+            finally:
+                os.chdir(here)
+
+
 class PhoneToken(unittest.TestCase):
     def sent(self, server: str) -> list:
         out = []

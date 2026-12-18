@@ -39,7 +39,7 @@ function Checks({ checks, act }) {
 }
 
 function One({ name, close }) {
-  const [e, error] = useLive(`entities/one?name=${encodeURIComponent(name)}`, 4000)
+  const [e, error] = useLive(`entities/one?name=${encodeURIComponent(name)}`, 2000)
   if (error) return <section className="card"><p role="alert">{error}</p><button className="link" onClick={close}>Close</button></section>
   if (!e) return null
   const account = e.type === 'account'
@@ -80,7 +80,7 @@ function One({ name, close }) {
 }
 
 export function Entities() {
-  const [data, error, reload] = useLive('entities', 3000)
+  const [data, error, reload] = useLive('entities', 1500)
   const [message, act] = useAct(reload)
   const [name, setName] = useState(null)
   const [only, setOnly] = useState('risky')

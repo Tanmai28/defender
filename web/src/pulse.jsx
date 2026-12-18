@@ -1,15 +1,21 @@
-// The live pulse of the SOC: one small request every two seconds that feeds the strip on every page and the Command Center.
+// The live pulse of the SOC: one small request every second that feeds the strip on every page and the Command Center.
 // Everything shown comes from /api/pulse, which reads the SOC's own database. Event content is untrusted and is shown as text only.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Icon } from './icons.jsx'
 import { api } from './store.js'
 
 let latest = null
 const listeners = new Set()
 let timer = null
-const poll = () => api('pulse').then((p) => { latest = p; listeners.forEach((tell) => tell()) }, () => {})
+let asking = false
+const poll = () => {
+  if (asking || document.hidden) return
+  asking = true
+  api('pulse').then((p) => { latest = p; listeners.forEach((tell) => tell()) }, () => {}).finally(() => { asking = false })
+}
 const subscribe = (tell) => {
   listeners.add(tell)
-  if (!timer) { poll(); timer = setInterval(poll, 2000) }
+  if (!timer) { poll(); timer = setInterval(poll, 1000) }
   return () => {
     listeners.delete(tell)
     if (!listeners.size) { clearInterval(timer); timer = null }
@@ -41,6 +47,31 @@ export function Count({ value }) {
   return <>{value == null ? '–' : shown.toLocaleString('en-US')}</>
 }
 
+// Practice data on a person's click: the practice customers and attackers start only when this button is pressed (soc_app/practice.py).
+export function PracticeSwitch() {
+  const p = usePulse()
+  const [message, setMessage] = useState('')
+  const s = p?.practice
+  if (!s?.available) return null
+  const send = (what) => {
+    if (what === 'start' && !window.confirm('Start the practice data? 20 practice customers and the practice attackers begin sending requests through the gateway, and the SOC defends against them. Their events are practice, not real.')) return
+    setMessage(what === 'start' ? 'Starting...' : 'Stopping...')
+    api(`practice/${what}`, {}).then(() => setMessage(what === 'start' ? 'Practice data is flowing in.' : 'Practice data stopped. What came in stays; Start from scratch removes it.'), (e) => setMessage(e.message))
+  }
+  return (
+    <section className="card">
+      <div className="card-head"><h2><Icon name="power" />Practice data</h2>
+        <small>{s.running ? `running since ${new Date(s.since * 1000).toLocaleTimeString()}: ${s.parts.join(' and ')}` : 'off: nothing synthetic is generated'}</small></div>
+      <p>Off by default: the SOC shows only real data. Turn it on for the practice customers and attackers; turn it off to end them.</p>
+      <div className="controls">
+        <label className="option"><input type="checkbox" checked={s.running} onChange={(e) => send(e.target.checked ? 'start' : 'stop')} />
+          Practice (synthetic) data {s.running ? 'on' : 'off'}</label>
+        {message && <small role="status">{message}</small>}
+      </div>
+    </section>
+  )
+}
+
 export function ThreatStrip() {
   const p = usePulse()
   if (!p) return <div className="strip" aria-hidden="true" />
@@ -49,7 +80,7 @@ export function ThreatStrip() {
   const asks = (p.waiting ?? 0) + (p.checks_waiting ?? 0)
   const v = p.verdicts ?? {}
   const cells = [
-    ['Events', p.events, ''], ['Per minute', p.last_minute, ''], ['Real attacks', v.real ?? 0, v.real ? 'hot' : ''], ['Not clear', v.unsure ?? 0, ''],
+    [p.shown_app ? `Events of ${p.shown_app}` : p.real_only ? 'Application events' : 'Events', p.events, ''], ['Per minute', p.last_minute, ''], ['Real attacks', v.real ?? 0, v.real ? 'hot' : ''], ['Not clear', v.unsure ?? 0, ''],
     ['False alarms', v.false_alarm ?? 0, ''], ['Campaigns', p.campaigns?.length, ''], ['Blocked', p.blocked, ''], ['Waiting for you', asks, asks ? 'ask' : ''],
   ]
   return (

@@ -1,6 +1,6 @@
 # What is pending
 
-Written on 2026-12-17, when the user asked for everything still open to be put in one place. It covers the work that was stopped
+Written on 2026-12-17, when the user asked for everything still open to be put in one place, and brought up to date on 2026-12-18. It covers the work that was stopped
 part-way that day, what waits for a person, and the older open items from `AGENTS.md`, `PLAN.md` and `FIXES.md`.
 
 When an item is done, take it out of here and record the change in `CHANGELOG.md`. An item is done only when it is built, tested
@@ -12,11 +12,12 @@ The order is a suggestion. "Needs" says what has to come from a person first; th
 
 | # | Step | Why | Needs |
 |---|---|---|---|
-| 1 | Approve the response plan and watch one attack handled to the end: shielded, closed, proven | Until then the SOC finds and judges, but blocks and patches nothing | A person's approval (item 1) |
+| 0 | Add application 2, `https://ctem-devsecops-demo-platform.onrender.com`, and application 3, `https://ommkar.in`, on the Applications page (application 1, Juice Shop, is done: see below) | Only what goes through an application's guarded address is seen | A person adds each and confirms it is theirs |
+| 0a | Before the demo: start Juice Shop on port 3001 (`$env:PORT=3001; node build/app` in its folder), then the SOC with `--listen` on this VM's address; check port 3000 answers | Juice Shop's process ended by itself on 2026-12-18 at about 08:40 UTC (exit code 127, cause not found), after the SOC was stopped on the user's word | Nobody: a start |
+| 0b | A dynamic scan with Nuclei or ZAP as well, on a copy with its own ports | The SOC's own dynamic scan (`security/dast.py`, 133 checks) passes; an outside scanner would add its templates | A yes to download one |
+| 1 | Watch one AI agent's action refused by a guardrail on the live application (a made-up target, or outside the plan) | Autonomous mode's agent guardrails are tested, not yet seen live | A live AI case (item 4) |
 | 2 | Auto patching of packages: when Trivy names a vulnerable one, prepare the fixed version on a separate copy, run all the tests there, and put it on the Response page for a person to accept | Today a vulnerable package is only shown | A yes to build it |
 | 3 | Decide about the two doors the register found, then close or keep them | Customer records can be asked for from outside, and uploaded documents open without a sign-in | Two decisions (item 2) |
-| 0 | Protect the local Juice Shop: add it on the Applications page and start with `--real-only` | The user wants data from it instead of the practice traffic; the old data is archived | Its port or path, from the user |
-| 0b | A dynamic scan (DAST) with Nuclei, on a copy with its own ports | The code scans are done (`SECURITY_REVIEW.md`); the running application was not scanned from outside | A yes to download Nuclei 3.11.1 |
 | 4 | One live run with the AI models: a case to its end, a new agent, a new rule | The agents have not been seen finishing a case. The Vertex models are set in `.env` and answered on 2026-12-18 | A yes, as it costs money (item 3) |
 | 5 | Read the assets of the Google Cloud project, read-only | The register knows this computer only: no cloud account, no other server or laptop | The project owner's yes (item 4) |
 | 6 | Connect one real security tool and test it | No connector has run against a real product | An account and key for one tool (section 2) |
@@ -30,8 +31,10 @@ Windows themselves; try the Trivy set-up of `ASSETS.md` on a second computer.
 
 Nobody but a person can do these.
 
-1. **Approve the response plan** on the Response page. It was approved at 05:21 UTC on 2026-12-17 and the plan changed later that day
-   (the decoy step, and patches for applications), which ends an approval. Until it is approved again the SOC detects and judges but changes nothing by itself.
+1. **The response plan is no longer waiting:** since 2026-12-18 the SOC runs in autonomous mode (the user's choice), so the plan is in
+   force without a person. A person can turn that off on the Response page. **Mark eight alerts as false alarms** on the Signals page:
+   they name this computer and came from the SOC's own self-test (an AI assistant was refused when it tried; that word is a person's).
+   **Windows firewall:** an administrator must let the guarded port (3000) in, for attackers on other machines.
    **For the hosted applications:** give the address (or port, or folder, or log) of each of the three on the Applications page, and tell the attackers to use the guarded addresses. **For the vendors:** say whether there is a CrowdStrike or
    Palo Alto account or MCP address; without one, `python -m infra.practice_mcp` shows the flow with invented alerts.
 2. **Two doors the asset register found** (Assets page): should the gateway pass `/records-api` on from outside at all, and should uploaded documents
@@ -99,5 +102,8 @@ From `AGENTS.md` (Current state) and `PLAN.md`:
 
 ## 6. Where things stand on this machine
 
-- Git: branch `main`. GitHub had everything up to `dd67b73` on 2026-12-17. Commits made after that wait here for the user's word to push.
+- Git: branch `main`. GitHub had everything up to `dd67b73` on 2026-12-17. Commit `24d74c7` and the work of 2026-12-18 (not yet
+  committed: autonomous mode, the guardrails, the security scans, the Juice Shop fixes, the README) wait for the user's word.
+- Juice Shop: its source folder is in the user's Downloads folder; it runs on port 3001, guarded by the SOC on 3000.
+- Optional tools in `tools/` (never committed): Trivy, the Azure CLI, and the scanners' own environment `tools/sast/`.
 - Tools unzipped in the user's profile, not on PATH: Node.js 24 and portable Git. `AGENTS.md` says where.

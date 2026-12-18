@@ -51,6 +51,32 @@ class Whole(Responding):
             self.assertEqual(self.call("GET", path, cookie="")[0], 401, path)
         self.assertTrue(all(self.call("GET", "/api/overview")[1]["parts"].values()))
 
+    def test_the_executive_glance_counts_senders_nobody_has_identified(self):
+        """A sender in no alert judged real who never signed in is unidentified: neither an attacker nor a user."""
+        self.store.add([{"uid": f"g{i}", "time": "17/Dec/2026:10:00:00 +0530", "component": "applog", "kind": "request", "app": "shop", "path": "/x",
+                         "status": 200, "client_ip": f"{ATTACKER}:999"} for i in range(3)])
+        g = self.call("GET", "/api/glance")[1]
+        self.assertGreaterEqual(g["requests"], 3)
+        self.assertEqual(0, g["attack_requests"])
+        self.assertGreaterEqual(g["senders"]["unidentified"], 1)
+        self.assertEqual(g["senders"]["all"], g["senders"]["attackers"] + g["senders"]["visitors"] + g["senders"]["unidentified"])
+        self.assertEqual({"all", "real", "false", "unsure"}, set(g["alerts"]))
+        self.assertEqual({"Detect", "Judge", "Respond", "Fix", "Prove", "Person"}, set(g["story"]["counts"]))  # the response, step by step
+        self.assertIn("asked", self.call("GET", "/api/register")[1])
+
+    def test_a_browser_visit_from_an_attacker_s_address_is_not_an_attack_request(self):
+        """Each request is judged on its own: an attack tool's requests count, a browser opening pages from the same address does not."""
+        from unittest import mock
+        one = lambda uid, agent, path="/": {"uid": uid, "time": "17/Dec/2026:10:00:00 +0530", "component": "applog", "kind": "request", "app": "shop",  # noqa: E731
+                                            "path": path, "status": 200, "method": "GET", "user_agent": agent, "client_ip": f"{ATTACKER}:999"}
+        self.store.add([one("b1", "Mozilla/5.0 (Windows NT 10.0) Edg/159.0", "/socket.io/"), one("b2", "Mozilla/5.0 (Windows NT 10.0) Edg/159.0"),
+                        one("t1", "soc-attack-lab/agent", "/rest/products/search")])
+        with mock.patch.object(self.app.telemetry.register, "senders", return_value={"attack": {ATTACKER}, "visitors": set()}):
+            g = self.call("GET", "/api/glance")[1]
+        self.assertEqual(1, g["attack_requests"])
+        self.assertEqual(3, g["requests"])
+        self.assertEqual(1, g["senders"]["attackers"])
+
     def test_the_data_page_the_cost_page_and_the_applications_page(self):
         self.store.add([{"uid": "a", "time": "17/Dec/2026:10:00:00 +0530", "component": "applog", "kind": "request", "app": "shop", "client_ip": f"{ATTACKER}:999"}] * 2)
         shown = self.call("GET", "/api/pipeline")[1]

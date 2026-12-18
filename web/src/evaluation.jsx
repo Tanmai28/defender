@@ -213,7 +213,7 @@ function Ready({ r }) {
 }
 
 export function Evaluation() {
-  const [data, error, reload] = useLive('evaluation', 4000)
+  const [data, error, reload] = useLive('evaluation', 2000)
   const [message, act, tell] = useAct(reload)
   if (error) return <p role="alert">{error}</p>
   if (!data) return <p role="status">Loading...</p>

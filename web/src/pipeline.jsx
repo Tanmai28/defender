@@ -4,11 +4,12 @@ import { useEffect, useState } from 'react'
 import { Icon } from './icons.jsx'
 import { api } from './store.js'
 import { day, Empty, Meter, num, Off, pct, span, useAct, useLive } from './ui.jsx'
+import { PracticeSwitch } from './pulse.jsx'
 
 const STEPS = [['names', 'Renamed'], ['time', 'Time fixed'], ['values', 'Repaired'], ['noise', 'Noise'], ['repeated', 'Repeats'], ['invalid', 'Invalid'], ['kept', 'Stored']]
 
 export function Pipeline() {
-  const [data, error, reload] = useLive('pipeline', 4000)
+  const [data, error, reload] = useLive('pipeline', 1500)
   const [picked, setPicked] = useState('')
   if (error) return <p role="alert">{error}</p>
   if (!data) return <p role="status">Loading...</p>
@@ -46,7 +47,36 @@ export function Pipeline() {
         <p className="note">Renamed: the source's field names became this SOC's. Noise: pictures and styles served as usual. Repeats: the same event sent again. Quality is 100 when nothing had to be repaired or refused. A refused event counts in full, a converted time half, another repaired value a quarter.</p>
       </section>
       {picked && <Profile key={picked} source={picked} close={() => setPicked('')} />}
+      <PracticeSwitch />
+      <Scratch />
     </>
+  )
+}
+
+/** Start from scratch: a person removes all the data for a demo that begins empty (soc_app/fresh.py). The SOC starts again by itself. */
+function Scratch() {
+  const [state, setState] = useState('')
+  const clear = () => {
+    const word = window.prompt('All events, alerts, attacks, cases and findings are moved out of the SOC into runs/archive, and the SOC starts again empty. '
+      + 'The applications you added stay, and you stay signed in. The response plan must be approved again.\n\nType CLEAR to go on.')
+    if (word === null) return
+    setState('Asking...')
+    api('data/clear', { word }).then((r) => {
+      setState(`Starting again with empty data${r.applications.length ? `, and ${r.applications.join(', ')} guarded again` : ''}. This page comes back by itself.`)
+      const back = () => fetch('/api/pulse', { credentials: 'same-origin' }).then((x) => x.ok ? window.location.reload() : setTimeout(back, 2000), () => setTimeout(back, 2000))
+      setTimeout(back, 8000)
+    }, (e) => setState(e.message))
+  }
+  return (
+    <section className="card">
+      <div className="card-head"><h2><Icon name="power" />Start from scratch</h2><small>for a demo that begins with an empty SOC</small></div>
+      <p>Removes every event, alert, attack, case and finding, so you can watch the data flow in from the start. Nothing is deleted: it is moved to
+        <span className="mono"> runs/archive</span>. The applications you added are guarded again at once.</p>
+      <div className="controls">
+        <button className="quiet" onClick={clear} disabled={state.startsWith('Starting')}>Remove all data</button>
+        {state && <small role="status">{state}</small>}
+      </div>
+    </section>
   )
 }
 

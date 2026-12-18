@@ -2,6 +2,10 @@
 # 2026-12-17: Windows, Linux and macOS, Python 3.10 and newer). Installed with --require-hashes, so a file that differs is refused,
 # and soc_app/supplychain.py checks afterwards that nothing was changed. What the project itself asks for is in requirements.in.
 # To change a version: change it here with its hashes, from https://pypi.org/pypi/NAME/VERSION/json, and install again.
+# Checked on 2026-12-18 against the installed environment (Python 3.12.8): every package here is installed at this version, and nothing
+# else is. exceptiongroup and the numpy 2.2 line apply only to older Python. Not Python packages, so not here: Node.js 24 (only to
+# rebuild web/dist), and the optional Trivy, Azure CLI and Docker (README.md, section 2). The security scanners (Bandit, Semgrep) run
+# from their own environment in tools/sast/, never this one.
 annotated-types==0.8.0 \
     --hash=sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0
 anthropic==2.22.0 \

@@ -24,35 +24,39 @@ underneath all phases.
 ## Who decides what
 
 Code decides blocking, verdicts, scores, predictions and every safety limit. AI agents investigate, explain, choose the next
-agent, and write new agents and rules. A person approves the response plan, and whatever is outside it.
+agent, and write new agents and rules. A person approves the response plan, and whatever is outside it, unless autonomous mode is
+on (the user's choice on 2026-12-18, see Safety rules).
 
 ## Commands
 
 Use the project's virtual environment, in PowerShell from the project root:
 
 ```powershell
-python run.py                                           # the SOC (port 8000) and the infrastructure it protects (gateway 8100)
+python run.py                                           # the SOC (port 8000) and the infrastructure it protects (gateway 8100); no practice data until a person presses Start practice data
+python run.py --practice                                # the practice customers and attackers at once, as before
 python run.py --build                                   # build web/src first, after changing it (needs Node.js)
 python run.py --no-infra                                # the SOC only
 python run.py --no-attacks                              # no practice attackers: for a round the teammate's attacker plays
 python run.py --real-only                               # for real applications: no practice traffic, own data in runs/live
+# run.py is a launcher: when a person removes all data (Data Pipeline, Start from scratch) it starts the SOC again, empty
 python run.py --listen 10.0.0.5                         # the gateway and decoys also listen there, for an attacker on another machine
 .\.venv\Scripts\python.exe -m infra --reset             # the infrastructure only, put back as before any attack
-.\.venv\Scripts\python.exe -m unittest discover tests   # no AI, no phone; starts the real infrastructure on free ports; about 16 minutes in one go
+.\.venv\Scripts\python.exe -m unittest discover tests   # no AI, no phone; starts the real infrastructure on free ports; about 30 minutes in one go
 .\.venv\Scripts\python.exe -m soc_factory validate      # check agents/ against the charter
 .\.venv\Scripts\python.exe -m soc_factory check         # calls the AI provider: one small request per model
 .\.venv\Scripts\python.exe -m soc_factory build         # calls the AI provider, many requests: the factory creates a whole team
 docker compose -f infra/wazuh/docker-compose.yml up -d  # the Wazuh manager (open-source SIEM); optional
 ```
 
-After any change, run the tests and `validate`. The whole suite takes about 7 minutes when three parts run at the same time (this
-machine has four cores): `tests.test_brain`; `tests.test_infra tests.test_response tests.test_real`; and the rest, each with
+After any change, run the tests and `validate`. The whole suite (about 450 tests) takes about 20 minutes when three parts run at the
+same time (this machine has four cores; the third part is the longest): `tests.test_brain`; `tests.test_infra tests.test_response tests.test_real`; and the rest, each with
 `python -m unittest <modules>`. Run long test runs in the background, and do not change files the tests load
 (rules, the charter, agents) while one is running.
 
 Ask the user before anything that calls the AI provider (`check`, `build`, opening a case, filling a gap, turning on automatic
 cases or the Supervisor): the user asked for the key to be used only when needed. Ask before `notify` too: it messages a phone.
-Never approve the response plan or a waiting request on the user's running application: that yes is a person's. To test automatic
+Never approve the response plan or a waiting request on the user's running application yourself: that yes is a person's (autonomous mode, which
+the user chose, is the code's, not yours). To test automatic
 response, write a test; tests start their own infrastructure.
 
 ## Keep a record of every change
@@ -68,6 +72,7 @@ repository that must never be committed to.
 
 | File | Purpose |
 |---|---|
+| `README.md` | For someone new: what the application is, install, run, protect a real application, autonomous mode and its guardrails, the pages, practice data, troubleshooting. Keep it true when behavior changes |
 | `SOC_DEFINITION.md` | What a SOC is, for people |
 | `charter.yaml` | The same definition for the factory: phases, capabilities, allowed tools, separated duties |
 | `PLAN.md` | The agreed plan, its phases and what is done |
@@ -108,7 +113,7 @@ repository that must never be committed to.
 | `soc_app/response.py` | The real response tools, the plan check, requests for a person, the record, repair checks, the stop switch, change limit and undo |
 | `soc_app/defense.py` | The defense for each kind of attack, worked out in code, including the virtual patch before the real fix |
 | `soc_app/assets.py` | Asset discovery: declared systems, listening ports, Portal accounts and sensors, swept every 20 s; DET-102 and DET-103 for what appears |
-| `soc_app/register.py` | The asset register: what attackers, visitors, the SOC's own check, the sweep and the company's list each show, confirmed by the applications, with what is missing. `involved` says which assets an attack went to, by their id |
+| `soc_app/register.py` | The asset register, swept every 5 s: what attackers, visitors, the SOC's own check, the sweep and the company's list each show, confirmed by the applications, with what is missing. `involved` says which assets an attack went to, by their id |
 | `soc_app/vulnscan.py` | Known vulnerabilities: runs Trivy (`tools/trivy/`, never committed) on the package lists for the asset register. Off unless `run.py` turns it on, so no test runs it |
 | `soc_app/patching.py` | Patching before the attack: the Portal's self-test and secret scan every 30 s, patches through the plan, proof, DET-107 |
 | `soc_app/recovery.py` | The recovery clock: from the first suspicious event to contained, covered and every repair proven, within `recover_within_minutes`, and then nothing getting through for `SETTLE` seconds. An attack that comes back is opened again |
@@ -139,6 +144,9 @@ repository that must never be committed to.
 | `soc_factory/routing.py` | Which model for which weight of work, and the prices |
 | `soc_app/economy.py` | What the AI cost, the daily limit, and what a volume of data would cost |
 | `soc_app/learning.py` | Reviews every finished attack in code and proposes lessons; a person's yes writes them to `lessons`, which agents read |
+| `soc_app/azurelogs.py` | An Azure Log Analytics workspace's App Service request logs and activity log, read only, on a person's toggle (Applications page); the token from the Azure CLI, in memory only |
+| `soc_app/practice.py` | The practice customers and attackers, started and stopped only by a person's click (Command Center, Data Pipeline), never with `--real-only` |
+| `soc_app/fresh.py` | Start from scratch: a person removes all the data (Data Pipeline page); it is moved to `runs/archive`, and `run.py`'s launcher starts the SOC again, empty |
 | `soc_app/restart.py` | Restarts the whole organization: close, sign-ins, data, applications, then a person opens what was proven |
 | `web/src/after.jsx` | The pages What We Learned and Restart |
 | `tests/test_whole.py` | The SOC put together as `run.py` does it, asked for every page. The other tests build only the parts they need |
@@ -158,7 +166,9 @@ repository that must never be committed to.
 | `web/src/simulation.jsx` | The Defense Simulation page: a scripted scenario of 320 attacker agents, played in 110 seconds in the browser only and labelled a simulation. It reads nothing from the API and sends nothing |
 | `tests/` | Each test starts its own infrastructure in a temporary folder and sends real requests |
 | `CHANGELOG.md` | The record of every change, newest first |
-| `SECURITY_REVIEW.md`, `security/reports/` | The code scans (Bandit, Semgrep, Trivy): what was found, fixed and accepted, and how to run them again |
+| `SECURITY_REVIEW.md`, `security/reports/` | The code scans (Bandit, Semgrep, Trivy) and the dynamic scan: what was found, fixed and accepted, and how to run them again |
+| `security/dast.py` | The dynamic scan (DAST) of the SOC itself: starts its own SOC on free ports and attacks it from outside, 133 checks; also `tests/test_dast.py` |
+| `soc_factory/programs.py` | `find_program`: a program by name from the absolute PATH folders only, never the current folder |
 
 ## Safety rules
 
@@ -166,8 +176,10 @@ These are the point of the design. Do not weaken one to make a test or a run pas
 
 - Safety limits live in code, never only in a prompt, because prompts are generated.
 - Every tool that changes a real system sets `needs_approval=True` in `tools.py`. Only an explicit yes from a person counts as
-  approval: to the response plan, or to one request.
-- Responses run by themselves only inside `soc_app/response_plan.yaml`, which a person approves on the Response page; code checks
+  approval: to the response plan, or to one request. The one exception is autonomous mode (below), which the user chose, and
+  which never covers what `Responder.only_a_person` keeps for a person.
+- Responses run by themselves only inside `soc_app/response_plan.yaml`, which a person approves on the Response page (or which is in
+  force by itself in autonomous mode); code checks
   every action against it, and a changed plan needs a new approval. Whatever the plan says, a person is asked for: isolating or
   reconnecting the Records/Payments API, lifting a block, a repair that failed its check three times, new detection rules and
   lessons, anything while the stop switch is on, anything past 40 automatic changes in ten minutes, and blocking the address of an
@@ -176,6 +188,15 @@ These are the point of the design. Do not weaken one to make a test or a run pas
   the Response page). Its limits are in `infra/shield.py`: it never holds an established customer, holds at most 30 senders in
   ten minutes, and a hold ends after 15 minutes. The stop switch puts it back to watching, and a gateway whose stop mode no
   person chose in the SOC's record is set back to watching (`tell_shield`). It never reads a password. Do not loosen these.
+- Autonomous mode: the user chose on 2026-12-18 that the SOC acts without a person (`Responder.autonomous`, on by default from `run.py`,
+  a person turns it off on the Response page; withdrawing the plan turns it off too). The plan then counts as approved, the self-scan
+  patches by itself, and what the SOC's own code proposed outside the plan goes ahead after 5 s (`fallback.AUTONOMOUS_AFTER`). It never
+  loosens `Responder.only_a_person`, the plan's `never` list, the change limit (which counts these changes too) or the stop switch.
+  AI agents get no more: in autonomous mode an agent's action outside the plan is refused, not asked; every agent's action must name
+  a target, weakness, item or path that the case's alert or a tool result already holds (`RealEnvironment.ungrounded`); and at most
+  `MAX_AGENT_CHANGES` per case. New detection rules and lessons still go to a person. Do not widen it.
+- When nobody answers: the user chose on 2026-12-18, for a live demo, that a person may let what the SOC proposed run after 30 s without an answer
+  (`Fallback.go_ahead`, the Response page, off by default). It never loosens `Responder.only_a_person` or the plan's `never` list. Do not widen it.
 - Only alerts the Verifier rates real set off the playbook. Hardening in advance changes the application for everyone, so it
   runs only for a campaign rated real and still active. The one exception, chosen by the user on 2026-12-17: patching before the
   attack (`soc_app/patching.py`, `patch_before_attack` in the plan) closes the Portal's open weak points and quarantines exposed
@@ -206,6 +227,8 @@ These are the point of the design. Do not weaken one to make a test or a run pas
 - An application is added only by a person who confirms it is theirs. The self-test only reads; it never tries a sign-in or an upload. The deeper test, the check of an owner's repair and the question to OSV need a person's click.
   A repair counts as proven only when the same harmless question showed the weakness before and no longer does; on a person's word alone the gateway's cover stays.
 - A specialist that an agent creates in a case (`create_specialist`) has only reading tools, its creator's, of one capability; at most three levels and six in a case. Do not widen that.
+- "Start from scratch" (`soc_app/fresh.py`) needs a person's typed CLEAR, moves the data and never deletes it, and carries over no approval. Its handover in
+  `local/handover.json` holds the sign-in key and sessions: never print or commit it; it is deleted when read and ignored after two minutes.
 - A restart of the organization (`soc_app/restart.py`) is started and ended only by a person, opens nothing that was not proven, and while it holds, the plan reconnects nothing.
 - A lesson from a review (`soc_app/learning.py`) holds only the SOC's own words and ids, never text a sender chose, and is learned only by a person's yes.
 - The daily limit in dollars is checked before every request (`llm.limits`), and no other model is tried past it. A small model's finding without evidence goes to the main model. What changes a system never runs on a small model.
@@ -396,8 +419,17 @@ SDK and the network replaced.
   Seen on a copy with the practice feeds, except the question and a prediction that came true. Not seen: a real vendor account.
 - Added on 2026-12-18, covered by additions to `tests/test_apps.py`, `test_readiness.py` and `test_connect.py`, and seen in one attack on a test shop: recovery that waits until nothing gets through, predictions for
   hosted applications, the check of an owner's repair, and the ids of the assets in each attack.
-- On 2026-12-18: the code scanned with Bandit, Semgrep and Trivy (`SECURITY_REVIEW.md`), two small fixes; no dynamic scan yet. The practice data was moved to
+- On 2026-12-18: the code scanned with Bandit, Semgrep and Trivy (`SECURITY_REVIEW.md`), two small fixes; later that day a second scan and the first dynamic scan, three more fixes. The practice data was moved to
   an archive in the user's Downloads folder, so `runs/` starts empty. The Vertex models are set in `.env` and answered `check`.
+- Added on 2026-12-18, covered by `tests/test_gaps.py`, `test_apps.py`, `test_whole.py` and `test_dast.py`, and seen on the running
+  application with a real pentester attacking OWASP Juice Shop through the guarded port 3000 (Juice Shop itself on 3001): the pentester
+  was blocked at the gateway automatically; the Command Center's top card (events, attack requests, attackers, visitors, unidentified
+  senders, blocks, the automatic response step by step); "Door or not" on the Assets page; each request judged on its own, so a
+  browser visit is not an attack; this computer never joined to an attacker or blocked without a person; a person's unblock not undone
+  by the same old alert; the 30 s go-ahead; autonomous mode with its agent guardrails (`RealEnvironment.ungrounded`, `MAX_AGENT_CHANGES`);
+  the first dynamic scan (`security/dast.py`, 133 of 133) and its two fixes. Not yet seen live: an AI agent refused by a guardrail.
+- Waiting for a person on 2026-12-18: eight alerts that name this computer, raised by the SOC's own self-test, to be marked false
+  alarms on the Signals page (an AI assistant was refused when it tried: that word is a person's).
 - The demo machine is a Windows VM; `setup.ps1` sets the project up there.
 
 Update this section when it stops being true.

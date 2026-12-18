@@ -203,6 +203,7 @@ class Collector(ThreadingHTTPServer):
 class Delivery(BaseHTTPRequestHandler):
     server: Collector
     protocol_version = "HTTP/1.1"
+    server_version, sys_version = "SOC collector", ""  # no program or version for an attacker to look up
     timeout = 30
 
     def do_POST(self) -> None:
@@ -260,7 +261,7 @@ class Telemetry:
     """The store and everything that works on it, as the SOC application uses them. Each part is optional, so a test can
     run the few it needs."""
 
-    ORDER = ("wazuh", "logs", "detector", "verifier", "behavior", "responder", "predictor", "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer", "feed", "egress", "supplychain",
+    ORDER = ("wazuh", "logs", "azure", "detector", "verifier", "behavior", "responder", "predictor", "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer", "feed", "egress", "supplychain",
              "vulnscan", "connectors", "register", "applications", "learning", "restart", "desk", "supervisor")  # started in this order, stopped in reverse
 
     def __init__(self, store: Store, collector: Collector | None = None, detector: Any = None, responder: Any = None, desk: Any = None,
@@ -276,6 +277,7 @@ class Telemetry:
         self.register, self.vulnscan = more.get("register"), more.get("vulnscan")
         self.logs, self.applications, self.economy = more.get("logs"), more.get("applications"), more.get("economy")
         self.learning, self.restart = more.get("learning"), more.get("restart")
+        self.azure = more.get("azure")  # an Azure workspace's logs, read only when a person turned it on
 
     def start(self) -> None:
         if self.collector:

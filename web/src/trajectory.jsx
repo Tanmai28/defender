@@ -137,7 +137,7 @@ function StepDetail({ graph, campaign, id }) {
 const TYPES = { alert: ['attack', 'Detected'], action: ['protect', 'SOC acted'], prediction: ['predict', 'Predicted'], check: ['user', 'Owner asked'], agent: ['agents', 'Agent'] }
 
 function Timeline({ campaign }) {
-  const [data, error] = useLive(`trajectory/timeline?campaign=${campaign}`, 3000)
+  const [data, error] = useLive(`trajectory/timeline?campaign=${campaign}`, 1500)
   const [show, setShow] = useState('all')
   if (error) return <p role="alert">{error}</p>
   if (!data) return <p className="note">Loading...</p>
@@ -227,7 +227,7 @@ function InThisAttack({ assets: { assets, senders, unknown } }) {
 }
 
 export function Trajectory({ campaign: asked }) {
-  const [data, error] = useLive(asked ? `trajectory?campaign=${asked}` : 'trajectory', 3000)
+  const [data, error] = useLive(asked ? `trajectory?campaign=${asked}` : 'trajectory', 1500)
   const [step, setStep] = useState(null)
   const [saved, setSaved] = useState('')
   if (error) return <p role="alert">{error}</p>

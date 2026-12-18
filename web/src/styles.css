@@ -538,3 +538,13 @@ i.viz-fill-1 { background: var(--viz-1); } i.viz-fill-2 { background: var(--viz-
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .note .mono { overflow-wrap: anywhere; }
+
+.glance { display: grid; gap: 12px; } .glance .card-head small { color: var(--muted); }
+.glance.under-attack { border-left: 4px solid var(--bad); } .glance.under-attack h2 { color: var(--bad); }
+.flow { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.flow li { flex: 1 1 120px; display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.flow b { font: 600 22px/1.2 var(--mono); } .flow small { color: var(--muted); font-size: 12px; }
+.flow li.bad b { color: var(--bad); } .flow li.warn b { color: var(--warn); } .flow li.good b { color: var(--good); }
+.story { box-shadow: none; } .story .mini { max-height: 360px; overflow: auto; }
+.blocked-now { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--bad); border-radius: 8px; }
+.blocked-now b { display: block; color: var(--bad); font-size: 16px; } .blocked-now small { color: var(--muted); } .blocked-now .icon { color: var(--bad); margin-top: 2px; }

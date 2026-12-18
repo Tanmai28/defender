@@ -6,6 +6,10 @@ the infrastructure's controls with the SOC's token. Whether an action runs, is a
 decided here, in code:
 
 - A person's explicit yes on the Response page approves the plan. Actions inside an approved plan then run at once.
+- Autonomous mode (the user's choice on 2026-12-18, on by default in run.py, off on the Response page): the plan counts as approved
+  without a person, the self-scan patches by itself, and what the SOC's own code proposed outside the plan goes ahead after
+  `fallback.AUTONOMOUS_AFTER` seconds. The code rules in `only_a_person`, the plan's `never` list, the change limit and the stop
+  switch still hold; AI agents stay inside the plan and act only on what the case's evidence names (`real.RealEnvironment.approve`).
 - Anything outside the plan, or while the plan is not approved, waits for a person.
 - Some actions always wait for a person (ALWAYS_ASK), and reconnect_host is refused until the repair check passes.
 - The gateway's shield (infra/shield.py) refuses what it recognizes by itself only after a person turned that on here,
@@ -74,6 +78,16 @@ PATCH_MINUTES = 24 * 60  # a virtual patch stands in for a real fix for a day at
 
 class ControlError(Exception):
     """The infrastructure did not do what was asked."""
+
+
+def _own_computer(target: str) -> bool:
+    """Whether a block's target is this computer itself (loopback or one of its network cards)."""
+    from .operations import own_addresses
+    try:
+        found = indicator(target)
+    except Refused:
+        return False
+    return found.startswith("address:") and found.removeprefix("address:") in own_addresses()
 
 
 def stamp(moment: float | None = None) -> str:
@@ -174,8 +188,10 @@ class Plan:
 class Responder:
     """Runs the real tools, under the plan, and keeps the record. Also runs the playbook."""
 
-    def __init__(self, store: Store, controls: Controls, plan: Plan | None = None, detector: Any = None, every: float = 1.0):
+    def __init__(self, store: Store, controls: Controls, plan: Plan | None = None, detector: Any = None, every: float = 1.0,
+                 autonomous: bool = False):
         self.store, self.controls, self.detector, self.every = store, controls, detector, every
+        self.autonomous_default, self.started = autonomous, stamp()  # autonomous mode when no person has chosen otherwise
         self.plan = plan or Plan()
         self.stopped, self.thread, self.errors = threading.Event(), None, 0
         self.verifier: Any = None  # soc_app/verify.py, when it runs: only alerts it rates as real set off the playbook
@@ -223,7 +239,29 @@ class Responder:
         with self.store.lock:
             raw = self._state("plan_approval")
         value = json.loads(raw) if raw else None
-        return value if value and value.get("sha256") == self.plan.sha256 else None
+        if value and value.get("sha256") == self.plan.sha256:
+            return value
+        if auto := self.autonomous():  # the plan file itself still limits every action; only the wait for a person is gone
+            return {"sha256": self.plan.sha256, "approved": auto["since"], "by": "autonomous mode"}
+        return None
+
+    def autonomous(self) -> dict[str, Any] | None:
+        """Autonomous mode, when it is on: {on, since, by}."""
+        with self.store.lock:
+            raw = self._state("autonomous")
+        value = json.loads(raw) if raw else {"on": self.autonomous_default, "since": self.started, "by": "the SOC's setting"}
+        return value if value.get("on") else None
+
+    def set_autonomous(self, on: bool, by: str = "person") -> dict[str, Any]:
+        """A person turns autonomous mode on or off. Off: everything outside an approved plan waits for a person again."""
+        value = {"on": on, "since": stamp(), "by": by}
+        with self.store.lock, self.store.db:
+            self._set_state("autonomous", json.dumps(value))
+        self._record(by, "autonomous_on" if on else "autonomous_off", "automatic response", {}, "", by, "done",
+                     "The SOC responds, patches and goes ahead by itself, inside its guardrails." if on else "Actions wait for a person again.")
+        if on:
+            self.release_waiting()
+        return value
 
     def approve_plan(self, sha256: str) -> dict[str, Any]:
         """A person's explicit yes to this exact version of the plan."""
@@ -246,7 +284,7 @@ class Responder:
                 "ORDER BY number", (stamp(time.time() - RELEASE_WITHIN),))]
         released, campaigns = [], []
         for row in rows:
-            if self._why_ask(row["action"], row["target"], row["severity"]):
+            if self._why_ask(row["action"], row["target"], row["severity"]) or self.lifted_after(row["action"], row["target"], row["alert"]):
                 continue
             with self.store.lock, self.store.db:
                 changed = self.store.db.execute("UPDATE requests SET status = 'approved', decided = ? WHERE id = ? AND status = 'waiting'",
@@ -265,6 +303,8 @@ class Responder:
     def withdraw_plan(self) -> None:
         with self.store.lock, self.store.db:
             self.store.db.execute("DELETE FROM response_state WHERE name = 'plan_approval'")
+        if self.autonomous():  # otherwise the withdrawal would change nothing
+            self.set_autonomous(False)
         self._record("person", "withdraw_response_plan", "response plan", {}, "A person withdrew the approval.", "person", "done", "")
 
     # --- Asking for an action ---
@@ -274,6 +314,8 @@ class Responder:
         """An agent or the playbook asks for an action. It runs if the approved plan allows it; otherwise it waits for a person."""
         self._check(action, args)
         target = args.get("target", "")
+        if actor != "person" and (lifted := self.lifted_after(action, target, alert)):
+            return {"outcome": "skipped", "why": lifted}
         why = self._why_ask(action, target, severity)
         if why:
             return self._queue(action, args, actor, why, severity, campaign, alert)
@@ -347,6 +389,17 @@ class Responder:
 
     def _why_ask(self, action: str, target: str, severity: str | None) -> str:
         """Why a person must decide, or an empty string. Code rules first; the plan cannot loosen them."""
+        if why := self.only_a_person(action, target):
+            return why
+        if not CATALOG[action].needs_approval:
+            return ""
+        if not self.approval():
+            return "The response plan is not approved, so every action that changes something needs a person."
+        return self.plan.outside(action, target, severity, self._is_app(target))
+
+    def only_a_person(self, action: str, target: str) -> str:
+        """The code rules that send an action to a person whatever the plan says, and that no time without an answer loosens either
+        (`fallback.GoAhead`). An empty string when none applies."""
         if action in ("deploy_detection_rule", "record_lesson"):
             return "New detection rules and lessons always need a person."
         if action in ("isolate_host", "reconnect_host") and target == "records":
@@ -355,11 +408,14 @@ class Responder:
             return "The whole organization is closed for a restart. A person opens the doors, on the Restart page."
         if action == UNBLOCK["name"]:
             return "Lifting a block always needs a person."
+        if action in ("block_indicator", "block_behavior") and _own_computer(target):
+            return ("This is the SOC's own computer: its self-test of each application runs from here and asks what scanners ask. "
+                    "Blocking it would stop the SOC's own checks, so a person decides.")
         if action == OUTSIDE["name"]:
             return "An action in a security tool outside the SOC always needs a person."
         if action in REPAIRS and self.failed_checks(self._system(action, target)) >= MAX_FAILED_CHECKS:
             return f"The repair check of {self._system(action, target)} has failed {MAX_FAILED_CHECKS} times. A person must look first."
-        if not CATALOG[action].needs_approval:
+        if action not in CATALOG or not CATALOG[action].needs_approval:
             return ""
         if switch := self.kill_switch():
             return f"The kill switch is on since {switch['time'][:19]}: nothing changes a system without a person."
@@ -371,9 +427,49 @@ class Responder:
                     return "This address is an established customer. Blocking it would lock out a real user, so a person decides."
             except Refused:
                 pass
-        if not self.approval():
-            return "The response plan is not approved, so every action that changes something needs a person."
-        return self.plan.outside(action, target, severity, self._is_app(target))
+        return ""
+
+    def lifted_after(self, action: str, target: str, alert: str | None) -> str:
+        """A person's unblock stands: the SOC does not block or slow the same address again for an alert whose last event came before
+        that unblock. New activity (a new alert, or a new event of the same one) may block it again. An empty string when none applies."""
+        if action not in ("block_indicator", "block_behavior") or not alert:
+            return ""
+        try:
+            found = indicator(target)
+        except Refused:
+            return ""
+        with self.store.lock:
+            try:
+                row = self.store.db.execute("SELECT last_time FROM alerts WHERE id = ?", (alert,)).fetchone()
+            except sqlite3.OperationalError:  # no detector, no alerts table
+                return ""
+            lifted = self.store.db.execute("SELECT MAX(time) FROM actions WHERE action = 'unblock_indicator' AND outcome = 'done' "
+                                           "AND approved_by = 'person' AND target IN (?, ?)", (found, found.split(":", 1)[-1])).fetchone()[0]
+        if row and row["last_time"] and lifted and seconds(lifted) > seconds(row["last_time"]):
+            return f"A person lifted the block on {target} at {lifted[11:19]}, after {alert}'s last event. Only new activity blocks it again."
+        return ""
+
+    def go_ahead(self, ident: str, waited: float) -> dict[str, Any]:
+        """A request nobody answered in time runs as proposed (`fallback.GoAhead`, chosen by the user on 2026-12-18 for a live demo).
+        Only when no code rule keeps it for a person; recorded as allowed by the silence, not by a person."""
+        with self.store.lock:
+            row = self.store.db.execute("SELECT * FROM requests WHERE id = ?", (ident,)).fetchone()
+        if not row or row["status"] != "waiting" or row["waits"]:
+            raise Refused("No such request is waiting.")
+        if why := self.only_a_person(row["action"], row["target"]):  # reads the store itself: never while holding its lock
+            raise Refused(why)
+        if lifted := self.lifted_after(row["action"], row["target"], row["alert"]):
+            with self.store.lock, self.store.db:
+                self.store.db.execute("UPDATE requests SET status = 'expired', decided = ? WHERE id = ? AND status = 'waiting'", (stamp(), ident))
+            raise Refused(lifted)
+        if self.plan.never(row["action"], row["target"]):
+            raise Refused("The plan names this target as one a person decides about.")
+        with self.store.lock, self.store.db:
+            if not self.store.db.execute("UPDATE requests SET status = 'approved', decided = ? WHERE id = ? AND status = 'waiting'", (stamp(), ident)).rowcount:
+                raise Refused("A person decided it meanwhile.")
+        args = json.loads(row["args"])
+        by = f"autonomous mode after {round(waited)} s" if self.autonomous() else f"no answer in {round(waited)} s"
+        return self._run(row["action"], args, row["actor"], by, row["campaign"], row["alert"], ident)
 
     def _is_app(self, target: str) -> bool:
         return self.apps is not None and self.apps.known(target)
@@ -937,7 +1033,9 @@ class Responder:
 
     def automatic_changes(self) -> int:
         with self.store.lock:
-            return self.store.db.execute("SELECT COUNT(*) FROM actions WHERE approved_by = 'plan' AND outcome = 'done' AND time > ? "
+            # every change no person said yes to counts: the plan's, autonomous mode's and the go-ahead's
+            return self.store.db.execute("SELECT COUNT(*) FROM actions WHERE (approved_by = 'plan' OR approved_by LIKE 'autonomous mode%' "
+                                         "OR approved_by LIKE 'no answer in %') AND outcome = 'done' AND time > ? "
                                          "AND action != 'verify_repair'", (stamp(time.time() - WINDOW),)).fetchone()[0]
 
     def undo(self, number: int) -> dict[str, Any]:

@@ -1,4 +1,53 @@
-# Security review: static analysis of the code
+# Security review: static (SAST) and dynamic (DAST) analysis of the code
+
+## Second scan, 2026-12-18 afternoon: SAST again, and the first DAST
+
+The same three static tools ran again on the code as it is after the day's changes (194 files, the new ones included), and a dynamic scan
+ran for the first time. The reports replace the earlier ones in `security/reports/` (`bandit.json`, `semgrep.json`, `trivy.json`, `dast.json`).
+
+| Tool | Findings | Real problems | Changed |
+|---|---|---|---|
+| Trivy | 0 known vulnerabilities in 19 Python and 46 JavaScript packages, 0 secrets, 0 misconfigurations | 0 | nothing |
+| Semgrep | 5, the same as before (accepted below) | 0 | nothing |
+| Bandit | 106 (0 high); 33 new since the morning, each read | 1 | fixed, 1 below |
+| DAST (`security/dast.py`, 133 checks) | 3 failed at first | 2 | fixed, 2 and 3 below; now 133 of 133 pass |
+
+**The DAST** starts its own SOC on free ports in a temporary folder (as `tests/test_whole.py` does), so a live SOC and its data are never
+touched, and attacks it from outside with real requests. It sends nothing anywhere but this computer. What it checks: that every API page
+needs a session and forged sessions fail; that guessing the sign-in key pauses sign-in; that sign-in sends only to the SOC's own page; the
+session cookie's flags; another Host name (DNS rebinding) and another Origin (cross-site requests) refused; broken, non-JSON, oversized,
+negative-length and chunked bodies refused without an error page; 12 injection strings (SQL, script, path, template, very long, control
+characters) in every query parameter and in seven POST pages, with no server error, trace or reflected script; 14 path-traversal forms
+(encoded, backslashes, drive letters, UNC paths, `.env`, `local/`, `runs/`) giving no file outside the built page; unused HTTP methods; the
+security headers; 40 unfinished connections not stopping the SOC; the collector and the gateway's admin port refusing everything without
+the token; and the gateway against traversal, request smuggling and folded headers. It runs as a test too (`tests/test_dast.py`).
+
+Fixed:
+
+1. **A program found by its bare name** (Bandit B603 on new code; the same kind as fix 1 below). The Azure log reader, the AI provider's
+   Azure sign-in and `run.py --build` found `az` and `npm` through `shutil.which`, which on Windows looks in the current folder first: an
+   `az.cmd` put in the project folder would have run with the SOC's rights. `soc_factory/programs.py` `find_program` looks only in the
+   absolute folders on PATH, never the current folder; the copy of the Azure CLI in `tools/` comes first. Test: `tests/test_hardening.py`.
+2. **The SOC's web server and collector named their program and Python version** (`Server: BaseHTTP/0.6 Python/3.12.8`), which tells an
+   attacker what to look up. Now `SOC` and `SOC collector`; the gateway already said only `CompanyWeb/2.4`.
+3. **No `Referrer-Policy`.** The sign-in link carries the key in its address; every answer now says `no-referrer`, so a browser never passes
+   the address on.
+
+Accepted, new since the morning (the reasons in the table below hold for each):
+
+- Bandit B608, 19 more: every value from outside is a `?` parameter. The one value put into the query text is the application a person
+  chose to show (`App._scope`), checked against `[a-z][a-z0-9-]{1,23}` when it is set and when it is read back after a restart.
+- Bandit B603 and B404 in `run.py`, `soc_app/practice.py`, `soc_app/azurelogs.py`: programs started with a list of arguments, never a shell;
+  the arguments are the code's own.
+- Bandit B310 in `soc_app/azurelogs.py`: a fixed https address (Azure's Log Analytics API); the workspace ID in it must match the ID format.
+- Bandit B110 (5 more): background loops that count their errors and carry on.
+- A query parameter's text can come back inside a JSON answer (for example `/api/pipeline/profile?source=`). It is sent as
+  `application/json` with `nosniff` and a strict content security policy, so a browser never runs it.
+
+Not run: an outside scanner such as Nuclei or OWASP ZAP, which would have to be downloaded. The checks above cover what such a scanner
+would try against this server; the attacker's own tool (the pentester) is the outside test.
+
+## First scan, 2026-12-18 morning: static analysis
 
 For anyone who reviews this code. It says which tools were run, on exactly what, what they found, what was changed because of it, and
 why each remaining finding is accepted. The tools' own reports are in `security/reports/`, so every finding can be checked line by line.
@@ -16,9 +65,9 @@ Run on 2026-12-18, on the code in this repository (the files `git ls-files` name
 The scans ran on a copy of the tracked files only. The places that hold secrets on purpose (`.env`, `local/`, `runs/`) and downloaded tools
 (`tools/`) are not tracked, so no scanner read them and no report holds them.
 
-**Not run yet: a dynamic scan (DAST)** against the running application. The tool chosen for it (Nuclei) still has to be downloaded with
-the user's agreement. Until then, the tests are the dynamic evidence: each starts the real infrastructure on free ports and sends real
-requests, including attacks, through the gateway (`tests/`, 417 tests, all passing on 2026-12-18).
+The dynamic scan of that morning was not run yet; it ran in the afternoon (above).
+
+Run the dynamic scan: `.\.venv\Scripts\python.exe security\dast.py --json security\reports\dast.json`.
 
 ## Result
 

@@ -22,7 +22,7 @@ const mmss = (s) => `${s < 0 ? '-' : ''}${Math.floor(Math.abs(s) / 60)}:${String
 
 export function Readiness() {
   const [tab, setTab] = useState('before')
-  const [data, error, reload] = useLive('readiness', 3000)
+  const [data, error, reload] = useLive('readiness', 2000)
   if (error) return <p role="alert">{error}</p>
   if (!data) return <p role="status">Loading...</p>
   if (!data.enabled) return <><header className="page-head"><h1>Readiness</h1></header><Off what="Readiness" /></>

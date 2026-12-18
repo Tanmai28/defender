@@ -173,5 +173,21 @@ class WhichProvider(unittest.TestCase):
         self.assertTrue(all(type(m.client).__module__.startswith("openai") for m in found))
 
 
+class ModelsInUse(unittest.TestCase):
+    def test_every_role_lists_its_models_in_order_and_never_a_key_or_a_path(self):
+        env = {"LLM_BASE_URL": "https://gateway.example/v1", "LLM_API_KEY": "sk-test-not-a-real-key", "VERTEX_KEY_FILE": "",
+               "LLM_MODELS": "big-one, backup-one", "LLM_REVIEWER_MODELS": "judge", "LLM_LOOKUP_MODELS": "tiny", "LLM_MEDIUM_MODELS": "",
+               "LLM_ROUTING": ""}
+        with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(llm, "load_env"):
+            out = llm.in_use()
+        roles = {r["role"]: [m["name"] for m in r["models"]] for r in out["roles"]}
+        self.assertEqual(["big-one", "backup-one"], roles["Main agents"])
+        self.assertEqual(["judge"], roles["Reviewer"])
+        self.assertEqual(["tiny", "big-one", "backup-one"], roles["Lookups"])  # the main models stand behind a small one
+        self.assertEqual(["big-one", "backup-one"], roles["Orchestrator"])
+        self.assertEqual(("gateway.example", "an API key"), (out["host"], out["sign_in"]))
+        self.assertNotIn("sk-test", json.dumps(out))
+
+
 if __name__ == "__main__":
     unittest.main()

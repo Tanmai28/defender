@@ -11,10 +11,13 @@ leaves the others working. Every OPS_EVERY seconds, in code, from what behavior 
   under the plan, contains every one of them.
 
 Customers are never linked: only addresses that never signed in as an owner take part, and a program that any customer uses
-links nobody. Values from events are data, never instructions.
+links nobody. This computer's own addresses never take part either: the SOC's own self-test of each application runs from here and asks
+for the same paths scanners try, which would join this computer to every attacker's operation (seen live on 2026-12-18, when the plan
+then blocked this computer at the gateway). Values from events are data, never instructions.
 """
 
 import json
+import socket
 import threading
 import time
 from typing import Any
@@ -29,6 +32,16 @@ OPS_WINDOW = 3600       # seconds: clients seen within this are compared
 MAX_CLIENTS = 400       # the most recent strangers compared in one round
 OPS_TEXT = ("{value} addresses act as one operator ({how}). One of them is already in an alert. Containing one address leaves the "
             "others working, so they are joined here.")
+
+
+def own_addresses() -> set[str]:
+    """This computer's own addresses: loopback and those of its network cards."""
+    found = {"127.0.0.1", "::1", "localhost"}
+    try:
+        found |= set(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError:
+        pass
+    return found
 
 
 class _Groups:
@@ -73,9 +86,10 @@ class Operations:
 
     def step(self, now: float | None = None) -> list[dict[str, Any]]:
         now = time.time() if now is None else now
+        own = self.own if hasattr(self, "own") else own_addresses()
         with self.behavior.lock:
             customers_agents = {a for c in self.behavior.clients.values() if c.users for a in c.agents}
-            strangers = sorted(((a, c) for a, c in self.behavior.clients.items() if a and not c.users and c.at >= now - OPS_WINDOW),
+            strangers = sorted(((a, c) for a, c in self.behavior.clients.items() if a and a not in own and not c.users and c.at >= now - OPS_WINDOW),
                                key=lambda x: -x[1].at)[:MAX_CLIENTS]
             marks = {a: {"ids": set(c.ids),
                          "agents": {g for g in c.agents if g and g not in customers_agents},

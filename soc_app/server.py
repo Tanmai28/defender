@@ -40,6 +40,17 @@ DIST = ROOT / "web" / "dist"
 MAX_BODY, MAX_TRUTH, MAX_RUNS = 10_000, 2_100_000, 30
 MAX_SETTINGS = 60_000  # a connector's settings can hold a certificate
 SESSION = "soc_session"
+# The lab's upkeep: its parts saying they are alive, and the SOC's own questions to them from this computer. Stored as evidence like
+# everything else, but no data: the counts on the page leave it out in every mode.
+UPKEEP = ("(kind IN ('heartbeat', 'decoy_port_ready') OR (kind = 'control' AND coalesce(client_address, '') IN ('', '127.0.0.1')) OR (coalesce(client_address, '') = '127.0.0.1' AND coalesce(status, 0) = 200 "
+          "AND (component = 'gateway_admin' OR coalesce(path, '') LIKE '/\\_control/%' ESCAPE '\\')))")
+# Not traffic either: the SOC's own harmless self-test of an application, from this computer, and the SOC's judgments of a request
+# (the shield's signature, the model's prediction), stored as events of their own beside the request they judge.
+OWN_TESTS = ("(kind IN ('shield', 'prediction') OR (coalesce(json_extract(data, '$.user_agent'), '') = 'defender-soc self-test' "
+             "AND coalesce(client_address, '') IN ('', '::1', '127.0.0.1')))")
+# What the applications and the connected tools sent: with --real-only, the only events that count as data.
+APPS_DATA = ("(component IN ('application', 'applog', 'connector', 'wazuh') "
+             "OR (component = 'gateway' AND json_extract(data, '$.app') IS NOT NULL)) AND kind != 'heartbeat'")
 MAX_FAILED_SIGNINS = 20  # a minute; after that, sign-in pauses for a minute
 POLICY = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
           "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -60,6 +71,12 @@ class App:
         self.connectors_file = connectors_file  # the connected tools' settings and secrets
         self.scanner = scanner  # the folder Trivy is in; without one, nothing is scanned and nothing is downloaded
         self.real_only = False  # started with --real-only: no practice customers and attackers, and a database of its own
+        self.server: Any = None  # the web server, set by run.py; "Start from scratch" needs it
+        self.again = False      # a person asked to remove all the data: run.py starts an empty SOC after this stop
+        self.shown_app = ""     # the one application whose data the counts show; "" for all the data
+        self.shown_since = 0.0  # when a person pressed Start for it: the counts begin there
+        self.autonomous = False  # run.py turns it on: the response plan counts as approved without a person (Response page turns it off)
+        self.practice = None    # the practice customers and attackers, started on a person's click (soc_app/practice.py)
         self.real_case_parts: dict[str, Any] = {}  # what a run needs of the SOC: store, detector, responder and so on
         self.runs: OrderedDict[str, Run] = OrderedDict()
         self._lock = threading.Lock()
@@ -106,7 +123,7 @@ class App:
         activity = Activity(store)
         economy = Economy(store)
         detector = Detector(store)
-        responder = Responder(store, controls, detector=detector)
+        responder = Responder(store, controls, detector=detector, autonomous=self.autonomous)
         behavior = Behavior(store, detector, responder)
         verifier = Verifier(store, detector, responder, behavior)
         responder.verifier = behavior.verifier = verifier
@@ -127,8 +144,10 @@ class App:
         supplychain = SupplyChain(store, detector)
         connectors = Connectors(store, detector, responder, verifier, feed, guard, self.connectors_file)
         vulnscan = VulnScan(store, self.scanner, detector)
-        register = Register(store, controls, inventory, patcher, supplychain, lambda: self.suppliers(connectors), vulnscan=vulnscan)
+        register = Register(store, controls, inventory, patcher, supplychain, lambda: self.suppliers(connectors), every=5, vulnscan=vulnscan)
         logs = LogSource(store)
+        from .azurelogs import AzureLogs
+        azure = AzureLogs(store, logs)
         own = {*controls.ports.values(), *decoy_ports, *([collector.server_port] if collector is not None else [])}
         applications = register.applications = responder.apps = Applications(store, controls, responder, detector, patcher, logs, own, folder.parent / "app_backups")
         inventory.doors = applications.ports
@@ -154,7 +173,7 @@ class App:
                                    inventory=inventory, patcher=patcher, recovery=recovery, guard=guard, fpmodel=fpmodel,
                                    fallback=fallback, operations=operations, reposcan=reposcan,
                                    sealer=sealer, feed=feed, egress=egress, supplychain=supplychain, vulnscan=vulnscan, connectors=connectors, register=register,
-                                   logs=logs, applications=applications, economy=economy, learning=learning, restart=restart)
+                                   logs=logs, applications=applications, economy=economy, learning=learning, restart=restart, azure=azure)
         return self.telemetry
 
     def suppliers(self, connectors: Any) -> list[tuple[str, str]]:
@@ -193,13 +212,161 @@ class App:
             "real_only": self.real_only,
         }
 
-    def _count_events(self, store: Any) -> int:
-        """How many events are stored. Counting reads the whole index, so it is done at most every ten seconds."""
-        at, number = getattr(self, "_events", (0.0, 0))
-        if time.time() - at > 10:
-            number = store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-            self._events = (time.time(), number)
+    def _count_events(self, store: Any, where: str = "1") -> int:
+        """How many events are stored. Counting reads the whole index, so it is done at most every two seconds."""
+        at, number = getattr(self, "_events", {}).get(where, (0.0, 0))
+        if time.time() - at > 2:
+            number = store.db.execute(f"SELECT COUNT(*) FROM events WHERE {where}").fetchone()[0]
+            self._events = {**getattr(self, "_events", {}), where: (time.time(), number)}
         return number
+
+    def _scope(self, own_tests: bool = False) -> str:
+        """The events the counts are of: the applications' data (or everything but the lab's upkeep), of the application shown, if one is.
+        The SOC's own tests and judgments are left out unless own_tests."""
+        if not getattr(self, "_shown_read", False) and self.telemetry is not None:  # a person's choice from before a restart
+            self._shown_read = True
+            kept = state.get(self.telemetry.store, "shown_app", None)
+            if isinstance(kept, dict) and re.fullmatch(r"[a-z][a-z0-9-]{1,23}", str(kept.get("app", ""))):
+                self.shown_app, self.shown_since = kept["app"], float(kept.get("since") or 0.0)
+        where = APPS_DATA if self.real_only else f"NOT {UPKEEP}"
+        where += " AND json_extract(data, '$.via_gateway') IS NULL"  # an application's own log line for a request the gateway already reported: one request, counted once
+        if not own_tests:
+            where += f" AND NOT {OWN_TESTS}"
+        if self.shown_app:  # a short name of small letters, digits and dashes (show_app), so it is safe inside the query
+            where += f" AND json_extract(data, '$.app') = '{self.shown_app}' AND received >= {float(self.shown_since)!r}"
+        return where
+
+    def glance(self) -> dict[str, Any]:
+        """What is happening, in the fewest numbers, for an executive: events, requests and how many came from attackers, who sent them
+        (attackers, signed-in visitors, and senders nobody has identified yet), alerts by verdict, attacks, assets, what was stopped. All
+        counted in code from the stored events, of the same data as the status strip. Remembered for one second."""
+        if self.telemetry is None:
+            return {"enabled": False}
+        at, kept = getattr(self, "_glance", (0.0, None))
+        if kept is not None and time.time() - at < 1:
+            return kept
+        t, now = self.telemetry, time.time()
+        store, mine = t.store, self._scope()
+        senders = t.register.senders() if self.has("register") else {"attack": set(), "visitors": set()}
+        with store.lock:
+            judged = [(r[0] or "", r[1] or "", r[2] or "") for r in store.db.execute(
+                f"SELECT client_address, path, time FROM events WHERE kind IN ('shield', 'prediction') AND {self._scope(True)}")]
+            asks = store.db.execute(
+                "SELECT client_address, path, status, received, time, json_extract(data, '$.user_agent'), json_extract(data, '$.method'), "
+                f"COALESCE(json_extract(data, '$.outcome'), 'forwarded') FROM events WHERE kind = 'request' AND {mine}").fetchall()
+            verdicts = {r[0]: r[1] for r in store.db.execute("SELECT verdict, COUNT(*) FROM verdicts GROUP BY verdict")} if t.verifier else {}
+            alerts = store.db.execute("SELECT COUNT(*) FROM alerts").fetchone()[0] if t.detector else 0
+            campaigns = store.db.execute("SELECT COUNT(*) FROM campaigns WHERE status NOT IN ('joined', 'closed')").fetchone()[0] if t.detector else 0
+            waiting = store.db.execute("SELECT COUNT(*) FROM requests WHERE status = 'waiting'").fetchone()[0] if t.responder else 0
+        # Each request is judged on its own, not by its sender alone: an attack request is one the shield or the model recognized, or one from
+        # an attacker's address that is not ordinary browsing (a browser opening pages and the page's own background calls). So a person's
+        # browser on a computer that once appeared in an alert is not counted as an attack, and an attack tool is, whatever it asks for.
+        recognized = {(a, p) for a, p, _ in judged}
+        by_sender: dict[str, list[int]] = {}
+        last_attack, refused, attack_total, attack_minute, total_minute = None, 0, 0, 0, 0
+        for address, path, status, received, when, agent, method, outcome in asks:
+            address, path, agent = address or "", path or "", agent or ""
+            browsing = agent.startswith("Mozilla/") and (status or 0) < 400 and ((method or "GET") in ("GET", "HEAD") or path.startswith("/socket.io/"))
+            attack = (address, path) in recognized or (address in senders["attack"] and not browsing)
+            recent = (received or 0) >= now - 60
+            mine_ = by_sender.setdefault(address, [0, 0])
+            mine_[0] += 1
+            mine_[1] += attack
+            refused += outcome != "forwarded"
+            total_minute += recent
+            if attack:
+                attack_total += 1
+                attack_minute += recent
+                last_attack = max(last_attack or "", when or "")
+        flagged = len({(a, p, w) for a, p, w in judged})  # the shield and the model can both judge one request: each request once
+        real = [a for a in by_sender if a]  # an event without an address (a log line that names none) is no sender
+        attackers = [a for a in real if by_sender[a][1]]
+        visitors = [a for a in real if a in senders["visitors"] and a not in attackers]
+        unknown = [a for a in real if a not in attackers and a not in visitors]
+        total = lambda who: sum(by_sender[a][0] for a in who)  # noqa: E731
+        assets = t.register.overview()["counts"] if self.has("register") else {}
+        out = {
+            "enabled": True, "time": state.stamp(), "shown_app": self.shown_app,
+            "events": self._count_events(store, mine),
+            "requests": len(asks),
+            "requests_last_minute": total_minute,
+            "attack_requests": attack_total,
+            "attack_requests_last_minute": attack_minute,
+            "refused_requests": refused,
+            "flagged": flagged,
+            "senders": {"all": len(real), "attackers": len(attackers), "visitors": len(visitors), "unidentified": len(unknown),
+                        "unidentified_requests": total(unknown)},
+            "alerts": {"all": alerts, "real": verdicts.get("real", 0), "false": verdicts.get("false_alarm", 0),
+                       "unsure": t.verifier.unclear_now() if t.verifier else 0},
+            "attacks": campaigns, "last_attack": last_attack, "waiting_for_a_person": waiting,
+            "assets": {k: assets.get(k) for k in ("all", "unlisted", "by_attack")},
+        }
+        try:
+            blocks = t.responder.controls.call("gateway", "status")["blocks"] if t.responder else {}
+            out["blocked"] = len(blocks)
+            out["blocked_now"] = sorted(({"target": k.removeprefix("address:"), "until": state.stamp(v["until"]) if isinstance(v.get("until"), (int, float)) else v.get("until"),
+                                          "reason": str(v.get("reason", ""))[:160], "attacker": k.removeprefix("address:") in senders["attack"]}
+                                         for k, v in blocks.items()), key=lambda b: (not b["attacker"], b["target"]))[:30]
+        except Exception:  # noqa: BLE001  the gateway may be restarting
+            out["blocked"], out["blocked_now"] = None, []
+        try:
+            out["story"] = self.story()
+        except Exception:  # noqa: BLE001  a part that is not there tells no story
+            out["story"] = None
+        self._glance = (time.time(), out)
+        return out
+
+    STAGES = {"block_indicator": ("Respond", "Blocked {n} at the gateway: {targets}"), "rate_limit": ("Respond", "Slowed {n}: {targets}"),
+              "virtual_patch": ("Fix", "Virtual patch at the gateway for {targets}"), "close_weakness": ("Fix", "Closed a weak point of {targets}"),
+              "approve_response_plan": ("Person", "A person approved the response plan"), "hold_response": ("Judge", "Held the response: {targets} not sure yet"),
+              "recovery_escalated": ("Recover", "Recovery clock: {targets} escalated"), "recovery_missed": ("Recover", "Recovery clock: {targets} missed its deadline"),
+              "application_added": ("Person", "A person added the application {targets}")}
+
+    def story(self, limit: int = 40) -> dict[str, Any]:
+        """The automatic response, step by step, for people watching an attack: detected, judged, answered, fixed, proven, and what waits for a
+        person. Read from the SOC's own records (alerts, verdicts, actions, requests, the applications' findings); nothing is told that did not
+        happen. Steps of one kind within ten seconds are one line."""
+        store, out = self.telemetry.store, []
+        rows = lambda sql: [dict(r) for r in store.db.execute(sql)]  # noqa: E731
+        with store.lock:
+            for a in rows("SELECT id, rule, name, severity, campaign, created FROM alerts ORDER BY number DESC LIMIT 60"):
+                out.append({"time": a["created"], "stage": "Detect", "text": f"{a['rule']} {a['name']} ({a['severity']})", "who": "detection rules, in code",
+                            "kind": "alert", "targets": [a["id"]], "campaign": a["campaign"]})
+            for v in rows("SELECT alert, verdict, confidence, time, number FROM verdicts ORDER BY number DESC LIMIT 60"):
+                out.append({"time": v["time"] or "", "stage": "Judge", "text": f"Judged {v['verdict'].replace('_', ' ')}, {v['confidence']}% sure",
+                            "who": "the Verifier, in code", "kind": f"verdict:{v['verdict']}", "targets": [v["alert"]]})
+            for x in rows("SELECT time, actor, action, target, outcome, approved_by FROM actions ORDER BY number DESC LIMIT 200"):
+                stage, text = self.STAGES.get(x["action"], ("Respond", x["action"].replace("_", " ") + " {targets}"))
+                out.append({"time": x["time"], "stage": stage, "text": text, "who": x["actor"], "kind": f"{x['action']}:{x['approved_by']}:{x['outcome']}",
+                            "targets": [x["target"]], "approved_by": x["approved_by"], "outcome": x["outcome"]})
+            for q in rows("SELECT id, created, action, target, reason FROM requests WHERE status = 'waiting' ORDER BY number DESC LIMIT 20"):
+                out.append({"time": q["created"], "stage": "Person", "text": f"Waits for a person: {q['action'].replace('_', ' ')} on {{targets}}", "who": q["id"],
+                            "kind": f"waiting:{q['action']}", "targets": [q["target"]], "reason": q["reason"]})
+            for f in rows("SELECT app, title, covered, proven FROM app_findings WHERE covered IS NOT NULL ORDER BY covered DESC LIMIT 20"):
+                out.append({"time": f["covered"], "stage": "Fix", "text": f"Covered at the gateway: {f['title']}", "who": "soc defense", "kind": "covered",
+                            "targets": [f["app"]]})
+                if f["proven"]:
+                    out.append({"time": f["proven"], "stage": "Prove", "text": f"Proven: the same harmless test no longer gets through ({f['title']})",
+                                "who": "soc applications", "kind": "proven", "targets": [f["app"]]})
+        for s in out:  # verdicts keep their time as seconds, the rest as a stamp
+            s["time"] = state.stamp(s["time"]) if isinstance(s["time"], (int, float)) else s["time"]
+        out = sorted((s for s in out if s["time"]), key=lambda s: s["time"])
+        merged: list[dict[str, Any]] = []
+        for s in out:
+            last = merged[-1] if merged else None
+            if last and last["kind"] == s["kind"] and last["stage"] == s["stage"] and seconds(s["time"]) - seconds(last["until"]) <= 10:
+                last["targets"] += [t for t in s["targets"] if t not in last["targets"]]
+                last["until"] = s["time"]
+                continue
+            merged.append({**s, "until": s["time"]})
+        for s in merged:
+            shown = s["targets"][:4]
+            s["n"] = len(s["targets"])
+            s["text"] = s["text"].format(n=f"{s['n']} address{'es' if s['n'] != 1 else ''}", targets=", ".join(shown) + (f" and {s['n'] - len(shown)} more" if s["n"] > len(shown) else ""))
+        counts = {stage: sum(s["n"] if s["stage"] == "Respond" else 1 for s in merged if s["stage"] == stage) for stage in ("Detect", "Judge", "Respond", "Fix", "Prove", "Person")}
+        automatic = sum(1 for s in out if s.get("approved_by") == "plan")
+        return {"steps": merged[-limit:][::-1], "counts": counts, "automatic_actions": automatic,
+                "by_person": sum(1 for s in out if s.get("approved_by") == "person")}
 
     def pulse(self) -> dict[str, Any]:
         """A small live summary for the status strip and the Command Center, read from the SOC's own database. Event content is
@@ -210,16 +377,23 @@ class App:
         store, detector, responder = t.store, t.detector, t.responder
         now = time.time()
         rows = lambda sql, *args: [dict(r) for r in store.db.execute(sql, args)]  # noqa: E731
+        # With --real-only the counts are of the applications' data alone. The lab's own parts still run and report (heartbeats, the SOC's
+        # questions to them): that is kept as evidence like everything else, but it is upkeep, not data, and is counted apart.
+        mine = self._scope()  # the counts: real traffic only
         with store.lock:
             out: dict[str, Any] = {
                 "enabled": True,
-                "events": self._count_events(store),
-                "last_minute": store.db.execute("SELECT COUNT(*) FROM events WHERE received >= ?", (now - 60,)).fetchone()[0],
-                "recent": rows("SELECT id, time, component, kind, client_address, username, path, status FROM events WHERE kind != 'heartbeat' "
-                               "ORDER BY id DESC LIMIT 18"),
+                "real_only": self.real_only,
+                "events": self._count_events(store, mine),
+                "last_minute": store.db.execute(f"SELECT COUNT(*) FROM events WHERE received >= ? AND {mine}", (now - 60,)).fetchone()[0],
+                "recent": rows(f"SELECT id, time, component, kind, client_address, username, path, status FROM events WHERE kind != 'heartbeat' "
+                               f"AND {mine} ORDER BY id DESC LIMIT 18"),
                 "per_minute": rows("SELECT CAST(received / 60 AS INTEGER) AS minute, COUNT(*) AS events FROM events WHERE received >= ? "
-                                   "AND kind != 'heartbeat' GROUP BY 1 ORDER BY 1", now - 30 * 60),
+                                   f"AND kind != 'heartbeat' AND {mine} GROUP BY 1 ORDER BY 1", now - 30 * 60),
             }
+            out["practice"] = self.practice.status() if self.practice else {"available": False, "running": False}
+            out["upkeep"] = self._count_events(store) - self._count_events(store, mine) if not self.shown_app else None
+            out["shown_app"], out["shown_since"] = self.shown_app, self.shown_since
             if detector:
                 out["alerts"] = store.db.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]
                 out["latest_alerts"] = rows("""SELECT a.id, a.rule, a.name, a.severity, a.stage, a.campaign, a.last_time, a.key, v.verdict, v.confidence
@@ -505,6 +679,15 @@ class App:
         return {"enabled": True, "chain": audit.verify(self.telemetry.store), "recent": audit.recent(self.telemetry.store),
                 "events": self.telemetry.sealer.overview() if self.has("sealer") else None}
 
+    def set_go_ahead(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A person's choice: requests the SOC raised run as proposed when nobody answers in this many seconds (0: they wait for a person)."""
+        if type(body.get("seconds")) is not int:
+            raise BadRequest("Say seconds: 0 (off) or 30 to 3600.")
+        try:
+            return self.part("fallback").set_go_ahead(body["seconds"], "person")
+        except Refused as e:
+            raise BadRequest(str(e)) from None
+
     def set_patching(self, body: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(body.get("paused"), bool):
             raise BadRequest("Say paused: true or false.")
@@ -538,7 +721,46 @@ class App:
             raise BadRequest(str(e)) from None
 
     def applications_overview(self) -> dict[str, Any]:
-        return {"enabled": True, **self.telemetry.applications.overview()} if self.has("applications") else {"enabled": False}
+        return ({"enabled": True, **self.telemetry.applications.overview(), "shown": self.shown_app, "since": self.shown_since, "real_only": self.real_only}
+                if self.has("applications") else {"enabled": False})
+
+    def azure_overview(self) -> dict[str, Any]:
+        return {"enabled": True, **self.telemetry.azure.status()} if self.has("azure") else {"enabled": False}
+
+    def azure_save(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A person gives an Azure workspace's ID and turns the reading of its logs on or off."""
+        try:
+            out = self.part("azure").save(str(body.get("workspace", ""))[:60], body.get("on") is True)
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+        if self.server is not None:
+            self.server.record("azure_logs_" + ("on" if out["on"] else "off"), "127.0.0.1")
+        return out
+
+    def practice_data(self, what: str) -> dict[str, Any]:
+        """A person starts or stops the practice customers and attackers."""
+        if self.practice is None:
+            raise BadRequest("Practice data is not for this start.")
+        try:
+            out = self.practice.start() if what == "start" else self.practice.stop()
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+        if self.server is not None:
+            self.server.record(f"practice_{what}", "127.0.0.1")
+        return out
+
+    def show_app(self, ident: str) -> dict[str, Any]:
+        """A person chooses the one application whose data the SOC's counts, live stream and chart show, from now on (Start), or all of them
+        (""). It changes only what is shown: every application stays guarded, and its events are stored and judged as before."""
+        known = {a["id"] for a in self.part("applications").overview()["apps"]}
+        if self.has("azure") and self.telemetry.azure.settings()["workspace"]:
+            known.add(self.telemetry.azure.status()["app"])  # an Azure workspace's logs count as one application
+        if ident and (not re.fullmatch(r"[a-z][a-z0-9-]{1,23}", ident) or ident not in known):
+            raise BadRequest("There is no application with that name.")
+        self.shown_app, self.shown_since = ident, time.time() if ident else 0.0
+        if getattr(self.telemetry, "store", None) is not None:  # kept over a restart of the SOC
+            state.put(self.telemetry.store, "shown_app", {"app": ident, "since": self.shown_since})
+        return {"shown": ident, "since": self.shown_since}
 
     def applications(self, what: str, body: dict[str, Any]) -> dict[str, Any]:
         """A person adds or takes out an application, or asks for a test, a check of its packages or one fix."""
@@ -550,6 +772,19 @@ class App:
             return work()
         except (ValueError, Refused, ControlError) as e:
             raise BadRequest(str(e)) from None
+
+    def clear_data(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A person removes all the data, for a start from scratch (soc_app/fresh.py). Only possible when run.py started the SOC."""
+        from . import fresh
+        if self.server is None or not fresh.child():
+            raise BadRequest("Only a SOC that run.py started can start again by itself. Stop it, move runs/ away and start it again.")
+        try:
+            done = fresh.ask(body, self.telemetry.applications if self.has("applications") else None, self.server.key, set(self.server._sessions),
+                             self.server.shutdown)
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+        self.again = True
+        return done
 
     def pipeline_overview(self) -> dict[str, Any]:
         """The way of the data: what each source sent, what the preparation did to it, and what each filter left for the next."""
@@ -567,7 +802,11 @@ class App:
         return self.telemetry.store.intake.profile(source[:80])
 
     def register_overview(self) -> dict[str, Any]:
-        return {"enabled": True, **self.telemetry.register.overview(), "scan": self._overview_of("vulnscan")} if self.has("register") else {"enabled": False}
+        if not self.has("register"):
+            return {"enabled": False}
+        register = self.telemetry.register
+        asked = register.applications.asked(register.senders()["attack"]) if getattr(register, "applications", None) else {"apps": {}, "paths": []}
+        return {"enabled": True, **register.overview(), "scan": self._overview_of("vulnscan"), "asked": asked}
 
     def claim_asset(self, body: dict[str, Any]) -> dict[str, Any]:
         """A person puts an asset on the company's list. Kept in the audit trail like every other word of a person."""
@@ -741,7 +980,11 @@ class App:
             raise BadRequest("Give the volume in terabytes and the attacks as numbers.") from None
         if not 0.001 <= size <= 100_000 or not 0 <= number <= 1_000_000:
             raise BadRequest("The volume goes from 0.001 to 100,000 TB, the attacks from 0 to 1,000,000.")
-        return {"enabled": True, **self.telemetry.economy.overview(size, number, self.models())}
+        try:
+            in_use = ai.in_use()
+        except (Exception, SystemExit):  # noqa: BLE001  a broken setting must not hide the page
+            in_use = {"host": "", "sign_in": "", "roles": []}
+        return {"enabled": True, **self.telemetry.economy.overview(size, number, self.models()), "in_use": in_use}
 
     def set_cost_limit(self, body: dict[str, Any]) -> dict[str, Any]:
         """A person sets how many dollars a day the AI may cost."""
@@ -845,7 +1088,10 @@ class App:
     def response_overview(self) -> dict[str, Any]:
         if not self.has("responder"):
             return {"enabled": False}
-        return {"enabled": True, **self.telemetry.responder.overview()}
+        fallback = getattr(self.telemetry, "fallback", None)
+        responder = self.telemetry.responder
+        return {"enabled": True, **responder.overview(), "go_ahead_after": fallback.overview()["go_ahead_after"] if fallback else 0,
+                "autonomous": responder.autonomous()}
 
     def response(self, what: str, body: dict[str, Any]) -> dict[str, Any]:
         """A person's decision on the Response page. Their explicit yes is the approval."""
@@ -858,6 +1104,10 @@ class App:
                 return {"ok": True}
             if what == "act":
                 return responder.act(str(body.get("action", "")), body.get("args"))
+            if what == "autonomous":
+                if not isinstance(body.get("on"), bool):
+                    raise BadRequest("Say on: true or false.")
+                return responder.set_autonomous(body["on"])
             if what == "kill":
                 if not isinstance(body.get("on"), bool):
                     raise BadRequest("Say on: true or false.")
@@ -975,13 +1225,13 @@ class App:
         return self.runs[id]
 
 
-GET = {"/api/overview": "overview", "/api/pulse": "pulse", "/api/agents": "agents", "/api/telemetry": "telemetry_overview",
+GET = {"/api/overview": "overview", "/api/pulse": "pulse", "/api/glance": "glance", "/api/agents": "agents", "/api/telemetry": "telemetry_overview",
        "/api/detection": "detection_overview", "/api/response": "response_overview", "/api/cases": "cases_overview", "/api/signals": "signals",
        "/api/entities": "entities", "/api/evaluation": "evaluation", "/api/supervisor": "supervisor",
        "/api/dataset": "dataset_overview", "/api/assets": "assets_overview", "/api/patching": "patching_overview",
        "/api/recovery": "recovery_overview", "/api/audit": "audit_overview", "/api/fpmodel": "fpmodel_overview", "/api/flood": "flood_overview", "/api/fallback": "fallback_overview", "/api/operations": "operations_overview", "/api/reposcan": "reposcan_overview",
        "/api/readiness": "readiness_page", "/api/artex": "artex_coverage", "/api/connectors": "connectors_overview",
-       "/api/indicators": "indicators_overview", "/api/register": "register_overview", "/api/applications": "applications_overview",
+       "/api/indicators": "indicators_overview", "/api/register": "register_overview", "/api/applications": "applications_overview", "/api/azure": "azure_overview",
        "/api/pipeline": "pipeline_overview", "/api/learning": "learning_overview", "/api/restart": "restart_overview"}
 EXPORTS = {"/api/dataset/file": "dataset", "/api/export/sigma": "sigma", "/api/export/stix": "stix", "/api/export/report": "report"}
 
@@ -989,6 +1239,7 @@ EXPORTS = {"/api/dataset/file": "dataset", "/api/export/sigma": "sigma", "/api/e
 class Handler(BaseHTTPRequestHandler):
     server: "Server"
     protocol_version = "HTTP/1.1"
+    server_version, sys_version = "SOC", ""  # no program or version for an attacker to look up
     timeout = 30
 
     def _ours(self) -> bool:
@@ -1096,7 +1347,8 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(app.phone_test)
         elif path in ("/api/response/plan/approve", "/api/response/plan/withdraw"):
             self._answer(lambda: app.response(path.rsplit("/", 1)[1] + "_plan", body))
-        elif path in ("/api/response/act", "/api/response/kill", "/api/response/undo", "/api/response/shield", "/api/response/gate"):
+        elif path in ("/api/response/act", "/api/response/kill", "/api/response/undo", "/api/response/shield", "/api/response/gate",
+                      "/api/response/autonomous"):
             self._answer(lambda: app.response(path.rsplit("/", 1)[1], body))
         elif path in ("/api/cases/open", "/api/cases/auto"):
             self._answer(lambda: app.cases(path.rsplit("/", 1)[1], body))
@@ -1106,8 +1358,16 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(lambda: app.connect(m[1], body))
         elif m := re.fullmatch(r"/api/indicators/(add|remove|import)", path):
             self._answer(lambda: app.indicators(m[1], body))
+        elif path == "/api/data/clear":
+            self._answer(lambda: app.clear_data(body))
         elif m := re.fullmatch(r"/api/applications/(add|remove|deep|packages|fix|repaired)", path):
             self._answer(lambda: app.applications(m[1], body))
+        elif path == "/api/azure/save":
+            self._answer(lambda: app.azure_save(body))
+        elif m := re.fullmatch(r"/api/practice/(start|stop)", path):
+            self._answer(lambda: app.practice_data(m[1]))
+        elif path == "/api/applications/show":
+            self._answer(lambda: app.show_app(str(body.get("id", ""))[:24]))
         elif path == "/api/learning/decide":
             self._answer(lambda: app.decide_lesson(body))
         elif m := re.fullmatch(r"/api/restart/(begin|reopen|cancel)", path):
@@ -1118,6 +1378,8 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(lambda: app.claim_asset(body))
         elif path == "/api/response/patching":
             self._answer(lambda: app.set_patching(body))
+        elif path == "/api/response/go-ahead":
+            self._answer(lambda: app.set_go_ahead(body))
         elif m := re.fullmatch(r"/api/detection/rules/(DET-S\d{2,4})", path):
             self._answer(lambda: app.decide_rule(m[1], body))
         elif path == "/api/signals/verdict":
@@ -1180,6 +1442,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", POLICY)
+        self.send_header("Referrer-Policy", "no-referrer")  # the sign-in link carries the key: never passed on
         if self.close_connection:
             self.send_header("Connection", "close")
         self.end_headers()

@@ -536,5 +536,46 @@ class Small(unittest.TestCase):
             self.assertFalse(exposed(path), path)
 
 
+class DatedLogs(unittest.TestCase):
+    def test_a_folder_of_logs_named_by_day_is_read(self):
+        """Juice Shop writes access.log.2026-12-18, a file a day: a folder of such files is a log, and other files beside them are not."""
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("access.log.2026-12-17", "access.log.2026-12-18", "access.log.1", "notes.md", "app.log.bak", "package.json"):
+                (Path(folder) / name).write_text("x", encoding="utf-8")
+            found = {p.name for p in LogSource.__new__(LogSource).files(Path(folder))}
+            self.assertEqual({"access.log.2026-12-17", "access.log.2026-12-18", "access.log.1"}, found)
+
+
+class HomePageIsNoPage(unittest.TestCase):
+    def test_pages_answered_only_with_the_home_page_are_not_pages_nor_doors(self):
+        """Juice Shop gives its home page for /.env: counted again from the stored events, that is no page and no door; /backup is."""
+        from soc_app import state
+        from soc_app.telemetry import Store
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "soc.db")
+            Register(store, None)
+            apps = Applications(store, None)
+            state.put(store, "applications", {"shop": {"title": "Shop"}})
+            now = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+            ask = lambda uid, path, size: {"uid": uid, "time": now, "component": "applog", "kind": "request", "client_address": "10.0.0.9",  # noqa: E731
+                                            "path": path, "status": 200, "app": "shop", "bytes": size, "method": "GET"}
+            store.add([ask("1", "/.env", "10017"), ask("2", "/", "10017"), ask("3", "/backup", "8895"), ask("4", "/.git/HEAD", 10017)])
+            with store.lock, store.db:  # as stored before the home page was told apart
+                store.db.execute("INSERT INTO app_pages VALUES ('shop', '/.env', 1, 1, 0, ?, ?, '')", (now, now))
+                store.db.execute("INSERT INTO asset_register (id, type, name, status, details, sources, confirmed) VALUES ('door:shop/.env', 'door', 'shop/.env', 'open', '{}', '{}', 1)")
+            self.assertEqual(1, apps.recount())
+            self.assertEqual(0, apps.recount())  # once
+            apps.follow()
+            pages = {r["path"]: r["answered"] for r in state.rows(store, "SELECT path, answered FROM app_pages")}
+            self.assertEqual({"/": 1, "/backup": 1}, pages)
+            self.assertEqual([], state.rows(store, "SELECT id FROM asset_register WHERE id = 'door:shop/.env'"))
+            asked = apps.asked({"10.0.0.9"})  # the page that says door or not, for each path asked
+            what = {p["path"]: (p["what"], p["asks"], p["by_attackers"]) for p in asked["paths"]}
+            self.assertEqual(("home page only", 1, 1), what["/.env"])  # asked before "/" was seen, and still told apart
+            self.assertEqual(("door", 1, 1), what["/backup"])
+            self.assertEqual({"paths": 4, "doors": 2, "home_page_only": 2, "not_found": 0, "refused": 0, "errors": 0}, asked["apps"]["shop"])
+            store.db.close()
+
+
 if __name__ == "__main__":
     unittest.main()

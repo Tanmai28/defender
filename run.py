@@ -3,17 +3,22 @@
 Options: --port 8000, --no-browser, --build (after changing the React code in web/src),
 --no-infra (the SOC only), --reset-infra (undo every change an attack or a repair made),
 --real-only (for protecting real applications: no practice customers, no practice attackers, and a database of its own in runs/live),
---listen ADDRESS (the gateway and the decoy ports also listen there, for an attacker on another machine).
+--listen ADDRESS (the gateway and the decoy ports also listen there, for an attacker on another machine),
+--practice (start the practice customers and attackers at once; without it they start only when a person presses
+"Start practice data" on the Data Pipeline page, soc_app/practice.py).
+
+It runs as a small launcher that starts the SOC and starts it again when a person removed all the data (soc_app/fresh.py).
 """
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 import threading
 import webbrowser
 from pathlib import Path
+
+from soc_factory.programs import find_program
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
@@ -30,7 +35,7 @@ def use_project_python() -> None:
 
 
 def build() -> None:
-    npm = shutil.which("npm")
+    npm = find_program("npm")  # never from the current folder
     if not npm:
         raise SystemExit("Building the React code needs Node.js, from https://nodejs.org")
     env = {**os.environ}
@@ -45,6 +50,21 @@ def build() -> None:
         raise SystemExit("Building the React code failed. The reason is above.")
 
 
+def launch() -> None:
+    """Start the SOC, and start it again, with empty data, each time it ends asking for that. Anything else ends the launcher too."""
+    from soc_app import fresh
+    argv = sys.argv[1:]
+    while True:
+        try:
+            code = subprocess.call([sys.executable, str(ROOT / "run.py"), *argv], env={**os.environ, "SOC_RUN_CHILD": "1"})
+        except KeyboardInterrupt:
+            raise SystemExit(0)
+        if code != fresh.AGAIN:
+            raise SystemExit(code)
+        print("\n  All data was moved to runs/archive. Starting again with an empty SOC...\n", flush=True)
+        argv = [a for a in argv if a not in ("--build", "--practice")] + ([] if "--no-browser" in argv else ["--no-browser"])  # empty means empty
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Start the Agentic SOC application.")
     parser.add_argument("--port", type=int, default=8000)
@@ -54,10 +74,15 @@ def main() -> None:
     parser.add_argument("--reset-infra", action="store_true", help="put the infrastructure back as it was before any attack")
     parser.add_argument("--no-attacks", action="store_true", help="start no practice attackers, for a round a real attacker plays")
     parser.add_argument("--real-only", action="store_true", help="protect real applications only: no practice traffic, and separate data in runs/live")
+    parser.add_argument("--practice", action="store_true", help="start the practice customers and attackers at once, not on a person's click")
     parser.add_argument("--listen", default="127.0.0.1",
                         help="address where the gateway and the decoys listen, for an attacker on another machine (0.0.0.0: every network)")
     args = parser.parse_args()
     use_project_python()
+    from soc_app import fresh
+    if not fresh.child():
+        launch()
+    handover = fresh.take()  # after "Start from scratch": the same sign-in, and the applications to add again
 
     if args.build or not (WEB / "dist" / "index.html").exists():
         build()
@@ -76,8 +101,11 @@ def main() -> None:
         prepare(settings, reset=args.reset_infra)  # before the SOC starts, which needs the collector's token
     app = App(scanner=ROOT / "tools" / "trivy")
     app.real_only = args.real_only
+    app.autonomous = True  # the user's choice on 2026-12-18: the SOC acts without waiting for a person, inside its guardrails
     try:
-        server = Server(args.port, app)
+        server = Server(args.port, app, key=handover.get("key"))
+        server._sessions |= set(handover.get("sessions", []))
+        app.server = server
     except OSError:
         raise SystemExit(f"Port {args.port} is in use. Try: python run.py --port {args.port + 1}")
     if settings.secrets_file.exists():
@@ -91,15 +119,28 @@ def main() -> None:
         app.telemetry.inventory.internal[args.port] = "soc page"  # this page is for this computer only: DET-125 if it ever is not
         app.telemetry.applications.own_ports.add(args.port)  # never an application to protect
         app.telemetry.start()
-        if not args.no_infra and not args.no_attacks and not args.real_only:  # the practice attackers' rounds, scored by themselves outside the SOC
-            from infra.practice_rounds import PracticeRounds
-            PracticeRounds(app.telemetry.arena, settings.state / "practice").start()
+        from soc_app.practice import Practice
+
+        def rounds() -> None:  # the practice attackers' rounds, scored by themselves outside the SOC
+            if not args.no_attacks:
+                from infra.practice_rounds import PracticeRounds
+                PracticeRounds(app.telemetry.arena, settings.state / "practice").start()
+        app.practice = Practice(ROOT, settings.state, allowed=not args.no_infra and not args.real_only, on_start=rounds,
+                                parts=("traffic",) if args.no_attacks else ("traffic", "intruders"))
 
     infra = None
     if not args.no_infra:
         # It holds a pipe from this program, so it also stops if this program is ended by force.
-        infra = subprocess.Popen([sys.executable, "-m", "infra", "--with-parent", "--listen", args.listen,
-                                  *(["--no-attacks"] if args.no_attacks else []), *(["--real-only"] if args.real_only else [])], cwd=ROOT, stdin=subprocess.PIPE)
+        # No practice customers or attackers from the launcher: the SOC starts them on a person's click (soc_app/practice.py).
+        infra = subprocess.Popen([sys.executable, "-m", "infra", "--with-parent", "--listen", args.listen, "--no-traffic", "--no-attacks",
+                                  *(["--real-only"] if args.real_only else [])], cwd=ROOT, stdin=subprocess.PIPE)
+        if args.practice and app.practice and app.practice.allowed:
+            threading.Timer(5, app.practice.start).start()  # once the gateway answers
+    if handover and app.telemetry is not None and not args.no_infra:
+        def again() -> None:
+            failed = fresh.restore(app.telemetry.applications, handover.get("apps", []))
+            server.record("data_cleared", "127.0.0.1", archive=str(handover.get("archive", ""))[-60:], not_added_again=", ".join(failed)[:200])
+        threading.Thread(target=again, daemon=True).start()
     url = server.signin_link
     print(f"\n  Agentic SOC is running at http://127.0.0.1:{server.server_port}\n"
           f"  Sign in with this link (new at every start, keep it private):\n  {url}\n  Press Ctrl+C to stop.\n", flush=True)
@@ -114,14 +155,20 @@ def main() -> None:
         print("Stopped.")
     finally:
         server.server_close()
-        if app.telemetry:
-            app.telemetry.stop()
+        parts, app.telemetry = app.telemetry, None  # a page's question that is still being answered now says "not running", not an error
+        if parts:
+            parts.stop()
         if infra and infra.poll() is None:
             infra.stdin.close()  # the launcher stops its parts and then itself
             try:
                 infra.wait(10)
             except subprocess.TimeoutExpired:
                 infra.kill()
+    if getattr(app, "again", False):  # a person removed all the data: move it out, and let the launcher start an empty SOC
+        moved = fresh.archive(data, ROOT / "runs" / "archive", "live" if args.real_only else "practice")
+        fresh.note(moved)
+        print(f"  Moved the data to {moved}." if moved else "  There was no data to move.", flush=True)
+        raise SystemExit(fresh.AGAIN)
 
 
 if __name__ == "__main__":

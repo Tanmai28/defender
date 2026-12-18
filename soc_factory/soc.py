@@ -394,7 +394,10 @@ class SOC:
 
         approved = None
         if tool.needs_approval:
-            approved = self.approve(f"{sub.title} ({spec.title})", name, args) is True
+            try:  # a guardrail may refuse before anyone is asked: the agent is told why, and nothing changes
+                approved = self.approve(f"{sub.title} ({spec.title})", name, args) is True
+            except Refused as e:
+                return refuse(str(e))
             case.record("approval", **who, approved=approved)
             if not approved:
                 self.log(f"      {name} {args['target']}: denied by human")

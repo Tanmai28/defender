@@ -292,5 +292,20 @@ class Securing(Registering):
         self.assertEqual([(x["door"], x["chance"], x["earlier"]) for x in likely], [("/debug", 100, 1)])
 
 
+class CatchAll(unittest.TestCase):
+    def test_an_application_s_home_page_given_for_any_path_proves_no_door(self):
+        """Juice Shop answers /.git/HEAD with its home page and 200: that is no door. A real file of its own size is."""
+        r = Register.__new__(Register)
+        r.home = {}
+        self.assertFalse(r.catch_all("shop", "/.git/HEAD", 200, "10017"))  # the home page's size is not known yet: nothing is assumed
+        self.assertFalse(r.catch_all("shop", "/", 200, "10017"))           # learned from its own answer to "/"
+        self.assertTrue(r.catch_all("shop", "/.git/HEAD", 200, "10017"))
+        self.assertTrue(r.catch_all("shop", "/admin/console", 200, 10017))
+        self.assertFalse(r.catch_all("shop", "/ftp/acquisitions.md", 200, "928"))
+        self.assertFalse(r.catch_all("shop", "/backup", 200, "8895"))
+        self.assertFalse(r.catch_all("other", "/.git/HEAD", 200, "10017"))  # each application has its own home page
+        self.assertFalse(r.catch_all("shop", "/x", 200, None))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,12 +19,13 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+
+from .programs import find_program
 from pathlib import Path
 from types import SimpleNamespace as Obj
 from typing import Any, Callable, TypeVar
@@ -88,7 +89,7 @@ class SignIn:
                 return self._token
             if time.time() < self._failed + 30:  # don't make every call wait for the same failure
                 raise AgentStopped("not signed in to Azure. Run SETUP-AZURE.bat")
-            cli = shutil.which("az") or str(PORTABLE_CLI)
+            cli = (str(PORTABLE_CLI) if PORTABLE_CLI.is_file() else find_program("az")) or str(PORTABLE_CLI)  # never from the current folder
             try:
                 done = subprocess.run([cli, "account", "get-access-token", "--scope", "https://cognitiveservices.azure.com/.default",
                                        "--output", "json"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=90, check=True)
@@ -293,6 +294,21 @@ def provider() -> dict[str, Any]:
         return {"host": "aiplatform.googleapis.com" if on_vertex else urlsplit(base).netloc, "agents": _names("LLM_MODELS"), "reviewer": _names("LLM_REVIEWER_MODELS") or _names("LLM_MODELS"),
                 "lookup": routed("lookup"), "medium": routed("medium")}
     return {"host": "", "agents": [], "reviewer": [], "lookup": [], "medium": []}
+
+
+def in_use() -> dict[str, Any]:
+    """Every model the application uses, by its role, in the order they are tried, and how it signs in. For people: never a key or a file's path."""
+    p = provider()
+    agents = p["agents"]
+    sign_in = ("Google Cloud Vertex AI, with a service-account key file" if os.environ.get("VERTEX_KEY_FILE", "").strip()
+               else "an API key" if os.environ.get("LLM_API_KEY") else "")
+    roles = [("Main agents", "investigate, decide and act on attacks; whatever changes a system", agents),
+             ("Reviewer", "checks what the factory makes, with a model of its own", p["reviewer"]),
+             ("Lookups", "the sub-agents that only read", list(dict.fromkeys([*p["lookup"], *agents]))),
+             ("Orchestrator", "chooses the next agent; no tools", list(dict.fromkeys([*p["medium"], *agents])))]
+    return {"host": p["host"], "sign_in": sign_in,
+            "roles": [{"role": r, "does": d, "models": [{"name": n, "price": vars(x) if (x := routing.price(n)) else None} for n in names]}
+                      for r, d, names in roles]}
 
 
 def key_mark() -> str:

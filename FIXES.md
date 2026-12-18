@@ -10,6 +10,27 @@ but not yet agreed. When a fix is made, say so here with the date, and record it
 The user asked for everything pending to be built, so all 57 findings were gone through: 44 made, 10 partly, 3 open because
 they need a live AI run. Each finding below starts with its state; the text after it is the finding as it was written then.
 
+## Found and fixed on 2026-12-18, while preparing the live demo
+
+Found on the running application with Juice Shop and a real pentester, each fixed the same day and recorded in `CHANGELOG.md`:
+
+1. **Fixed.** The home page that Juice Shop sends for any unknown path counted as a real page: "doors" that were not doors. Pages are
+   recounted, and a home-page answer is never a door (`register.home_answer`).
+2. **Fixed.** Requests the gateway copied into the application's log were counted twice. Counts leave out the copies.
+3. **Fixed.** The SOC's own self-test, run from this computer, was joined to the pentester's operation (DET-110) and set off the
+   shield's rule (DET-109), and the plan blocked this computer. This computer is never part of an operation, and blocking it always
+   needs a person.
+4. **Fixed.** "Under attack" showed while the user only had Juice Shop open in a browser. Each request is now judged on its own: a
+   browser's ordinary page visit from any address is not an attack request.
+5. **Fixed.** Each time a person unblocked the pentester, the playbook blocked it again within a minute from the same old alert. A
+   person's unblock now stands until new activity.
+6. **Fixed.** The first version of the 30 s go-ahead could deadlock the response (one lock taken twice). Checked outside the lock.
+7. **Fixed.** Security: every answer named the exact Python version; pages sent no `Referrer-Policy`; `az` and `npm` could be taken
+   from the current folder (`SECURITY_REVIEW.md`).
+8. **Made, on the user's word.** "A person approves every response" kept the SOC waiting during a live attack nobody watched. Autonomous
+   mode: the plan is in force without a person, inside the code's limits, with guardrails for the AI agents. This answers the first
+   point of "Across the application" below for the code's own reflexes; the agents' part still needs a live AI run.
+
 ## The goal
 
 A SOC that decides by itself with little human help, works on attacks it has no rule for, has agents that represent it, and

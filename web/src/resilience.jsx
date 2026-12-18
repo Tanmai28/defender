@@ -53,7 +53,7 @@ function Services({ data }) {
 
 export function Resilience() {
   const [minutes, setMinutes] = useState(60)
-  const [data, error] = useLive(`resilience?minutes=${minutes}`, 5000)
+  const [data, error] = useLive(`resilience?minutes=${minutes}`, 3000)
   if (error) return <p role="alert">{error}</p>
   if (!data) return <p role="status">Loading...</p>
   if (!data.enabled) return <><header className="page-head"><h1>Business Resilience</h1></header><Off what="Business resilience" /></>

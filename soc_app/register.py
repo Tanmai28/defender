@@ -69,6 +69,17 @@ VARIABLE = re.compile(r"(?<=/)(?:\d+|[0-9a-fA-F]{8,})(?=/|$)")
 NOT_PLAIN = re.compile(r"[^\x20-\x7e]")
 
 
+def home_answer(home: dict[str, str], app: str, path: str, status: int, size: Any) -> bool:
+    """Whether this answer is only the application's home page, given for a path it does not have (a single-page application answers
+    every unknown path so). Learns the home page's size from the application's own answers to "/" and index.html into `home`; until it
+    knows it, nothing is taken for the home page."""
+    size = str(size if size is not None else "")
+    if status == 200 and size.isdecimal() and int(size) > 0 and path in ("/", "/index.html"):
+        home[app] = size
+        return False
+    return status == 200 and bool(size) and size == home.get(app)
+
+
 def plain_path(path: str) -> str:
     """A path as it is kept: printable, at most 120 characters, with numbers and ids as one, so that 500 customers are one door."""
     return VARIABLE.sub("0", NOT_PLAIN.sub("?", path.split("?")[0]))[:120]
@@ -113,6 +124,9 @@ class Register:
         self.kept_at: dict[tuple[str, str], int] = {(r["app"], r["address"]): r["n"] for r in state.rows(  # the same for hosted applications
             store, "SELECT app, address, COUNT(*) AS n FROM app_touches GROUP BY app, address")}
         self._shown: dict[str, tuple[int, float, list[str]]] = {}  # alert -> its hits, until when it holds, and the assets its evidence is about
+        # Many applications answer any unknown path with their home page and 200 (Juice Shop and other single-page applications). Such an
+        # answer proves no door: the size of each application's home page, from its own answers to "/", tells it apart (`catch_all`).
+        self.home: dict[str, str] = {}
 
     # --- Running ---
 
@@ -175,8 +189,10 @@ class Register:
                     d = json.loads(r["data"])
                     if d.get("app") and not d.get("via_gateway"):  # its own log repeats what the gateway passed on
                         passed, status = d.get("outcome", "forwarded") == "forwarded", int(r["status"]) if str(r["status"] or "").isdecimal() else 0
-                        t = hosted.setdefault((str(d["app"]), plain_path(r["path"]), r["client_address"]), [0, 0, 0, r["time"], r["time"]])
-                        t[0], t[1], t[2] = t[0] + 1, t[1] + (passed and 200 <= status < 400), t[2] + (not passed)
+                        path = plain_path(r["path"])
+                        real = passed and 200 <= status < 400 and not self.catch_all(str(d["app"]), path, status, d.get("bytes"))
+                        t = hosted.setdefault((str(d["app"]), path, r["client_address"]), [0, 0, 0, r["time"], r["time"]])
+                        t[0], t[1], t[2] = t[0] + 1, t[1] + real, t[2] + (not passed)
                         t[3], t[4] = min(t[3], r["time"]), max(t[4], r["time"])
                     continue
                 if r["component"] != "gateway" or r["kind"] != "request" or not r["client_address"] or not str(r["path"] or "").startswith("/"):
@@ -226,6 +242,11 @@ class Register:
             if len(rows) < BATCH:
                 break
         return read
+
+    def catch_all(self, app: str, path: str, status: int, size: Any) -> bool:
+        """Whether this answer is only the application's home page, given for a path it does not have. Learns the home page's size from its
+        own answers to "/" (and index.html); until it knows it, nothing is taken for a catch-all."""
+        return home_answer(self.home, app, path, status, size)
 
     def senders(self) -> dict[str, set[str]]:
         """Who is an attacker: an address in an alert the Verifier rates real. Who is an ordinary visitor: one that signed in and is in no
@@ -406,7 +427,7 @@ class Register:
                 owner=a["owner"], vulnerable=[f"{f['what']} ({f['severity']})" for f in a["open_findings"] if f["severity"] != "low"] + a["vulnerable_packages"],
                 unchecked="" if watched else "Only its log is read: the SOC can see an attack there, and cannot refuse it.",
                 proof="It answers this SOC" if a["answers"] else "")
-            for p in state.rows(self.store, "SELECT path, asks, answered, refused FROM app_pages WHERE app = ? ORDER BY asks DESC LIMIT 40", ident):
+            for p in state.rows(self.store, "SELECT path, asks, answered, refused FROM app_pages WHERE app = ? AND answered > 0 ORDER BY asks DESC LIMIT 300", ident):
                 since, counted = used(p["path"])
                 put(f"door:{ident}{p['path']}", f"{ident}{p['path']}"[:120], "" if since else "visitors", True, since, **counted, what=f"A page of {a['title']}",
                     opens_for="whoever the application lets in", service=ident, supports=a["title"], importance="medium", owner=a["owner"], proof="The application answered it")

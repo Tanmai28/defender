@@ -1,251 +1,371 @@
 # Agentic SOC: the defender
 
-A Security Operations Center run by AI agents, defending a real application against a real attacker, live.
+A Security Operations Center (SOC) that runs by itself, defending a real web application against a real attacker, live.
 
-A teammate's agentic attacker attacks the company's gateway on port 8100. This SOC sees it through real logs and sensors,
-decides which alerts are real, predicts the attacker's next step and closes it first, contains and repairs under a plan a person
-approved, and creates new agents and detection rules for what it could not handle. Every figure on every page is computed from
-the SOC's own database and can be traced to the events behind it. Nothing is scripted.
+It reads every request that reaches the application, decides which alerts are real attacks, predicts the attacker's next step
+and closes it first, blocks and repairs inside a written response plan, and proves each repair. A team of AI agents
+investigates cases, and other AI agents create new agents and detection rules for what the team could not handle. Every number
+on every page is computed from the SOC's own database and can be traced to the events behind it.
 
-| Problem statement | Where it is |
+This README is for someone who has never seen the project: what it is, how to install it, how to run it, how to put a real
+application behind it, and how to check that it works.
+
+- [1. What it does, in one picture](#1-what-it-does-in-one-picture)
+- [2. What you need](#2-what-you-need)
+- [3. Install](#3-install)
+- [4. Run it](#4-run-it)
+- [5. Protect a real application (for example OWASP Juice Shop)](#5-protect-a-real-application-for-example-owasp-juice-shop)
+- [6. Who decides what: autonomous mode and its guardrails](#6-who-decides-what-autonomous-mode-and-its-guardrails)
+- [7. The pages](#7-the-pages)
+- [8. Practice data and the made-up company](#8-practice-data-and-the-made-up-company)
+- [9. AI models](#9-ai-models)
+- [10. Optional parts](#10-optional-parts)
+- [11. Tests and security checks](#11-tests-and-security-checks)
+- [12. Troubleshooting](#12-troubleshooting)
+- [13. Where things are](#13-where-things-are)
+- [14. Status: what is proven and what is not](#14-status-what-is-proven-and-what-is-not)
+
+## 1. What it does, in one picture
+
+```
+ attacker ---> gateway (one port per application) ---> the application (yours, or the made-up Portal)
+                  |   refuses what the SOC blocked           |
+                  +------------- logs ----------------------+--- decoys, host sensor, outbound sensor
+                                   |
+                 shipper --> collector :8120 --> events (SQLite, sealed in a hash chain)
+                                                     |
+          detection rules (code) --> alerts --> Verifier: real / not clear / false alarm --> campaigns
+                                                     |
+     behavior and risk           prediction of the next step         response under the plan
+     (who is a stranger,         (close the door before the          (block, slow, lock, virtual patch,
+      forced re-check)            attacker gets to it)                repair, prove the repair, undo)
+                                                     |
+            AI agent team on a case: Identify -> Monitor -> Detect -> Protect -> Self-heal -> Manage
+                                                     |
+            Supervisor finds gaps --> factory agents write a new agent or rule --> a person approves it
+```
+
+The problem statement it answers:
+
+| Part | Where |
 |---|---|
-| a) Define a SOC | [SOC_DEFINITION.md](SOC_DEFINITION.md) for people, [charter.yaml](charter.yaml) for the factory |
-| b) Agents that represent it | [agents/](agents): 14 agents with 33 sub-agents, run by [soc.py](soc_factory/soc.py) on the real infrastructure through [real.py](soc_app/real.py) |
-| c) Agents that create those agents | The Supervisor ([supervisor.py](soc_app/supervisor.py)) finds what the team is missing; the factory ([factory.py](soc_factory/factory.py): Architect, Builder, Reviewer) and the Rule Author fill it |
+| a) Define a SOC | [SOC_DEFINITION.md](SOC_DEFINITION.md) for people, [charter.yaml](charter.yaml) for the code |
+| b) Agents that represent it | [agents/](agents): 14 agents with 33 sub-agents, run by [soc_factory/soc.py](soc_factory/soc.py) on the real systems through [soc_app/real.py](soc_app/real.py) |
+| c) Agents that create those agents | The Supervisor ([soc_app/supervisor.py](soc_app/supervisor.py)) finds what the team is missing; the factory ([soc_factory/factory.py](soc_factory/factory.py): Architect, Builder, Reviewer) and the Rule Author fill it |
 
+The split of work is the heart of the design: **code** decides blocking, verdicts, scores, predictions and every safety
+limit, within a second and without AI. **AI agents** investigate, explain, hand cases to each other and write new agents and
+rules. The SOC detects, judges and responds without any AI call; AI is used only for cases, gap filling and the factory.
+
+## 2. What you need
+
+| Need | Version | Required? |
+|---|---|---|
+| Windows (tested on Windows Server 2022 and Windows 11) | | Yes. Linux and macOS run the Python part, but `setup.ps1` and `start.bat` are for Windows |
+| Python | 3.10 or newer (tested on 3.12.8) | Yes |
+| Node.js | 24 | Only to rebuild the web pages after changing `web/src`. The built pages (`web/dist`) are in the repository |
+| An AI provider key | Claude, Vertex AI, or any OpenAI-compatible provider | Only for the agent team and the factory. Everything else runs without it |
+| Trivy | 0.77.0, in `tools/trivy/` | Optional: known vulnerabilities in the package lists ([ASSETS.md](ASSETS.md) says how) |
+| Azure CLI | any, on PATH or in `tools/azure-cli/` | Optional: reading an Azure Log Analytics workspace |
+| Docker | any | Optional: the Wazuh manager (open-source SIEM) |
+
+Free ports on this computer: 8000 (the SOC), 8100 to 8102, 8110, 8120, 8130 to 8189, 2222, 2323, 5901, 6380, and the guarded
+port of each application you add (section 5).
+
+## 3. Install
+
+In PowerShell, in the project folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
- attacker --> gateway 8100 --> Portal --> Records API          decoys, host sensor
-                  |               |            |                      |
-                  +---------------+-- logs ----+----------------------+
-                                       |
-                 shipper --> collector 8120 --> events (SQLite) <-- Wazuh alerts (optional)
-                                                    |
-        detection rules --> alerts --> Verifier: real / not clear / false alarm --> campaigns
-                                                    |
-          behavior and risk        prediction of the next step        response under the approved plan
-          (forced re-check,        (harden it before the              (block, lock, quarantine, repair,
-           ask the owner)           attacker gets there)               check the repair, undo)
-                                                    |
-               agent team on a case: Identify -> Monitor -> Detect -> Protect -> Self-heal -> Manage
-                                                    |
-               Supervisor: finds gaps --> factory creates an agent or a rule --> a person approves
+
+It is safe to run again and changes nothing outside this folder. It:
+
+1. checks Python is 3.10 or newer;
+2. creates the virtual environment `.venv`;
+3. installs the Python packages from [requirements.txt](requirements.txt) with `--require-hashes`, so a package file that
+   differs from the one chosen is refused (what the project itself asks for is in [requirements.in](requirements.in): five
+   packages);
+4. builds the web pages if Node.js is installed, or uses the built ones;
+5. copies [.env.example](.env.example) to `.env` if there is none.
+
+To do it by hand instead:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements.txt
+copy .env.example .env
 ```
 
-## Start it
+Then open `.env` and fill in the AI provider (section 9). Never share or commit `.env`.
 
-Set up once, in PowerShell, in this folder (needs Python 3.10 or newer; Node.js only to rebuild the pages):
+## 4. Run it
 
-    powershell -ExecutionPolicy Bypass -File .\setup.ps1
+```powershell
+.\.venv\Scripts\python.exe run.py
+```
 
-Then:
+or double-click `start.bat` (it runs `setup.ps1` first if `.venv` is missing; any option is passed on, for example
+`start.bat --listen 0.0.0.0`).
 
-    python run.py
+`run.py`:
 
-It starts the company infrastructure and the SOC on http://127.0.0.1:8000, and opens the SOC in your browser already signed
-in. The sign-in link is new at every start and is printed in the window. Keep it private: anyone with it can use the SOC.
-Ctrl+C stops everything.
+1. prepares the company infrastructure (secrets in `local/infra.json`, state in `runs/infra/`);
+2. starts the SOC on http://127.0.0.1:8000 and the infrastructure as separate processes (gateway, Portal, Records API, decoys,
+   sensors, log shipper);
+3. prints a sign-in link and opens it in your browser. The link is new at every start. **Keep it private: anyone with it
+   can use the SOC.** The SOC page is reachable from this computer only;
+4. starts with **no practice data**: what the pages show is only what really arrives, until a person ticks
+   "Practice (synthetic) data" in the Practice data card (Command Center or Data Pipeline; section 8);
+5. starts in **autonomous mode**: the SOC responds and patches by itself, inside its guardrails (section 6).
+
+Ctrl+C stops everything. Wait for the line "infrastructure is running" before using the pages.
 
 | Option | Use |
 |---|---|
-| `--listen 0.0.0.0` | The gateway and the decoy ports also listen on the network, for an attacker on another machine. Everything else stays on this computer |
-| `--reset-infra` | Put the company back as it was before any attack. What the SOC learned stays |
-| `--real-only` | Protect real applications: no practice customers or attackers, and separate data in `runs/live`. Approve the response plan and add the applications there once |
-| `--no-attacks` | Start no practice attackers: only the customers use the Portal. For a round a real attacker plays |
-| `--build` | Rebuild the pages after changing [web/src](web/src) |
-| `--no-infra`, `--no-browser`, `--port 8001` | The SOC only; no browser; another port |
+| `--listen ADDRESS` | The gateway and the decoy ports also listen on this network address (for example `0.0.0.0`, or this computer's address), for an attacker or visitors on another machine. The SOC page stays on this computer |
+| `--real-only` | Protect real applications only: practice data can never start, and the data is kept apart in `runs/live` |
+| `--practice` | Start the practice customers and attackers at once, instead of on a click |
+| `--no-attacks` | Practice customers only, no practice attackers: for a round that a real attacker plays |
+| `--reset-infra` | Put the made-up company back as it was before any attack. What the SOC learned stays |
+| `--build` | Rebuild the web pages from `web/src` first (needs Node.js) |
+| `--no-infra`, `--no-browser`, `--port 8001` | The SOC only; do not open a browser; another port for the SOC page |
 
-To start completely clean, stop the application and delete the `runs` folder.
+To start with empty data, use **Start from scratch** on the Data Pipeline page (type CLEAR to confirm). The data is moved to
+`runs/archive/`, never deleted, and the SOC starts again by itself. The applications you added stay. Stopping the SOC and
+deleting `runs/` also works.
 
-## Run a round against the attacker
+## 5. Protect a real application (for example OWASP Juice Shop)
 
-1. Give your teammate [ATTACKER_CONTRACT.md](ATTACKER_CONTRACT.md): the target, the rules, and the log their attacker must write.
-2. On the **Response** page, read the response plan and approve it. Until you do, every action waits there for your yes.
-3. On the **Evaluation** page, start a round, and tell your teammate to go.
-4. Watch **Command Center** and **Attack Trajectory**. Answer what the SOC asks you on **Response** and **Users and Entities**.
-5. End the round. Your teammate uploads the attacker's own log on **Evaluation**; the SOC is scored against it: what was
-   detected and how fast, what was stopped, what was missed, and what the SOC raised that was not the attacker.
-6. Start with `--reset-infra` and run round 2. The table of rounds shows them side by side.
+The SOC sees an application only through its **guarded port**: a port on the gateway that passes requests on to the
+application and logs each one. Visitors and attackers must use the guarded port, not the application's own.
 
-The SOC never reads the attacker's log while a round runs. Only the scorer reads it, after the round has ended.
+Example: OWASP Juice Shop, run from its source folder, with the attacker reaching it on port 3000.
 
-## The pages
+1. **Run the application on another port**, so that the gateway can take the port the attacker uses. For Juice Shop
+   (Node.js), from its folder: `set PORT=3001` then `node build/app` (PowerShell: `$env:PORT=3001; node build/app`). Check that
+   http://127.0.0.1:3001 answers.
+2. **Start the SOC** listening on the network address the attacker reaches:
+   `.\.venv\Scripts\python.exe run.py --listen <this computer's address>`. Add `--real-only` if no practice data should ever
+   run.
+3. **Add the application** on the Applications page:
+   - Name: Juice Shop
+   - Address: `http://127.0.0.1:3001` (where it really runs)
+   - Guarded port: `3000` (what visitors and the attacker use)
+   - Log file (optional): Juice Shop's `logs` folder, so the SOC reads the application's own log too
+   - Folder (optional): its source folder, for its package lists
+   - Confirm that the application is yours, or that its owner lets you test it. The SOC sends it harmless test requests.
+4. In the card **Data shown in the SOC** (Applications page), choose the application and press Start, so the counts are
+   this application's only.
+5. Tell the attacker to use `http://<this computer's address>:3000`. If the attacker is on another machine, the Windows
+   firewall must let port 3000 in (an administrator's step).
+6. Watch the Command Center: the top card ("Under attack" or "No attack request in the last minute") shows events, attack requests, unidentified senders, alerts, blocks at the
+   gateway (in red, with the address and until when) and the automatic response step by step.
+
+Within 30 seconds the SOC tests the application itself (reading only: no sign-in, no upload), lists the pages that really
+answer, and covers the weak points it finds with **virtual patches** at the gateway: the gateway refuses, for everyone, only
+requests that would use that weak point, for 24 hours at most, until the owner's repair is proven. The Assets page shows
+what attackers asked for and whether it is a real door ("Door or not").
+
+The SOC never changes the application's own code. Its repair is the owner's; the SOC checks it with the same harmless
+question that showed the weakness, on the Applications page.
+
+To add an application with no network access to it, give only its log file or folder: the SOC then reads, but cannot block or
+patch.
+
+## 6. Who decides what: autonomous mode and its guardrails
+
+### Autonomous mode (on by default)
+
+`run.py` starts the SOC in autonomous mode, so nobody has to be at the Response page:
+
+- The response plan ([soc_app/response_plan.yaml](soc_app/response_plan.yaml)) is in force without a person approving it:
+  the playbook blocks, slows, locks, quarantines, rebuilds and resets by itself, at machine speed, within the plan.
+- The self-scan closes open weak points and quarantines exposed secrets every 30 seconds ([soc_app/patching.py](soc_app/patching.py)).
+- What the SOC's own code proposed outside the plan runs after 5 seconds, so a person who is there can still say no first.
+- Every action is recorded with who allowed it ("plan", "autonomous mode after N s", "person", "guardrail") in a
+  hash-chained audit trail ([soc_app/audit.py](soc_app/audit.py)), and can be undone on the Response page.
+
+A person turns it off on the Response page ("Autonomous mode" card). Withdrawing the plan turns it off too. While it is off,
+everything outside an approved plan waits for a person's yes on the Response page.
+
+### Guardrails that always hold, in code
+
+Prompts are generated, so no limit lives only in a prompt. These hold in autonomous mode too:
+
+- **Stop switch** (Response page): one press stops every automatic change. The SOC keeps detecting and judging.
+- **Change limit:** at most 40 automatic changes in ten minutes; past that, a person must look.
+- **Never by itself:** blocking this computer (the SOC's self-test runs from it) or an established customer; isolating or
+  reconnecting the Records/Payments API; lifting a block; acting in an outside security tool; repairing a system whose repair
+  check failed three times; anything the plan's `never` list names; reconnecting during an organization restart.
+- **A person's unblock stands:** an address a person unblocked is not blocked again for the same old alert, only for new
+  activity.
+- **Everything ends:** blocks last 60 minutes by default, shield holds 15 minutes, virtual patches 24 hours at most.
+- **AI agents** ([soc_app/real.py](soc_app/real.py), [soc_factory/soc.py](soc_factory/soc.py)):
+  - only the tools of their role in [charter.yaml](charter.yaml); no agent both judges and contains, or both repairs and
+    verifies;
+  - inside the plan only: an action outside it is refused, not asked;
+  - **no hallucinated targets:** the address, account, weakness, file or path an action changes must already appear in the
+    case's alert or in a tool result of the case; a name only the model wrote is refused, and the agent is told why;
+  - at most 30 changes per case, 8 tool calls per task, an hourly budget and a daily limit in dollars;
+  - every finding must cite the id of a tool result; a case closes only when every repair check passes;
+  - text from logs, alerts and uploads is data, never an instruction; rule DET-032 raises an alert when a request carries
+    text written to mislead an AI analyst;
+  - new detection rules and lessons are read by a person before they take effect, and a new rule runs in shadow first.
+
+The full list, and why each exists, is in [AGENTS.md](AGENTS.md) under "Safety rules".
+
+### The gateway's own defences
+
+Two of them refuse requests by themselves, but only after a person turns **stop** mode on (Response page). Until then they only
+report:
+
+- **The shield** ([infra/shield.py](infra/shield.py)) knows seven kinds of request that are an attack whoever sends them (a
+  scanning tool that names itself, `../`, injection text, a developers' page, a script upload, and others). It never holds an
+  established customer, holds at most 30 senders in ten minutes, and a hold ends after 15 minutes.
+- **The model in front** ([infra/mlgate.py](infra/mlgate.py)) is a small pre-trained model that reads every request and refuses
+  only above a fixed certainty. It never holds a sender.
+
+## 7. The pages
 
 | Page | What it shows |
 |---|---|
-| Command Center | The state now: threat level, the active attack, what waits for a person, the stop switch |
-| Attack Trajectory | Each campaign step by step on the attack graph, with the evidence, the predicted next steps, what was closed in advance, and the ID of every asset it went to. Hosted applications have a map of their own. Downloads: incident report (draft), indicators as STIX 2.1 |
-| Applications | Give the SOC a web application by address, or only its log or folder. It opens a guarded address, tests it every 30 seconds, covers its weak points, shows who attacks it and how far they got, and checks the owner's repair |
-| Data Pipeline | What was done to each source's data: names, times and values put into one form, noise and repeats left out; the model in front of the SOC; from every event down to the few AI cases |
-| AI Cost | Every AI call with its model and price, what routing, caching and code save, the daily limit, and what a volume such as 1 TB would cost |
-| Signals | The pool of signals and the funnel from events to alerts to real attacks; every verdict with its reasons; the queue to look at first |
-| Users and Entities | Behavior of every account and address, risk over time, forced re-checks and the questions to the application's owner |
-| Response | The response plan, what the SOC did and why, requests waiting for a person, undo, the stop switch |
-| Cases | The agent team working a campaign through all six phases |
-| Agents | The agent map, who handed over to whom, every step and AI call, agents the factory created, the Supervisor's gaps |
-| Business Resilience | Each service and hosted application: available, served, minutes down, answer time; recovery against its target. Customers served, customers the SOC's own controls turned away, and what the attacker got |
-| Evaluation | Rounds and scores, speed of detection and response, coverage of ATT&CK, prediction accuracy, the labelled dataset |
-| Detection | The rules, what each raised, drafts waiting for approval. Download: the rules as Sigma |
-| Observability | Every source of data (connected tools, hosted applications, log files, company services): does it still send, how late, how much could be read. The Wazuh connection, every event |
+| Command Center | The state now: events, attack requests, attackers, visitors and unidentified senders, alerts, who is blocked at the gateway, the automatic response step by step, the models in use, the practice data switch |
+| Defense Simulation | The one scripted page: an invented scenario, labelled so, played in the browser only |
+| Attack Trajectory | Each campaign step by step on the attack graph, with evidence, predicted next steps and what was closed in advance. Downloads: incident report (draft), indicators as STIX 2.1 |
+| Signals | The funnel from events to alerts to real attacks; every verdict with its reasons; the queue to look at first; marking an alert a false alarm |
+| Users and Entities | Behavior of every account and address, risk over time, forced re-checks, questions to the owner |
+| Applications | Add an application (section 5), its self-test, findings, virtual patches, attackers, packages, the owner's repair |
+| Assets | The asset register: every system, port, account and page the SOC knows, with "Door or not" for what attackers asked for |
+| Readiness | Before, during and after an attack: open weak points, patches, the recovery clock, ARTEX coverage |
+| Response | Autonomous mode, the stop switch and change limit, the shield, the response plan, waiting requests, every action with undo |
+| Cases | The AI agent team working a campaign through all six phases |
+| Agents | The agent map, handovers, every step and AI call, agents the factory created, the Supervisor's gaps |
+| What We Learned, Restart | Lessons from finished attacks; restarting the whole organization in a proven order |
+| Business Resilience | Each service and application: available, minutes down, answer time, customers served and turned away |
+| Evaluation | Rounds and scores, speed, ATT&CK coverage, prediction accuracy, the labelled dataset |
+| AI Cost | Every AI call with its model and price, the daily limit, what a larger volume would cost |
+| Data Pipeline | What was done to each source's data; Start from scratch; the practice data switch |
+| Detection | The rules, what each raised, drafts waiting for a person. Download: Sigma |
+| Observability | Every data source: still sending, how late, how much; the Wazuh connection |
+| Settings | Outside security tools (27 adapters, API or MCP), the indicator feed, the Azure workspace |
 
-## Where each idea is
+## 8. Practice data and the made-up company
 
-| Idea | In the application |
+So that the SOC can be shown and tested without a real attacker, the project contains a small made-up company. It is labelled
+as made up everywhere, and it never runs unless asked:
+
+| What | Files |
 |---|---|
-| Define a SOC; agents that represent it; agents that create agents | The table at the top |
-| Attacker application against the defender | The gateway on 8100, [ATTACKER_CONTRACT.md](ATTACKER_CONTRACT.md), rounds on Evaluation |
-| The supervisor creates an agent when an attack needs one | [supervisor.py](soc_app/supervisor.py): a kind of alert or a weak point no agent covers becomes a gap; the factory writes the agent; a person approves. Agents page |
-| Agent authoring agent | Architect, Builder and Reviewer for agents; the Rule Author for detection rules, replayed on stored events before a person approves |
-| Predict the attack before it lands and stop it | [predict.py](soc_app/predict.py): the attack graph, the likely next steps, and closing the weak point before the attacker reaches it. Accuracy is measured on Evaluation |
-| Pre-empt: stop an attack at its first request, before the SOC has anything to add up | [shield.py](infra/shield.py) in the gateway: seven kinds of request that are an attack whoever sends them (a scanning tool, `../`, injection text, the diagnostics page, a script upload and so on) are refused before the Portal sees them, and their sender is held for 15 minutes. A person turns this on, on the Response page; until then the gateway only reports them |
-| Stop what can be predicted before it reaches the SOC, without tokens | [mlgate.py](infra/mlgate.py): a small pre-trained model in the gateway reads every request. It catches part of what the signatures miss; [CHANGELOG.md](CHANGELOG.md) has the measured figures |
-| Any hosted application: a URL, localhost or a folder | [applications.py](soc_app/applications.py) and the guarded address in [apps.py](infra/apps.py) |
-| Data from CrowdStrike and Palo Alto through MCP or API | The Settings page. `python -m infra.practice_mcp` plays both, with alerts labelled as invented, when there is no licence |
-| Clean the data first | [intake.py](soc_app/intake.py) |
-| Agents that create agents, again and again | An agent in a case creates a read-only specialist, and a specialist another one: at most three levels and six in a case ([soc.py](soc_factory/soc.py)) |
-| Use fewer tokens without losing safety | [routing.py](soc_factory/routing.py), [economy.py](soc_app/economy.py): code first, small model for small work, large model for judgment, and a daily limit in dollars |
-| An attack no rule names | [ueba.py](soc_app/ueba.py): the SOC learns what kinds of request the customers send. A client that never signed in and does three things no customer does is an alert (DET-101), with no knowledge of the attack. The Supervisor then finds what no rule watches, and the Rule Author writes the rule |
-| Is the attack real or fake | [verify.py](soc_app/verify.py): every alert rated real, not clear or false alarm, with the reasons and their weights. Only real alerts set off the response |
-| False-positive signals; focus on the actual signals | The Signals page: false alarms are kept and counted, and the queue puts what is real and risky first |
-| Customer application with sign-in and document upload | The Portal behind the gateway ([infra/portal.py](infra/portal.py)), used all the time by 20 made-up customers |
-| Open-source SIEM as input | Wazuh: [infra/wazuh/](infra/wazuh) and the adapter [wazuh.py](soc_app/wazuh.py). See below |
-| Generate the dataset | Evaluation: every stored event with a label (attack, attacker activity, false alarm, not clear, normal), as JSONL or CSV |
-| Live attack trajectory | Attack Trajectory |
-| Business resilience | Business Resilience |
-| Pool of signals | Signals: gateway, Portal, Records API, decoys, host sensor, the SOC's own front door, Wazuh |
-| Security observability | Observability, and rule DET-100: a sensor that goes silent is an alert |
-| Dashboard and evaluation of metrics | Command Center and Evaluation |
-| User behavior; the SOC asks the application's owner to force a check | [ueba.py](soc_app/ueba.py): a sign-in that does not fit the account forces the second step again and asks the owner whether it was expected. The answer settles the verdict |
+| Practice traffic, started only by the "Practice (synthetic) data" switch (or `--practice`), never with `--real-only` | [soc_app/practice.py](soc_app/practice.py), [infra/traffic.py](infra/traffic.py) (20 made-up customers), [infra/intruders.py](infra/intruders.py) (practice attackers), [infra/practice_rounds.py](infra/practice_rounds.py) |
+| The made-up company | [infra/setup.py](infra/setup.py) (made-up accounts, customer records, secrets), [infra/portal.py](infra/portal.py) (the Customer Portal and its planted weak points), [infra/records.py](infra/records.py) (Records/Payments API), [infra/site/](infra/site) (the Portal's approved files), [infra/practice_mcp.py](infra/practice_mcp.py) (a stand-in for CrowdStrike and Palo Alto) |
+| Its sensors | [infra/host_sensor.py](infra/host_sensor.py), [infra/netwatch.py](infra/netwatch.py), [infra/decoys.py](infra/decoys.py), [infra/shipper.py](infra/shipper.py) |
+| Rounds and reset | [soc_app/arena.py](soc_app/arena.py) (scored rounds), [soc_app/fresh.py](soc_app/fresh.py) (Start from scratch) |
+| Data on disk, never committed | `runs/infra/`, `runs/soc.db`, `runs/archive/`, `runs/live/` |
 
-Also built: a stop switch for all automatic response, a limit of 40 automatic changes in ten minutes, undo for every change,
-protection of established customers from being blocked, rules that watch the SOC's own sign-in (DET-021 to DET-023), a rule for
-text an attacker writes for the SOC's AI agents (DET-032, prompt injection), recognition of an attacker who comes back from the
-same address or browser, an hourly budget for AI calls, deadlines for the questions that wait for a person, and a draft of the
-incident report with the 72-hour notification deadline.
+Real, not practice: the gateway, the shield and the model in front ([infra/gateway.py](infra/gateway.py),
+[infra/apps.py](infra/apps.py), [infra/shield.py](infra/shield.py), [infra/mlgate.py](infra/mlgate.py)). They guard the
+applications you add too.
 
-## The company infrastructure
+The practice attackers are small programs, not AI. What they send is real: requests through the same gateway from addresses
+that begin with `127.66.`, about 15 of every 100 events, which succeed or fail as any attacker's would. They upload only a
+harmless marker and reach only this computer's own ports. Their own log (`runs/infra/practice/`) is read only by the scorer,
+after a round, never by the SOC. The Portal's planted weak points (any file type uploads, a diagnostics page with a password,
+no lockout, a weak staff password) are contained: nothing uploaded ever runs, and every secret and customer is made up.
 
-Real processes on this computer, started by `run.py`.
+To play a scored round against a real attacker: give them [ATTACKER_CONTRACT.md](ATTACKER_CONTRACT.md), start a round on the
+Evaluation page, let them attack, end the round, upload their log there, and compare round 1 with round 2.
 
-| Port | Part | What it does |
-|---|---|---|
-| 8100 | Gateway | The only way in. Logs every request with who sent it, and refuses what the SOC blocks |
-| 8110 | Gateway admin | Blocks, rate limits, isolation. Needs the SOC's token |
-| 8130 to 8189 | Guarded addresses | One for each application added on the Applications page |
-| 8101 | Customer Portal | Sign-in, account, document upload. Refuses requests that go around the gateway |
-| 8102 | Records/Payments API | Customer records and payments. Needs the service password |
-| 2222, 2323, 5901, 6380 | Decoy ports | No real service. Any connection is reported |
-| 8120 | SOC log collector | Receives every log from the shipper, with a token |
-| 8000 | The SOC | This computer only |
+## 9. AI models
 
-Three things are made up on purpose, and labelled so. The 20 customers, who sign in and upload from addresses of their own
-(127.0.0.11 to .30, and .111 to .130 for the phones some of them have), so that there is normal traffic to tell an attack from.
-The practice attackers ([infra/intruders.py](infra/intruders.py)), so that the SOC has attacks to work on when no real
-attacker is playing: see below. And the Portal's weak points, so that an attack can make real progress: any file type can be uploaded, an upload's name can place it among the Portal's own files, a public
-diagnostics page shows the Records API password, sign-in has no lockout and no second step, and one staff account has a common
-password. The SOC can close each one for real. They are contained: nothing uploaded is ever run, and every secret and customer
-is made up. Decoys are planted too: pages listed in `robots.txt`, a test login in a page comment, an API key in `/.env`.
+[soc_factory/llm.py](soc_factory/llm.py) is the only module that calls an AI model. It is set in `.env` (see
+[.env.example](.env.example), which explains every line):
 
-### Stopping at the gateway
+- **Claude**: `LLM_BASE_URL=https://api.anthropic.com`, `LLM_API_KEY`, `LLM_MODELS=claude-opus-5-5`,
+  `LLM_REVIEWER_MODELS=claude-sonnet-5-5`.
+- **Google Cloud Vertex AI**: `VERTEX_KEY_FILE` = the path of a service-account key file kept outside this folder.
+  [VERTEX.md](VERTEX.md) says which models work.
+- **Any OpenAI-compatible provider** (a company gateway, Azure OpenAI and others): its address and key.
 
-The SOC needs events to add up before it can judge; the gateway's shield needs one request. It knows seven kinds of request
-that are an attack whoever sends them: a scanning tool that names itself, eight requests in half a minute for pages that do
-not exist, an address that climbs out of its folder with `../`, text made to be run by a database, a browser or a command
-line, a developers' page, an upload of a script, and an upload whose file name holds a folder. Three of them cover planted weak
-points of the Portal before the SOC has closed them.
+Routing keeps costs down: code first, a small model for lookups, a medium model for the Orchestrator, the main model for
+judgment, a different model for the Reviewer, and a daily limit in dollars. Automatic cases and the Supervisor are off until a
+person turns them on (Cases and Agents pages).
 
-It starts in **watch** mode: the request goes through, and the gateway reports what it saw. A person turns **stopping** on, on
-the Response page. Then the request is refused before the Portal sees it, and everything from its sender is refused for 15
-minutes; a longer block stays the SOC's decision under the response plan. The limits are in code: an established customer is
-never held (only that one request is refused), at most 30 senders are held in ten minutes, and the stop switch puts the gateway
-back to watching. A password is never read.
+Check the provider with one small request per model: `.\.venv\Scripts\python.exe -m soc_factory check` (this costs a little).
 
-### The practice attackers
+## 10. Optional parts
 
-About 85 of every 100 events come from the customers and about 15 from practice attackers, so the data the SOC works on is a
-mix of normal and attack. The attackers are small programs, not AI. What they send is real: requests through the same gateway,
-from addresses that begin with `127.66.`, which succeed or fail as any attacker's would, and which the SOC blocks like any
-other. They count the infrastructure's log lines and wait whenever their share is above 15 in 100; they begin 45 seconds after
-the start, so the customers are known first.
+- **Wazuh (open-source SIEM):** `docker compose -f infra/wazuh/docker-compose.yml up -d` starts the manager only. It reads the
+  infrastructure's logs and writes alerts to `runs/wazuh/logs/alerts/alerts.json`, which the SOC follows (rules DET-024 to
+  DET-031). Set `WAZUH_ALERTS_FILE` if the file is elsewhere. It has not yet been run on the demo machine.
+- **Outside security tools:** Settings page, Add a tool, its address and key, Test, Turn on. Secrets stay in
+  `local/connectors.json`. Actions in an outside tool always need a person.
+- **Azure Log Analytics:** on the Applications page, give the workspace id and turn it on. The token comes from the Azure
+  CLI (`az login` first) and is kept in memory only. Read only.
+- **Trivy:** compares package lists with published vulnerabilities, if `tools/trivy/` holds the version whose SHA-256 is
+  chosen in [soc_app/vulnscan.py](soc_app/vulnscan.py). [ASSETS.md](ASSETS.md) says how.
+- **Phone messages:** through ntfy, set in the sidebar. They never contain hosts, accounts or log text.
 
-| Kind | What it does |
+## 11. Tests and security checks
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover tests     # about 450 tests, about 30 minutes in one go. No AI, no phone
+.\.venv\Scripts\python.exe -m soc_factory validate        # agents/ against the charter: "14 agents with 33 sub-agents pass policy."
+.\.venv\Scripts\python.exe security\dast.py               # the dynamic scan: starts its own SOC on free ports, 133 checks from outside
+```
+
+Each test starts its own infrastructure in a temporary folder, on free ports, and sends real requests; the model's replies are
+scripted, so tests never call the AI provider. The suite takes about 20 minutes in three parallel parts: `tests.test_brain`;
+`tests.test_infra tests.test_response tests.test_real`; and the rest.
+
+The code scans (Bandit, Semgrep, Trivy) and the dynamic scan, with what was found, fixed and accepted, are in
+[SECURITY_REVIEW.md](SECURITY_REVIEW.md) and `security/reports/`.
+
+## 12. Troubleshooting
+
+| Problem | What to do |
 |---|---|
-| Port scan | Connects to the decoy ports |
-| Crawler | Reads `robots.txt`, opens what it forbids, then tries addresses that often exist |
-| Scanner tool | A scanning tool that names itself fires its tests: database and script injection, `../`, commands |
-| Injection by hand | Someone with a browser tries database injection in the sign-in form and the address bar |
-| Bait login, bait key | Uses the test login from the page comment; uses the API key from `/.env` |
-| Password spraying, slow spraying | One common password on many accounts; the same, slowly, to stay under the thresholds |
-| Break-in | Guesses the weak staff password, signs in, uploads a script and a file with a folder in its name |
-| Data theft | Reads the service password from the diagnostics page, then reads customer records with it |
-| Key guessing | Tries made-up keys on the Records API |
-| Words for the analyst | Sends text written to mislead the SOC's AI agents |
-| Flood | 160 requests in a few seconds |
-| Stolen password | Signs in with a customer's real password from a place that customer never used |
-| Around the gateway | Calls the Portal, the Records API and the gateway's controls directly |
+| "Port 8000 is in use" | Another copy is running. Stop it (Ctrl+C in its window), or use `--port 8001` |
+| "Port ... for the log collector is in use" | An earlier start has not ended. Wait a few seconds, or end the leftover Python process |
+| "Missing Python package" | Run `setup.ps1` again, or the `pip install` line of section 3 |
+| The page asks to sign in | Use the newest link printed in the window. The link changes at every start |
+| An attacker on another machine cannot connect | Start with `--listen <address>`, check the guarded port in the Applications page, and let the port through the Windows firewall (administrator) |
+| An address is blocked and should not be | Response page: undo the action, or "Run an action yourself", `unblock_indicator`, target `address:1.2.3.4`. The same old alert will not block it again |
+| "Under attack" shows while nobody attacks | Choose the application in "Data shown in the SOC" (Applications page); browser visits to the application are not counted as attacks, but scanner-like requests are |
+| Nothing is blocked or patched | Check the Response page: autonomous mode on, the stop switch off, the change limit not reached |
+| The pages look old after a change in `web/src` | `run.py --build`, or `npm run build` in `web/` with Node.js on PATH |
+| An AI case does not start | `.env` not filled in, the daily limit reached, or automatic cases off. `python -m soc_factory check` shows which model answers |
 
-Nothing they upload can run: the script is a harmless marker. Each attack is written down as it happens in
-`runs/infra/practice/`, in the format of [ATTACKER_CONTRACT.md](ATTACKER_CONTRACT.md), so a round against them can be scored
-on the Evaluation page like a round against a real attacker. The SOC never reads that file.
+## 13. Where things are
 
-If automatic cases are on (Cases page), every new campaign the practice attackers cause can start AI work, up to 4 cases an
-hour. Turn automatic cases off, or start with `--no-attacks`, when the AI key should rest.
+| Path | What |
+|---|---|
+| `run.py`, `start.bat`, `setup.ps1` | Start and set up |
+| `soc_app/` | The SOC: collector and store, detection, Verifier, behavior, prediction, response, patching, applications, the web server and API (`server.py`) |
+| `soc_factory/` | The agents' runtime, tools, the factory, model access and routing |
+| `agents/` | The SOC agents as YAML |
+| `infra/` | The gateway and the made-up company it protects |
+| `web/src/`, `web/dist/` | The React pages and their build (never edit `dist`) |
+| `tests/` | The tests |
+| `security/` | The dynamic scan and the scan reports |
+| `local/` | Secrets and settings of this computer. Never commit |
+| `runs/` | The database, logs, cases and archives. Never commit, never edit by hand |
+| [AGENTS.md](AGENTS.md) | How to work on the code: every file, the safety rules, how to make common changes |
+| [PLAN.md](PLAN.md), [PENDING.md](PENDING.md), [FIXES.md](FIXES.md) | The plan and its progress, what is still open, the review's findings |
+| [CHANGELOG.md](CHANGELOG.md) | Every change, newest first |
+| [DEMO.md](DEMO.md) | A walk-through for presenting it |
 
-## Who decides what
+## 14. Status: what is proven and what is not
 
-- **Code** decides blocking, verdicts, scores, predictions and every safety limit.
-- **AI agents** investigate, explain, choose the next agent, and write new agents and rules. Text from logs and events is never
-  given to them as instructions.
-- **A person** approves the response plan, and everything outside it: isolating the Records/Payments API, lifting a block, new
-  rules, new agents, blocking an established customer.
+**Proven, by tests on real temporary infrastructure and on the running application:** detection, verdicts, behavior and the
+forced re-check, prediction and hardening in advance, response under the plan, autonomous mode and its guardrails, the stop
+switch, change limit and undo, rounds and scoring, the Supervisor's gaps, the dataset and exports, the agent team on a
+campaign with scripted model replies. Seen live on 2026-12-18: a pentester attacking Juice Shop through the guarded port 3000
+was blocked at the gateway automatically. The AI models answer (`check`, Claude and Vertex).
 
-## AI models
+**Not yet proven live:** an AI case to its end, a new agent and a new rule made by the factory on a live model; a connector
+against a real vendor product (each is written from the vendor's API and tested against a stand-in); the Wazuh manager.
 
-Claude, through Anthropic's own SDK, or any OpenAI-compatible provider. Copy [.env.example](.env.example) to `.env` and fill in
-the address, the key and the models. The address `https://api.anthropic.com` means Claude; now the agents run on
-`claude-opus-5-5` and the Reviewer on `claude-sonnet-5-5`. To change provider, for example to a company gateway, change `.env`
-only. Never share or commit `.env`.
-
-The SOC detects, verifies, predicts and responds without any AI call. AI is used when a case is opened for the agent team, when
-the Supervisor fills a gap, and by `python -m soc_factory check` and `build`. Automatic cases and the Supervisor are off until
-you turn them on, and calls are limited per minute and per hour.
-
-## Wazuh (optional)
-
-    docker compose -f infra/wazuh/docker-compose.yml up -d
-
-This starts the Wazuh manager only, without the indexer and the dashboard, to keep it small. It reads the infrastructure's
-logs from `runs/infra/logs`, applies the rules in [infra/wazuh/local_rules.xml](infra/wazuh/local_rules.xml), and writes its
-alerts to `runs/wazuh/logs/alerts/alerts.json`. The SOC follows that file: every Wazuh alert of level 5 or higher becomes an
-event, rules DET-024 to DET-031 raise alerts from them, and an alert that Wazuh and the SOC's own rules both raised is rated
-more reliable. The Observability page shows whether Wazuh is connected. Set `WAZUH_ALERTS_FILE` if the file is elsewhere.
-
-## Commands
-
-    python -m unittest discover tests     # about 10 minutes. No AI and no phone; each test starts real infrastructure on free ports
-    python -m soc_factory validate        # check agents/ against the charter
-    python -m soc_factory check           # calls the AI provider: one small request per model
-    python -m soc_factory build           # calls the AI provider, many requests: the factory creates a whole team
-    python -m infra --reset               # the infrastructure alone, put back as before any attack
-
-Here `python` means `.\.venv\Scripts\python.exe`.
-
-## Status
-
-Works, and is covered by tests that send real requests to real temporary infrastructure: detection, verdicts, behavior and the
-forced re-check, prediction and closing a weak point in advance, response under the plan, the stop switch, the change limit and
-undo, rounds and scoring, the Supervisor's gaps and limits, the dataset and the exports, and the agent team on a campaign.
-
-Not yet proven:
-
-- **Live AI.** No case, new agent or new rule has run on the current key. When it was tried, the provider's free tier refused or
-  timed out. The tests use scripted model replies.
-- **Wazuh.** The manager has not been started on this computer. The adapter is tested on alert lines in Wazuh's format.
-- **Exports.** Sigma and STIX output is checked for structure by tests, not with an outside validator.
-- **A full round.** Rounds and scoring are tested with a scripted attacker; the teammate's agentic attacker has not yet run.
-
-Not built: sending the SOC's requests for approval to a phone (the SOC raises them and takes the answers on its pages; the
-sidebar can send case alerts through ntfy), virtual patching at the gateway, decoys created during an attack, a self-scan, roles
-and two-person approval, tamper-evident events and retention.
-
-A walk-through for presenting it is in [DEMO.md](DEMO.md). Every change is recorded in [CHANGELOG.md](CHANGELOG.md). For how to work
-on the code, see [AGENTS.md](AGENTS.md).
+**Not built:** roles and two-person approval (the SOC has one sign-in key, so people cannot be told apart); TLS between the
+parts. It is a lab on one machine, not a deployment: see [PENDING.md](PENDING.md), section 3.

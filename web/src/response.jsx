@@ -25,7 +25,8 @@ function Plan({ plan, act }) {
     <section className="card">
       <div className="card-head">
         <h2>Response plan</h2>
-        <span className={`status ${approved ? 'done' : 'waiting'}`}><i />{approved ? `Approved at ${clock(approved.approved)} UTC` : 'Not approved'}</span>
+        <span className={`status ${approved ? 'done' : 'waiting'}`}><i />{approved ? (approved.by === 'autonomous mode' ? 'In force by itself: autonomous mode'
+          : `Approved at ${clock(approved.approved)} UTC`) : 'Not approved'}</span>
       </div>
       <p>{approved
         ? 'The SOC takes the actions this plan allows by itself, at once. Everything else waits for a person below.'
@@ -242,6 +243,57 @@ function Record({ actions, act }) {
   )
 }
 
+/** Autonomous mode: no person approves the plan or a request; the guardrails below still hold. */
+function Autonomous({ auto, act }) {
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2><Icon name="power" />Autonomous mode</h2>
+        <span className={`status ${auto ? 'done' : 'waiting'}`}><i />{auto ? `On since ${clock(auto.since)} UTC` : 'Off: actions wait for a person'}</span>
+      </div>
+      <p>{auto
+        ? 'The SOC acts by itself: the response plan is in force without anyone approving it, the self-scan patches open weak points, and what the SOC\'s own code proposes outside the plan runs after 5 seconds. Nobody needs to be at this page.'
+        : 'Every action outside an approved plan waits for a person, and the plan needs a person\'s yes.'}</p>
+      <dl className="pairs">
+        <dt>Guardrails that always hold</dt>
+        <dd>The stop switch; at most 40 changes in ten minutes; never block this computer or an established customer; never isolate the
+          Records/Payments API, lift a block, act in an outside tool or repair a system whose check failed three times without a person;
+          the plan's never list. Blocks and patches end by themselves.</dd>
+        <dt>AI agents</dt>
+        <dd>Only the tools of their own role. Inside the plan only: anything else is refused, not asked. Each action's target must appear in
+          the case's alert or in a tool result; a name only the model wrote is refused. At most 30 changes per case. Every finding must cite
+          evidence. New detection rules and lessons are read by a person first.</dd>
+      </dl>
+      <div className="controls">
+        {auto
+          ? <button className="quiet" onClick={() => act('response/autonomous', { on: false }, 'Turn autonomous mode off? Actions will wait for a person again.')}>Turn off</button>
+          : <button className="primary" onClick={() => act('response/autonomous', { on: true }, 'Turn autonomous mode on? The SOC will block, patch and repair by itself, inside the guardrails.')}>Turn on</button>}
+      </div>
+    </section>
+  )
+}
+
+/** A person's choice: what the SOC proposed runs by itself when nobody answers in 30 seconds. */
+function GoAhead({ after, act }) {
+  const on = after > 0
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2><Icon name="clock" />When nobody answers</h2>
+        <span className={`chip ${on ? 'warn' : 'good'}`}>{on ? `On: what the SOC proposed runs after ${after} s without an answer` : 'Off: requests wait for a person'}</span>
+      </div>
+      <p className="note">For a live attack with nobody at this page. A request the SOC raised runs as proposed after 30 seconds without an answer, and the
+        record says it was allowed by the silence. Still always a person's: new rules and lessons, the Records/Payments API, lifting a block, outside
+        tools, a repair that failed three times, anything while the stop switch is on or past 40 changes in ten minutes, and an established customer.</p>
+      <div className="controls">
+        {on
+          ? <button className="quiet" onClick={() => act('response/go-ahead', { seconds: 0 }, 'Turn it off? Requests will wait for a person again.')}>Turn off</button>
+          : <button className="primary" onClick={() => act('response/go-ahead', { seconds: 30 }, 'Let what the SOC proposed run by itself when nobody answers in 30 seconds?')}>Go ahead after 30 s without an answer</button>}
+      </div>
+    </section>
+  )
+}
+
 function Patching({ act }) {
   const [p, setP] = useState(null)
   const [gate, setGate] = useState({})
@@ -301,9 +353,11 @@ export function Response() {
       {overview?.enabled && (
         <>
           {!overview.running && <p className="note">The playbook is not running.</p>}
+          <Autonomous auto={overview.autonomous} act={act} />
           <Safety overview={overview} act={act} />
           <Shield shield={overview.shield} kill={overview.kill_switch} act={act} />
           <Plan plan={overview.plan} act={act} />
+          <GoAhead after={overview.go_ahead_after} act={act} />
           <Patching act={act} />
           <AttackTypes campaigns={overview.attack_types ?? []} />
           <Waiting waiting={overview.waiting} act={act} />

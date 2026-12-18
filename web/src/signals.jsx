@@ -101,7 +101,7 @@ function Model({ m }) {
 }
 
 export function Signals() {
-  const [data, error, reload] = useLive('signals', 3000)
+  const [data, error, reload] = useLive('signals', 1500)
   const [message, act] = useAct(reload)
   const [tab, setTab] = useState('queue')
   if (error) return <p role="alert">{error}</p>

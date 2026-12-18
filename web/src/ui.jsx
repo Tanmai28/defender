@@ -11,9 +11,13 @@ export function useLive(path, ms = 3000, deps = []) {
   const load = useRef(() => {})
   useEffect(() => {
     let current = true
-    load.current = () => api(path).then((r) => { if (current) { setData(r); setError('') } }, (e) => current && setError(e.message))
+    let busy = false  // a page polled every second never piles up questions: the next waits for the answer to the last
+    load.current = () => {
+      busy = true
+      return api(path).then((r) => { if (current) { setData(r); setError('') } }, (e) => current && setError(e.message)).finally(() => { busy = false })
+    }
     load.current()
-    const timer = setInterval(() => load.current(), ms)
+    const timer = setInterval(() => { if (!busy && !document.hidden) load.current() }, ms)
     return () => { current = false; clearInterval(timer) }
   }, [path, ms, ...deps]) // eslint-disable-line react-hooks/exhaustive-deps
   return [data, error, () => load.current()]

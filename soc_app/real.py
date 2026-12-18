@@ -29,6 +29,11 @@ from .telemetry import COMPONENTS, Store
 MAX_HITS = 25
 TECHNIQUE = re.compile(r"T\d{4}(\.\d{3})?")
 SEVERITIES = ("low", "medium", "high", "critical")
+# Guardrails on AI agents' actions (RealEnvironment.approve)
+MAX_AGENT_CHANGES = 30   # changes the agents may ask for in one case (a full real case uses about a dozen)
+GROUNDED_KEYS = ("target", "weakness_id", "item", "path")  # what an action changes must come from the case's evidence
+GROUNDED = {"portal", "records", "gateway", SERVICE_ACCOUNT}  # the company's own services, known without a lookup
+PERSON_ONLY_TOOLS = {"deploy_detection_rule", "record_lesson"}
 CHANGES = {"isolate_host", "disable_account", "clean_host", "remove_persistence", "reset_credentials"}
 
 # What the SOC knows about the systems it protects. Accounts come from the Portal itself.
@@ -75,6 +80,7 @@ class RealEnvironment:
         self.checks: dict[str, bool] = {}
         self.drafts: dict[str, dict[str, Any]] = {}
         self.actor, self.approved_by = "agents", "plan"
+        self.changes = 0  # changes the agents asked for in this case (MAX_AGENT_CHANGES)
         with store.lock, store.db:
             store.db.execute("CREATE TABLE IF NOT EXISTS lessons (number INTEGER PRIMARY KEY, time TEXT, for TEXT, lesson TEXT, reason TEXT, "
                              "approved_by TEXT, campaign TEXT)")
@@ -134,11 +140,34 @@ class RealEnvironment:
     def unresolved(self) -> list[str]:
         return [*(f"{t} has not passed a repair check" for t, ok in sorted(self.checks.items()) if not ok), *self.responder.unresolved()]
 
+    def ungrounded(self, tool: str, args: dict[str, str]) -> list[str]:
+        """Guardrail against a model's made-up target: each value an action would change (target, weakness, item, path) must appear in
+        this case's alert or in a tool result the case already has. What the model only wrote itself does not count."""
+        seen = json.dumps([self.alerts, self.evidence], default=str).lower()
+        if "weakness_id" in args:  # a real weak point of the Portal, open or already closed, is no invention either
+            try:
+                seen += json.dumps([w["id"] for w in self.responder.controls.call("portal", "status")["weaknesses"]]).lower()
+            except Exception:  # noqa: BLE001  without the Portal's answer only the evidence counts
+                pass
+        if tool in PERSON_ONLY_TOOLS:  # rules and lessons always go to a person, who reads them
+            return []
+        return [f"{k} {v}" for k, v in args.items() if k in GROUNDED_KEYS and v.strip().lower() not in GROUNDED
+                and v.strip().lower().removeprefix("address:") not in seen]
+
     def approve(self, agent: str, tool: str, args: dict[str, str]) -> bool:
-        """True if the approved plan allows it, or a person said yes on the Response page. Nothing else counts."""
+        """True if the approved plan allows it, or a person said yes on the Response page. Nothing else counts.
+        In autonomous mode nothing waits: what the plan and the code rules allow runs, everything else is refused, not asked."""
         self.actor = agent
         target = args.get("target", "")
+        if wrong := self.ungrounded(tool, args):
+            self._refuse(agent, tool, args, f"Not in this case's evidence: {', '.join(wrong)[:200]}. Look it up with a tool first; "
+                                            "an action never runs on a name only the model wrote.")
+        self.changes += 1
+        if self.changes > MAX_AGENT_CHANGES:
+            self._refuse(agent, tool, args, f"The agents already asked for {MAX_AGENT_CHANGES} changes in this case. That is the limit.")
         why = self.responder.why_ask(tool, target, self.severity)
+        if why and self.responder.autonomous():
+            self._refuse(agent, tool, args, f"Outside what the agents may do by themselves: {why}")
         if not why:
             self.approved_by = "plan"
             self.note(f"{tool} {target}: inside the approved response plan, so it runs now.")
@@ -151,6 +180,12 @@ class RealEnvironment:
                                    self.campaign)
         self.approved_by = "person"
         return yes is True
+
+    def _refuse(self, agent: str, tool: str, args: dict[str, str], why: str) -> None:
+        """A guardrail stopped an agent's action: recorded, told to the agent, and nothing changes."""
+        self.note(f"{tool} {args.get('target', '')}: refused by a guardrail. {why}")
+        self.responder._record(agent, tool, args.get("target", ""), args, args.get("reason", ""), "guardrail", "refused", why[:400], self.campaign)
+        raise Refused(why)
 
     def run_tool(self, name: str, args: dict[str, str]) -> Any:
         if name in self.responder.tools:

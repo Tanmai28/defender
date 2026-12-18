@@ -1,6 +1,6 @@
 // Command Center: the whole SOC on one screen. Every figure is read from the SOC's own database and the infrastructure's controls.
 import { Icon } from './icons.jsx'
-import { usePulse } from './pulse.jsx'
+import { PracticeSwitch, usePulse } from './pulse.jsx'
 import { clock, Dot, Empty, Line, num, Off, pct, Sev, span, Stats, useLive, Verdict, words } from './ui.jsx'
 
 function Lifecycle({ phases, p, cases }) {
@@ -104,12 +104,81 @@ function Ahead({ ready }) {
   )
 }
 
+const STAGE_TONE = { Detect: 'warn', Judge: '', Respond: 'bad', Fix: 'good', Prove: 'good', Person: '', Recover: '' }
+
+/** The automatic response, step by step: detected, judged, answered, fixed, proven, and what waits for a person (App.story). */
+function Story({ s }) {
+  if (!s) return null
+  const c = s.counts
+  return (
+    <section className="card story">
+      <div className="card-head"><h2><Icon name="protect" />Automatic response, step by step</h2>
+        <small>{num(s.automatic_actions)} actions taken by the SOC under the approved plan · {num(s.by_person)} by a person</small></div>
+      <ol className="flow" aria-label="Stages">
+        {[['Detect', 'alerts raised'], ['Judge', 'verdicts'], ['Respond', 'addresses blocked or slowed'], ['Fix', 'patches and covers'], ['Prove', 'fixes proven'], ['Person', 'person steps and waiting']].map(([k, note]) => (
+          <li key={k} className={STAGE_TONE[k]}><b>{num(c[k])}</b><span>{k}</span><small>{note}</small></li>
+        ))}
+      </ol>
+      {s.steps.length ? (
+        <ol className="mini">
+          {s.steps.map((x, i) => (
+            <li key={i} className={`step ${STAGE_TONE[x.stage] ?? ''}`}>
+              <span><span className="chip">{x.stage}</span> {x.text}</span>
+              <small>{clock(x.time)}{x.until !== x.time ? `–${clock(x.until)}` : ''} · {x.who}{x.approved_by ? ` · allowed by ${x.approved_by}` : ''}</small>
+            </li>
+          ))}
+        </ol>
+      ) : <p className="note">Nothing yet: the steps appear here as the SOC takes them.</p>}
+    </section>
+  )
+}
+
+/** For an executive: what is happening now, in the fewest numbers. Counted in code from the stored events, every second. */
+function Glance() {
+  const [g] = useLive('glance', 1000)
+  if (!g?.enabled) return null
+  const now = g.attack_requests_last_minute
+  const s = g.senders
+  return (
+    <section className={`card glance ${now ? 'under-attack' : ''}`} aria-live="polite">
+      <div className="card-head">
+        <h2><Icon name={now ? 'attack' : 'check'} />{now ? `Under attack: ${num(now)} attack requests in the last minute` : 'No attack request in the last minute'}</h2>
+        <small>{g.shown_app ? `Data of ${g.shown_app}` : 'All data'} · {clock(g.time)}{g.last_attack ? ` · last attack request ${clock(g.last_attack)}` : ''}</small>
+      </div>
+      {g.blocked_now?.length ? (
+        <div className="blocked-now" role="status">
+          <Icon name="lock" />
+          <div>
+            <b>{g.blocked_now.filter((b) => b.attacker).map((b) => b.target).slice(0, 3).join(', ') || g.blocked_now[0].target}
+              {g.blocked_now.length > 3 ? ` and ${g.blocked_now.length - 3} more` : ''} {g.blocked_now.length === 1 ? 'is' : 'are'} blocked at the gateway</b>
+            <small>Every request from {g.blocked_now.length === 1 ? 'this address' : 'these addresses'} is refused before it reaches the application
+              (until {clock(g.blocked_now[0].until)}): {g.blocked_now[0].reason}. <a className="text-link" href="#/response">Response</a></small>
+          </div>
+        </div>
+      ) : null}
+      <Stats items={[
+        ['Events', num(g.events), `${num(g.requests_last_minute)} requests in the last minute`],
+        ['Attack requests', num(g.attack_requests), `of ${num(g.requests)} requests: recognized as attacks, or an attacker's that are not ordinary browsing`, g.attack_requests ? 'bad' : ''],
+        ['Recognized as attacks', num(g.flagged), 'requests the shield or the model flagged', g.flagged ? 'warn' : ''],
+        ['Attackers', num(s.attackers), `addresses that sent attack requests; ${num(g.attacks)} attacks open`, s.attackers ? 'bad' : ''],
+        ['Unidentified senders', num(s.unidentified), `${num(s.unidentified_requests)} requests; neither attacker nor signed-in user`, s.unidentified ? 'warn' : ''],
+        ['Signed-in users', num(s.visitors), `of ${num(s.all)} senders`],
+        ['Alerts', num(g.alerts.all), `${num(g.alerts.real)} real · ${num(g.alerts.false)} false · ${num(g.alerts.unsure)} being judged`],
+        ['Stopped', num(g.refused_requests), `requests refused; ${g.blocked == null ? '–' : num(g.blocked)} blocked now`],
+        ['Assets', num(g.assets.all), `${num(g.assets.by_attack)} first found through an attack; ${num(g.assets.unlisted)} not on the list`],
+        ['Waiting for a person', num(g.waiting_for_a_person), 'requests to decide', g.waiting_for_a_person ? 'warn' : ''],
+      ]} />
+      <Story s={g.story} />
+    </section>
+  )
+}
+
 export function Command({ data }) {
   const p = usePulse()
-  const [r] = useLive('resilience?minutes=15', 5000)
-  const [t] = useLive('trajectory', 4000)
-  const [cases] = useLive('cases', 6000)
-  const [ready] = useLive('readiness', 5000)
+  const [r] = useLive('resilience?minutes=15', 3000)
+  const [t] = useLive('trajectory', 1500)
+  const [cases] = useLive('cases', 3000)
+  const [ready] = useLive('readiness', 3000)
   if (!p) return <p role="status">Loading...</p>
   if (!p.enabled) {
     return (
@@ -133,6 +202,8 @@ export function Command({ data }) {
           step and closes it first, and keeps customers served while it does. {data.agents} agents with {data.sub_agents} sub-agents
           stand behind it{data.created_agents ? `, ${data.created_agents} of them created by the factory's agents` : ''}.</p>
       </header>
+      <Glance />
+      <PracticeSwitch />
       <Stats items={[
         ['Customers served', r?.enabled ? pct(r.customers_served_share, 1) : '–', 'of customer requests, last 15 minutes', r?.customers_served_share != null && r.customers_served_share < 99 ? 'warn' : ''],
         ['Attack traffic refused', r?.enabled ? pct(r.attack_refused_share, 1) : '–', `${num(r?.attackers ?? 0)} attacking addresses known`],

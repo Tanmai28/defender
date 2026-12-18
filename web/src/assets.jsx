@@ -3,9 +3,9 @@
 // Paths are what a sender chose to ask for: shown as text only.
 import { useState } from 'react'
 import { Icon } from './icons.jsx'
-import { day, Empty, num, Off, Stats, useAct, useLive } from './ui.jsx'
+import { clock, day, Empty, num, Off, Stats, useAct, useLive } from './ui.jsx'
 
-const TABS = [['attack', 'Found through attacks'], ['all', 'All assets'], ['known', 'Known vulnerabilities'], ['wishes', 'What attackers look for'], ['meaning', 'What counts as an asset']]
+const TABS = [['checked', 'Door or not'], ['attack', 'Found through attacks'], ['all', 'All assets'], ['known', 'Known vulnerabilities'], ['wishes', 'What attackers look for'], ['meaning', 'What counts as an asset']]
 const FINDING = {
   weak: ['Weak point', 'bad'], claim: ['List is wrong', 'bad'], exposed: ['Exposed', 'bad'], blind: ['Not watched', 'warn'], unchecked: ['Not checked', 'warn'],
   path: ['Open way in', 'bad'], unlisted: ['Not on the list', 'warn'], owner: ['No owner', 'warn'],
@@ -35,13 +35,24 @@ const Mark = ({ on, label }) => <span className={`mark-cell ${on ? 'on' : ''}`}>
 
 const sentence = (text) => (text.endsWith('.') ? text : `${text}.`)
 
+// The totals for one service, counted as the register counts them (soc_app/register.py): decoys left out.
+const countsOf = (assets) => {
+  const real = assets.filter((a) => !a.decoy)
+  return { all: real.length, unlisted: real.filter((a) => !a.claimed).length, by_attack: real.filter((a) => a.found_by === 'attack').length,
+    protected: real.filter((a) => a.protected).length, confirmed: real.filter((a) => a.confirmed).length, no_owner: real.filter((a) => !a.owner).length }
+}
+
 export function Assets({ asset: asked }) {
   const [picked, setTab] = useState(null)
-  const tab = picked ?? (asked ? 'all' : 'attack')
-  const [data, error, reload] = useLive('register', 6000)
+  const [service, setService] = useState('')
+  const tab = picked ?? (asked ? 'all' : 'checked')
+  const [all, error, reload] = useLive('register', 2000)
   if (error) return <p role="alert">{error}</p>
-  if (!data) return <p role="status">Loading...</p>
-  if (!data.enabled) return <><header className="page-head"><h1>Assets</h1></header><Off what="The asset register" /></>
+  if (!all) return <p role="status">Loading...</p>
+  if (!all.enabled) return <><header className="page-head"><h1>Assets</h1></header><Off what="The asset register" /></>
+  const services = [...new Set(all.assets.filter((a) => !a.ended && a.service).map((a) => a.service))].sort()
+  const mine = service ? all.assets.filter((a) => a.service === service) : all.assets
+  const data = service ? { ...all, assets: mine, counts: countsOf(mine.filter((a) => !a.ended)) } : all
   const c = data.counts
   return (
     <>
@@ -57,10 +68,15 @@ export function Assets({ asset: asked }) {
         ['Protected', `${num(c.protected)} of ${num(c.all)}`, 'confirmed, watched and with no open weakness', c.protected === c.all ? 'good' : 'warn'],
         ['No owner', num(c.no_owner), 'nobody to call when it is attacked', c.no_owner ? 'warn' : 'good'],
       ]} />
+      <label className="field inline"><span>Show the assets of</span>
+        <select value={service} onChange={(e) => setService(e.target.value)}>
+          <option value="">every service, the SOC's own lab and this computer included</option>
+          {services.map((s) => <option key={s} value={s}>{s}</option>)}
+        </select></label>
       <div className="tabs" role="tablist" aria-label="Assets">
         {TABS.map(([k, label]) => <button key={k} aria-current={tab === k ? 'true' : undefined} onClick={() => setTab(k)}>{label}</button>)}
       </div>
-      {tab === 'attack' ? <ByAttack data={data} /> : tab === 'all' ? <All key={asked} data={data} reload={reload} asked={asked} /> : tab === 'known' ? <Known scan={data.scan} assets={data.assets} /> : tab === 'wishes' ? <Wishes data={data} /> : <Meaning data={data} />}
+      {tab === 'checked' ? <Checked asked={all.asked} service={service} /> : tab === 'attack' ? <ByAttack data={data} /> : tab === 'all' ? <All key={asked} data={data} reload={reload} asked={asked} /> : tab === 'known' ? <Known scan={data.scan} assets={data.assets} /> : tab === 'wishes' ? <Wishes data={data} /> : <Meaning data={data} />}
     </>
   )
 }
@@ -260,6 +276,60 @@ function Known({ scan, assets }) {
         </ul>
       </section>
     </>
+  )
+}
+
+const WHAT = {
+  door: ['Real door', 'bad', 'The application answered with its own content: an asset.'],
+  'home page only': ['Not a door: home page', '', 'The application gave its home page, as it does for any path it does not have.'],
+  'not found': ['Not found', '', 'The application said there is nothing there.'],
+  error: ['Error', 'warn', 'The application failed on it: it was reached, and something broke.'],
+  refused: ['Refused', 'good', 'The gateway refused it before it reached the application.'],
+}
+
+/** Every path asked of each application and what it really was, counted from the stored events (Applications.asked). */
+function Checked({ asked, service }) {
+  const [only, setOnly] = useState('')
+  if (!asked) return <Empty>Nothing asked yet.</Empty>
+  const apps = Object.entries(asked.apps).filter(([a]) => !service || a === service)
+  const rows = asked.paths.filter((p) => (!service || p.app === service) && (!only || p.what === only))
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Door or not: every path asked, and what it really was</h2><small>counted from the stored requests; the SOC's own self-test left out</small></div>
+      {apps.length ? apps.map(([a, c]) => (
+        <Stats key={a} items={[
+          [`${a}: paths asked`, num(c.paths), 'different paths, all senders'],
+          ['Real doors', num(c.doors), 'answered with its own content', c.doors ? 'bad' : ''],
+          ['Not doors: home page', num(c.home_page_only), 'only the home page, given for any unknown path'],
+          ['Not found', num(c.not_found), 'the application said nothing is there'],
+          ['Errors', num(c.errors), 'the application failed on the request', c.errors ? 'warn' : ''],
+          ['Refused', num(c.refused), 'stopped at the gateway', c.refused ? 'good' : ''],
+        ]} />
+      )) : <Empty>No application was asked anything yet.</Empty>}
+      <p className="note">A real door is listed in the register; the rest are not assets. How it is told apart: the size of the application's home page
+        {Object.entries(asked.home_sizes ?? {}).map(([a, size]) => ` (${a}: ${size} bytes)`).join('')}, learned from its own answer to "/"; an answer of exactly that size for another path is the home page, not a page.</p>
+      <label className="field inline"><span>Show</span>
+        <select value={only} onChange={(e) => setOnly(e.target.value)}>
+          <option value="">every path</option>
+          {Object.entries(WHAT).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}
+        </select></label>
+      {rows.length ? (
+        <div className="table-wrap tall" tabIndex={0} role="region" aria-label="Every path asked">
+          <table>
+            <thead><tr><th>Application</th><th>Path</th><th>Asked</th><th>By attackers</th><th>Own content</th><th>Home page</th><th>Not found</th><th>Errors</th><th>Refused</th><th>What it is</th><th>Last</th></tr></thead>
+            <tbody>{rows.map((p) => {
+              const [label, tone, why] = WHAT[p.what] ?? [p.what, '', '']
+              return (
+                <tr key={`${p.app}${p.path}`}>
+                  <td>{p.app}</td><td className="mono">{p.path}</td><td>{num(p.asks)}</td><td>{num(p.by_attackers)}</td><td>{num(p.real)}</td><td>{num(p.home)}</td>
+                  <td>{num(p.missing)}</td><td>{num(p.errors)}</td><td>{num(p.refused)}</td><td><span className={`chip ${tone}`} title={why}>{label}</span></td><td>{clock(p.last)}</td>
+                </tr>
+              )
+            })}</tbody>
+          </table>
+        </div>
+      ) : <Empty>No path of this kind.</Empty>}
+    </section>
   )
 }
 
