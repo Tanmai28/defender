@@ -29,6 +29,8 @@ from typing import Any, Callable
 
 import yaml
 
+from infra.apps import NAME as APP_USER
+from infra.apps import PATCHES as APP_PATCHES
 from soc_factory.tools import CATALOG, Refused
 
 from . import audit
@@ -66,6 +68,7 @@ UNDO = {"block_indicator": "unblock", "block_behavior": "remove the limit", "dis
         "force_recheck": "stop requiring the second step", "virtual_patch": "lift the virtual patch", "outside_action": "take back"}
 PLANT_PER_CAMPAIGN = 3   # decoy paths planted for one campaign at most
 DECOY_PATH = re.compile(r"/[A-Za-z0-9._\-/]{1,60}")
+APP_LOCK_MINUTES = 24 * 60  # an account of another application is refused at the gateway for a day; its owner gives it a new password meanwhile
 PATCH_MINUTES = 24 * 60  # a virtual patch stands in for a real fix for a day at most; the self-scan lifts it once the fix is proven
 
 
@@ -103,8 +106,9 @@ class Controls:
     def call(self, where: str, action: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         port, path = (self.ports["gateway_admin"], f"/{action}") if where == "gateway" else (self.ports[where], f"/_control/{action}")
         link = http.client.HTTPConnection("127.0.0.1", port, timeout=self.timeout)
+        ask = action == "status"  # a question carries no body: the other side would not read it, and Windows may then cut the connection before the answer
         try:
-            link.request("GET" if action == "status" else "POST", path, json.dumps(body or {}),
+            link.request("GET" if ask else "POST", path, None if ask else json.dumps(body or {}),
                          {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
             reply = link.getresponse()
             value = json.loads(reply.read() or b"{}")
@@ -149,8 +153,8 @@ class Plan:
                 return value
         return same(target) in {same(str(n)) for n in (self.automatic.get(action) or {}).get("never", [])}
 
-    def outside(self, action: str, target: str, severity: str | None) -> str:
-        """Why the plan does not allow this action, or an empty string if it does."""
+    def outside(self, action: str, target: str, severity: str | None, app: bool = False) -> str:
+        """`app`: the target is another application behind the gateway. Why the plan does not allow this action, or an empty string if it does."""
         rule = self.automatic.get(action)
         if rule is None:
             return f"The response plan does not allow {action} without a person."
@@ -161,7 +165,7 @@ class Plan:
             return f"The response plan allows {action} only for {level} severity or above; this is {severity or 'not rated'}."
         targets = rule.get("targets")
         if targets is not None:
-            kind = target if target in (*SERVICES, SERVICE_ACCOUNT) else "accounts"
+            kind = target if target in (*SERVICES, SERVICE_ACCOUNT) else "applications" if app else "accounts"
             if kind not in targets:
                 return f"The response plan does not allow {action} on {target} without a person."
         return ""
@@ -176,6 +180,8 @@ class Responder:
         self.stopped, self.thread, self.errors = threading.Event(), None, 0
         self.verifier: Any = None  # soc_app/verify.py, when it runs: only alerts it rates as real set off the playbook
         self.outside: Any = None  # soc_app/connect.py, when tools are connected
+        self.apps: Any = None  # soc_app/applications.py: the other applications behind the gateway
+        self.restart: Any = None  # soc_app/restart.py: while it holds everything closed, the plan opens nothing
         self.busy = threading.Lock()  # one action at a time, so two never undo each other
         self.shield_told = 0.0
         self.expired_at = 0.0
@@ -345,6 +351,8 @@ class Responder:
             return "New detection rules and lessons always need a person."
         if action in ("isolate_host", "reconnect_host") and target == "records":
             return "Isolating or reconnecting the Records/Payments API always needs a person."
+        if action == "reconnect_host" and self.restart is not None and self.restart.holds():
+            return "The whole organization is closed for a restart. A person opens the doors, on the Restart page."
         if action == UNBLOCK["name"]:
             return "Lifting a block always needs a person."
         if action == OUTSIDE["name"]:
@@ -365,7 +373,15 @@ class Responder:
                 pass
         if not self.approval():
             return "The response plan is not approved, so every action that changes something needs a person."
-        return self.plan.outside(action, target, severity)
+        return self.plan.outside(action, target, severity, self._is_app(target))
+
+    def _is_app(self, target: str) -> bool:
+        return self.apps is not None and self.apps.known(target)
+
+    def _app_account(self, target: str) -> tuple[str, str] | None:
+        """(name, application) for an account of another application, written name@application."""
+        user, _, app = target.rpartition("@")
+        return (user, app) if user and APP_USER.fullmatch(user) and self._is_app(app) else None
 
     def _system(self, action: str, target: str) -> str:
         """The system whose repair check counts for this repair."""
@@ -453,8 +469,8 @@ class Responder:
     # --- The tools, for real ---
 
     def _service(self, target: str) -> str:
-        if target not in SERVICES:
-            raise Refused(f"'{target[:60]}' is not a service. Use portal or records.")
+        if target not in SERVICES and not self._is_app(target):
+            raise Refused(f"'{target[:60]}' is not a service. Use portal, records or the short name of an application behind the gateway.")
         return target
 
     def _account(self, target: str) -> str:
@@ -488,6 +504,8 @@ class Responder:
     def _isolate(self, target: str, reason: str) -> str:
         service = self._service(target)
         self.controls.call("gateway", "isolate", {"service": service, "reason": reason})
+        if service not in SERVICES:
+            return f"{service} is isolated: the gateway answers 503 for it. The SOC cannot stop the application itself."
         self.controls.call(service, "isolate", {"reason": reason})
         return f"{service} is isolated: the gateway answers 503 for it, and it refuses work even from inside."
 
@@ -495,17 +513,29 @@ class Responder:
         service = self._service(target)
         if not self.last_check(service):
             raise Refused(f"{service} cannot be reconnected until verify_repair passes.")
-        self.controls.call(service, "reconnect", {"reason": reason})
+        if service in SERVICES:
+            self.controls.call(service, "reconnect", {"reason": reason})
         self.controls.call("gateway", "reconnect", {"service": service, "reason": reason})
         return f"{service} is back in service."
 
+    def _lock_at_gateway(self, user: str, app: str, reason: str, minutes: int = APP_LOCK_MINUTES) -> str:
+        if app not in self.controls.call("gateway", "status").get("apps", {}):
+            raise Refused(f"{app} is not behind the gateway, so its accounts cannot be locked here.")
+        self.controls.call("gateway", "app_lock", {"app": app, "user": user, "minutes": minutes, "reason": reason})
+        return (f"The gateway refuses {user} at {app} for {minutes // 60} hours: new sign-ins, and the session that browser has there. Its owner "
+                "must change the password in the application." if minutes else f"The gateway lets {user} sign in at {app} again.")
+
     def _disable(self, target: str, reason: str) -> str:
+        if found := self._app_account(target):
+            return self._lock_at_gateway(*found, reason)
         account = self._account(target)
         self.controls.call("portal", "lock_account", {"user": account, "reason": reason})
         ended = self.controls.call("portal", "end_sessions", {"user": account, "reason": reason})["result"]
         return f"{account} is locked; {ended.split(' of ')[0]} ended."
 
     def _recheck(self, target: str, reason: str) -> str:
+        if found := self._app_account(target):
+            raise Refused(f"The SOC cannot ask for a second sign-in step at {found[1]}, an application it does not run. Locking the account is possible.")
         account = self._account(target)
         done = self.controls.call("portal", "force_recheck", {"user": account, "reason": reason})["result"]
         return f"{done}. Whoever uses the account must sign in again and pass the second step, which a stolen password alone cannot."
@@ -513,7 +543,7 @@ class Responder:
     def _close(self, target: str, weakness_id: str, reason: str) -> str:
         self._service(target)
         if target != "portal":
-            raise Refused("Only the Portal has planted weak points.")
+            raise Refused("Only the Portal has weak points the SOC can close itself. For another application, use virtual_patch.")
         weakness = weakness_id.strip()
         self.controls.call("portal", "close_weakness", {"id": weakness, "reason": reason})
         closed = any(w["id"] == weakness and not w["open"] for w in self.controls.call("portal", "status")["weaknesses"])
@@ -525,6 +555,11 @@ class Responder:
     def _virtual_patch(self, target: str, weakness_id: str, reason: str) -> str:
         self._service(target)
         weakness = weakness_id.strip()
+        if target not in SERVICES:
+            if weakness not in APP_PATCHES:
+                raise Refused(f"The gateway can cover these for an application: {', '.join(APP_PATCHES)}.")
+            self.controls.call("gateway", "app_patch", {"app": target, "patch": weakness, "minutes": PATCH_MINUTES, "reason": reason})
+            return f"For {target}, the gateway now {APP_PATCHES[weakness][0]}, for everyone, for up to {PATCH_MINUTES // 60} hours. The application itself is not repaired by this."
         patchable = self.controls.call("gateway", "status").get("patchable", [])
         if target != "portal" or weakness not in patchable:
             raise Refused(f"The gateway can stand in for these weak points of the Portal only: {', '.join(patchable)}.")
@@ -563,6 +598,8 @@ class Responder:
             credential = self.controls.call("records", "rotate_credential", {"reason": reason})["credential"]
             self.controls.call("portal", "set_service_credential", {"credential": credential, "reason": reason})
             return "The Records/Payments API has a new service password, and the Portal uses it. The old one no longer works."
+        if found := self._app_account(target):
+            raise Refused(f"The SOC cannot change a password inside {found[1]}, an application it does not run. Lock the account, and ask its owner.")
         account = self._account(target)
         self.controls.call("portal", "reset_password", {"user": account, "reason": reason})
         self.controls.call("portal", "unlock_account", {"user": account, "reason": reason})
@@ -594,6 +631,8 @@ class Responder:
                 problems += [f"A client used a service password from {e['client_address']} after the change"
                              for e in self._events_since(since, "records", ("records_read",)) if e["data"].get("via") == "gateway"][:3]
             detail = {"passed": not problems, "problems": problems}
+        elif self._is_app(target):
+            detail = self.apps.check(target)
         else:
             account = self._account(target)
             problems = [] if since else [f"{account}'s password has not been reset since the attack."]
@@ -736,7 +775,9 @@ class Responder:
                         blocked.add(f"address:{value}")
             elif kind == "user" and self.plan.playbook.get("lock_taken_over_account"):
                 if locked is None:
-                    locked = set(self.controls.call("portal", "status")["locked"])
+                    locked = {*self.controls.call("portal", "status")["locked"], *self._app_locks()}
+                if a["rule"] == "DET-127" and value not in (self.controls.call("portal", "status").get("accounts") or {}):
+                    continue  # an account of the company's computers, not of the Portal: connect.py asks for it in the tool that can suspend it
                 if value not in locked and not self._reset_after(a["campaign"], value, a.get("last_time") or ""):
                     done = self.request("disable_account", {"target": value, "reason": reason}, "soc playbook", a["severity"], a["campaign"], a["id"])
                     if done["outcome"] == "done":
@@ -751,6 +792,9 @@ class Responder:
                 self._plant(a, reason)
             except ControlError:
                 self.errors += 1
+
+    def _app_locks(self) -> list[str]:
+        return [f"{u}@{i}" for i, app in self.controls.call("gateway", "status").get("apps", {}).items() for u in app["locked"]]
 
     def _plant(self, a: dict[str, Any], reason: str) -> None:
         """Paths a real attacker asked for that the Portal does not have become decoys, at most PLANT_PER_CAMPAIGN of them: the same
@@ -768,6 +812,7 @@ class Responder:
             marks = ",".join("?" * len(senders))
             paths = [r[0] for r in self.store.db.execute(
                 f"""SELECT path FROM events WHERE component = 'gateway' AND kind = 'request' AND status = 404 AND client_address IN ({marks})
+                    AND data NOT LIKE '%"app": %'
                     GROUP BY path ORDER BY COUNT(*) DESC LIMIT 10""", senders)]
             paths = [p for p in paths if p and DECOY_PATH.fullmatch(p) and ".." not in p and not self.store.db.execute(
                 f"SELECT 1 FROM events WHERE path = ? AND client_address NOT IN ({marks}) LIMIT 1", (p, *senders)).fetchone()]
@@ -811,6 +856,11 @@ class Responder:
                 self.set_shield("watch", by="stop switch")
             except Refused as e:
                 self._record("stop switch", "shield_watch", "gateway", {}, reason[:200], "person", "failed", str(e))
+        if on and (self.gate() or {}).get("mode") == "stop":
+            try:
+                self.set_gate("watch", by="stop switch")
+            except Refused as e:
+                self._record("stop switch", "gate_watch", "gateway", {}, reason[:200], "person", "failed", str(e))
         if not on:
             self.release_waiting()
         return value
@@ -842,12 +892,38 @@ class Responder:
                      if mode == "stop" else "The gateway lets these requests through again and only reports them.")
         return value
 
+    def gate(self) -> dict[str, Any] | None:
+        """What a person last chose for the model at the gateway (infra/mlgate.py): the mode and when."""
+        with self.store.lock:
+            raw = self._state("gate")
+        return json.loads(raw) if raw else None
+
+    def set_gate(self, mode: str, by: str = "person") -> dict[str, Any]:
+        """A person lets the model refuse a request it is nearly certain about, or has it only report. It never holds a sender."""
+        if mode not in SHIELD_MODES:
+            raise Refused("Say mode: watch or stop.")
+        if mode == "stop" and self.kill_switch():
+            raise Refused("The stop switch is on, so nothing may act by itself. Allow automatic response first.")
+        try:
+            self.controls.call("gateway", "gate", {"mode": mode})
+        except ControlError as e:
+            raise Refused(str(e)) from None
+        value = {"mode": mode, "time": stamp()}
+        with self.store.lock, self.store.db:
+            self._set_state("gate", json.dumps(value))
+        self._record(by, f"gate_{mode}", "gateway", {}, "", "person", "done",
+                     "The model now refuses a request it is nearly certain is an attack, before any application or the SOC spends work on it."
+                     if mode == "stop" else "The model lets every request through again and only reports what it predicts.")
+        return value
+
     def tell_shield(self) -> None:
         """Tell the gateway again what a person chose and who the established customers are now. A gateway that was restarted
         or put back catches up this way, and one whose mode nobody here chose goes back to watching."""
         chosen = self.shield()
         mode = chosen["mode"] if chosen and not self.kill_switch() else "watch"
         self.controls.call("gateway", "shield", {"mode": mode, "trusted": self.established()})
+        chosen = self.gate()
+        self.controls.call("gateway", "gate", {"mode": chosen["mode"] if chosen and not self.kill_switch() else "watch"})
 
     def established(self) -> list[str]:
         """The addresses that are established customers now. The shield never holds them: that would need a person."""
@@ -884,6 +960,8 @@ class Responder:
                 elif action == "block_behavior":
                     self.controls.call("gateway", "limit", {"target": indicator(target), "per_minute": 0, "reason": reason})
                     result = f"The speed limit on {indicator(target)} was removed."
+                elif action == "disable_account" and (found := self._app_account(target)):
+                    result = self._lock_at_gateway(*found, reason, minutes=0)
                 elif action == "disable_account":
                     self.controls.call("portal", "unlock_account", {"user": self._account(target), "reason": reason})
                     result = f"{target} is unlocked. Its password is unchanged."
@@ -891,7 +969,10 @@ class Responder:
                     result = self.controls.call("portal", "clear_recheck", {"user": self._account(target), "reason": reason})["result"]
                 elif action == "virtual_patch":
                     weakness = json.loads(row["args"]).get("weakness_id", "")
-                    self.controls.call("gateway", "virtual_patch", {"weakness": weakness, "minutes": 0, "reason": reason})
+                    if target in SERVICES:
+                        self.controls.call("gateway", "virtual_patch", {"weakness": weakness, "minutes": 0, "reason": reason})
+                    else:
+                        self.controls.call("gateway", "app_patch", {"app": target, "patch": weakness, "minutes": 0, "reason": reason})
                     result = f"The virtual patch for {weakness} was lifted."
                 else:
                     result = self._reconnect(target, reason)
@@ -907,6 +988,13 @@ class Responder:
     def _defend(self, alert: dict[str, Any]) -> Defense:
         """The defense for the alert's attack type: each step checked against the plan, then the real repair checks. A failed check
         brings one more repair and check; after MAX_FAILED_CHECKS failures in a row, _why_ask sends the repair to a person."""
+        if self.apps is not None and (events := self.detector.evidence(alert.get("evidence") or []) if self.detector else []):
+            if any(e["data"].get("app") for e in events):
+                self.apps.defend(alert, DEFENDER)
+            if all(e["data"].get("app") for e in events):
+                return Defense(attack_type(alert))  # nothing of it touched the Portal, so nothing is repaired there
+            if all(e["component"] == "connector" for e in events):
+                return Defense(None)  # it happened on another computer: the Portal has nothing to repair for it
         portal = self.controls.call("portal", "status")
         patched = set(self.controls.call("gateway", "status").get("patches", {})) if self.plan.playbook.get("virtual_patch_first") else None
         defense = plan_for(alert, portal, patched)
@@ -973,7 +1061,7 @@ class Responder:
         records = self.controls.call("records", "status")
         return [*(f"{s} is isolated" for s in sorted(set(gateway["isolated"]) | ({"portal"} if portal["isolated"] else set())
                                                     | ({"records"} if records["isolated"] else set()))),
-                *(f"{a} is locked" for a in portal["locked"])]
+                *(f"{a} is locked" for a in [*portal["locked"], *self._app_locks()])]
 
     def overview(self) -> dict[str, Any]:
         with self.store.lock:
@@ -992,7 +1080,8 @@ class Responder:
                           "held": sorted(t for t, b in gateway["blocks"].items() if b.get("by") == "shield")}
             state = {"blocks": gateway["blocks"], "limits": gateway["limits"], "isolated": sorted(set(gateway["isolated"])
                      | ({"portal"} if portal["isolated"] else set()) | ({"records"} if records["isolated"] else set())),
-                     "locked": portal["locked"], "weaknesses": portal["weaknesses"], "site": portal["site"],
+                     "locked": [*portal["locked"], *(f"{u}@{i}" for i, a in gateway.get("apps", {}).items() for u in a["locked"])],
+                     "gate": {**gateway.get("gate", {}), "since": (self.gate() or {}).get("time", "")}, "weaknesses": portal["weaknesses"], "site": portal["site"],
                      "uploads": sorted(portal["uploads"]), "service_password_matches": portal["service_credential"] == records["service_credential"]}
         except ControlError as e:
             state = {"error": str(e)}

@@ -23,7 +23,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import state
 from .detection import DEVICE_RULE, EGRESS_RULE, EXPOSED_RULE, NEW_ACCOUNT_RULE, NEW_SERVICE_RULE
@@ -146,6 +146,7 @@ class Inventory:
         self.places = places or (listeners if ports is None else dict)
         self.devices = devices or (neighbours if ports is None else lambda: None)
         # The ports only this computer may reach. The gateway's own is the one door meant for others.
+        self.doors: Callable[[], set[int]] = set  # ports of the applications a person gave the SOC, and of the guarded doors it opened for them
         self.internal = {p: n for n, p in (controls.ports.items() if controls is not None else []) if n != "gateway"}
         self.stopped, self.thread, self.errors = threading.Event(), None, 0
         state.prepare(store)
@@ -285,7 +286,7 @@ class Inventory:
     def _alert(self, kind: str, name: str, details: dict[str, Any]) -> None:
         if kind == "port":
             port = int(name[5:])
-            if port >= EPHEMERAL or port in self.decoy_ports:
+            if port >= EPHEMERAL or port in self.decoy_ports or port in self.doors():
                 return
             self.detector.raise_in_code(NEW_SERVICE_RULE, "port", str(port), {"component": "soc"}, [], 1,
                                         SERVICE_TEXT.replace("{where}", str(details.get("listening_on", "?"))[:60]))

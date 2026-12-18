@@ -20,8 +20,9 @@ from typing import Any, Callable
 
 # Every part of the infrastructure that writes a log, and those expected to report that they are alive.
 # soc: the SOC's own front door. wazuh: alerts of the open-source SIEM, stored by soc_app/wazuh.py. connector: alerts of the tools
-# a person connected on the Settings page, stored by soc_app/connect.py.
-COMPONENTS = {"gateway", "gateway_admin", "portal", "records", "decoys", "host_sensor", "shipper", "soc", "wazuh", "connector"}
+# a person connected on the Settings page, stored by soc_app/connect.py. application: sign-ins the gateway saw at an application behind it
+# (infra/apps.py). applog: lines of an application's own log file, stored by soc_app/logsource.py.
+COMPONENTS = {"gateway", "gateway_admin", "portal", "records", "decoys", "host_sensor", "shipper", "soc", "wazuh", "connector", "application", "applog"}
 SENSORS = {"gateway": "Gateway", "portal": "Customer Portal", "records": "Records/Payments API", "decoys": "Decoy ports",
            "host_sensor": "Host sensor (Portal files)", "shipper": "Log shipper"}
 VOLUME_PIECES = 12    # pieces of ten minutes a source must be known for before its usual volume means something
@@ -66,6 +67,7 @@ class Store:
         self.db = sqlite3.connect(file, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.Lock()
+        self.intake: Any = None  # soc_app/intake.py: puts each event in order before it is checked and kept. Set by App.attach
         with self.lock, self.db:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript("""
@@ -83,14 +85,25 @@ class Store:
             """)
 
     def add(self, raw: list[Any]) -> dict[str, int]:
-        now = time.time()
-        good = [e for e in map(clean, raw) if e]
+        now, count, kept = time.time(), len(raw), []
+        if self.intake is not None:
+            raw = self.intake.prepare(raw)
+        noise, refused = count - len(raw), []
+        good = []
+        for one in raw:
+            if e := clean(one):
+                good.append(e)
+                if self.intake is not None:
+                    e["source"] = self.intake.source(one)
+            else:
+                refused.append(one)
         accepted = 0
         with self.lock, self.db:
             for e in good:
                 stored = self.db.execute("""INSERT OR IGNORE INTO events (uid, time, received, component, kind, client_address, client_id, username, path,
                                             status, data) VALUES (:uid, :time, :received, :component, :kind, :client_address, :client_id, :username,
                                             :path, :status, :data)""", {**e, "received": now}).rowcount
+                kept.append(bool(stored))
                 if not stored:
                     continue  # already received: the shipper sent it again because a confirmation was lost
                 accepted += 1
@@ -98,9 +111,11 @@ class Store:
                                    ON CONFLICT (component) DO UPDATE SET last_seen = excluded.last_seen, events = events + 1,
                                    last_heartbeat = COALESCE(excluded.last_heartbeat, last_heartbeat)""",
                                 (e["component"], now, now, now if e["kind"] == "heartbeat" else None))
-            result = {"accepted": accepted, "duplicates": len(good) - accepted, "rejected": len(raw) - len(good)}
+            result = {"accepted": accepted, "duplicates": len(good) - accepted, "rejected": len(refused)}
             self.db.execute("INSERT INTO deliveries VALUES (?, ?, ?, ?)", (now, *result.values()))
-        return result
+            if self.intake is not None:
+                self.intake.stored(self.db, good, kept, refused)
+        return {**result, "noise": noise} if noise else result
 
     def sensors(self, now: float | None = None) -> list[dict[str, Any]]:
         """Each expected sensor: reporting, silent (a blind spot) or never seen."""
@@ -245,8 +260,8 @@ class Telemetry:
     """The store and everything that works on it, as the SOC application uses them. Each part is optional, so a test can
     run the few it needs."""
 
-    ORDER = ("wazuh", "detector", "verifier", "behavior", "responder", "predictor", "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer", "feed", "egress", "supplychain",
-             "vulnscan", "connectors", "register", "desk", "supervisor")  # started in this order, stopped in reverse
+    ORDER = ("wazuh", "logs", "detector", "verifier", "behavior", "responder", "predictor", "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer", "feed", "egress", "supplychain",
+             "vulnscan", "connectors", "register", "applications", "learning", "restart", "desk", "supervisor")  # started in this order, stopped in reverse
 
     def __init__(self, store: Store, collector: Collector | None = None, detector: Any = None, responder: Any = None, desk: Any = None,
                  **more: Any):
@@ -259,6 +274,8 @@ class Telemetry:
         self.operations, self.reposcan, self.sealer = more.get("operations"), more.get("reposcan"), more.get("sealer")
         self.feed, self.egress, self.supplychain, self.connectors = more.get("feed"), more.get("egress"), more.get("supplychain"), more.get("connectors")
         self.register, self.vulnscan = more.get("register"), more.get("vulnscan")
+        self.logs, self.applications, self.economy = more.get("logs"), more.get("applications"), more.get("economy")
+        self.learning, self.restart = more.get("learning"), more.get("restart")
 
     def start(self) -> None:
         if self.collector:

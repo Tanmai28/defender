@@ -15,7 +15,7 @@ from typing import Any
 
 from .telemetry import Store
 
-KINDS = ("took_over", "report", "handover", "task", "tool", "factory", "created", "note", "asked_person", "answer", "result", "error")
+KINDS = ("took_over", "report", "handover", "task", "specialist", "tool", "factory", "created", "note", "asked_person", "answer", "result", "error")
 
 
 def stamp(moment: float | None = None) -> str:
@@ -35,8 +35,13 @@ class Activity:
                 CREATE INDEX IF NOT EXISTS agent_activity_run ON agent_activity (run, number);
                 CREATE TABLE IF NOT EXISTS llm_calls (
                     number INTEGER PRIMARY KEY, time TEXT NOT NULL, at REAL NOT NULL, model TEXT, prompt_tokens INTEGER, completion_tokens INTEGER,
-                    seconds REAL, ok INTEGER, purpose TEXT);
+                    seconds REAL, ok INTEGER, purpose TEXT, cache_read INTEGER, cache_write INTEGER, agent TEXT, weight TEXT);
+                CREATE INDEX IF NOT EXISTS llm_calls_at ON llm_calls (at);
             """)
+            have = {r[1] for r in store.db.execute("PRAGMA table_info(llm_calls)")}
+            for name, kind in (("cache_read", "INTEGER"), ("cache_write", "INTEGER"), ("agent", "TEXT"), ("weight", "TEXT")):
+                if name not in have:  # a database from before: its requests keep NULL, which says that the cache was not noted
+                    store.db.execute(f"ALTER TABLE llm_calls ADD COLUMN {name} {kind}")
 
     # --- Writing ---
 
@@ -57,10 +62,12 @@ class Activity:
         try:
             with self.store.lock, self.store.db:
                 self.store.db.execute(
-                    "INSERT INTO llm_calls (time, at, model, prompt_tokens, completion_tokens, seconds, ok, purpose) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO llm_calls (time, at, model, prompt_tokens, completion_tokens, seconds, ok, purpose, cache_read, cache_write, agent, weight) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (stamp(), time.time(), str(report.get("model", ""))[:80], int(report.get("prompt_tokens") or 0),
                      int(report.get("completion_tokens") or 0), float(report.get("seconds") or 0), int(bool(report.get("ok"))),
-                     getattr(self.purpose, "value", "")[:60]))
+                     getattr(self.purpose, "value", "")[:60], int(report.get("cache_read") or 0), int(report.get("cache_write") or 0),
+                     str(report.get("agent") or "")[:80], str(report.get("weight") or "")[:10]))
         except Exception:  # noqa: BLE001
             pass
 

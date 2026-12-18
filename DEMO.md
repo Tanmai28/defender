@@ -6,7 +6,8 @@ computed from real requests and real logs; nothing is scripted, so the exact num
 ## Before you start
 
 1. Stop the application if it runs, and delete the `runs` folder, so the demo starts from nothing.
-2. `python run.py --no-attacks` when your teammate's attacker plays, so that every attack in the round is theirs. Plain
+2. `python run.py --real-only` when the jury's own applications are to be protected: no practice traffic, and data of its own. Approve the response plan there and add the applications on
+   the Applications page before the round. `python run.py --no-attacks` when your teammate's attacker plays, so that every attack in the round is theirs. Plain
    `python run.py` when it does not: then the practice attackers are the attack, and begin 45 seconds after the start. The
    SOC opens in the browser, signed in. Wait about half a minute: the 20 made-up customers start using the Portal.
 3. The attacker: your teammate's agent, pointed at `http://<this machine>:8100` as [ATTACKER_CONTRACT.md](ATTACKER_CONTRACT.md)
@@ -34,7 +35,21 @@ computed from real requests and real logs; nothing is scripted, so the exact num
 | 12 | **Evaluation**: **End the round**, then **Upload the attacker's log** | The score: what was caught and how fast, what was missed, how far the attacker got | Evaluation of metrics |
 | 13 | **Evaluation**: **Write the dataset** | A file of every event with its label | Generate the dataset |
 | 14 | **Attack Trajectory**: **Incident report (draft)**, **Indicators as STIX 2.1**. **Detection**: **Download the rules as Sigma** | Three files others can use | What the SOC hands over |
-| 15 | **Observability** | Each sensor's health, the Wazuh connection, every stored event | Security observability; open-source SIEM |
+| 15 | **Observability** | Every source of data with its state, delay and quality: tools, applications, services. The Wazuh connection, every stored event | Security observability; open-source SIEM |
+
+For a hosted application and the vendors' tools, in this order:
+
+| # | Do | What appears | Idea it shows |
+|---|---|---|---|
+| A | **Applications**: **Add an application**, its address (and its folder, if it is on this machine), confirm that it is yours | A guarded address. Within seconds its weak points, each with its proof, and "Covered at the gateway" once the plan is approved | Asset discovery and patching before the attack |
+| B | Give the attackers the **guarded** address, never the application's own | Each attacker, how far they got, and which requests were answered | Follow the attacker; contain live |
+| B2 | **Attack Trajectory**: choose the attack | Its path on the map of that application, what is closed in advance, and the assets it reached, each with its ID | Predict, close the next door, know what was hit |
+| B3 | The owner repairs the code; then **Applications**, **Check the repair** | "Not repaired yet", or proven, and the cover is lifted. Recovery itself is declared only after a minute in which nothing got through | A repair is proven, not claimed |
+| C | **Data Pipeline**: choose a source | What was renamed, converted and left out, and the fields of that source | Cleaning before the SOC |
+| D | In a second window `python -m infra.practice_mcp`; then **Settings**, CrowdStrike or Cortex, "Through an MCP server", the token it printed | Vendor alerts, marked as practice, become campaigns | MCP and API as a source. Say that these alerts are invented |
+| E | **AI Cost**: set the volume to 1 TB | The cost of sending everything to a model, against this SOC | What you sell: the same data for a small part of the price |
+
+The gateway can guard an application only if its visitors come through it. If the attackers are on another machine, start with `--listen 0.0.0.0`.
 
 Round 2: stop the application, start it with `python run.py --reset-infra` (the company is put back, what the SOC learned
 stays), start a second round and attack again. An address or browser that took part in round 1 counts against the attacker

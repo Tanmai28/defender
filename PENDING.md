@@ -29,7 +29,9 @@ Windows themselves; try the Trivy set-up of `ASSETS.md` on a second computer.
 Nobody but a person can do these.
 
 1. **Approve the response plan** on the Response page. It was approved at 05:21 UTC on 2026-12-17 and the plan changed later that day
-   (the decoy step), which ends an approval. Until it is approved again the SOC detects and judges but changes nothing by itself.
+   (the decoy step, and patches for applications), which ends an approval. Until it is approved again the SOC detects and judges but changes nothing by itself.
+   **For the hosted applications:** give the address (or port, or folder, or log) of each of the three on the Applications page, and tell the attackers to use the guarded addresses. **For the vendors:** say whether there is a CrowdStrike or
+   Palo Alto account or MCP address; without one, `python -m infra.practice_mcp` shows the flow with invented alerts.
 2. **Two doors the asset register found** (Assets page): should the gateway pass `/records-api` on from outside at all, and should uploaded documents
    need a sign-in? Suggested: close the first (and move the decoy that lies behind it), and yes to the second.
 3. **Add the Vertex lines to `.env`** (`VERTEX.md`, "Set it up"), then **say yes to a live run that uses the AI models:** a case to its end, a new
@@ -47,6 +49,9 @@ The connectors, the Settings page, the exchange both ways and the nine ARTEX row
   published API and tested against a local stand-in. For Splunk, ServiceNow, Cortex XSOAR, SentinelOne, Slack, the Wazuh indexer and
   TAXII the vendor's current documentation could not be read, so check those first. To connect one: Settings, Add a tool, its address
   and key, Test, then Turn on.
+- At the first connection to CrowdStrike or Cortex XDR, check that hash, program, command line and "what the tool did" arrive: their names come from knowledge of the APIs.
+- To decide: should two separate tools that agree count as a real attack by themselves? Today they raise the score and a person decides.
+- Cortex XDR's MCP server does not publish the arguments of `get_issues`: check them at the first connection.
 - A tool on another machine can push alerts to `/hook/<connector>` only through a proxy the company runs: the collector listens on this
   computer only.
 - T25 turns covered when marks are in force (a STIX file, MISP or a TAXII server), T27 when Anthropic's usage report is connected (an
@@ -64,10 +69,14 @@ It is a lab, and said so on 2026-12-17:
   out, response) are built (section 2), and none has been tried against a real product.
 - Parts that work in tests have not been seen working live: section 4.
 
+- The saving through routing, caching and specialists is not measured yet: it needs one live run with AI models (section 1, item 3). The five AI cases so far cost at most $5.17 each, and none reached its end.
+
 ## 4. Older open items
 
 From `AGENTS.md` (Current state) and `PLAN.md`:
 
+- **What lessons are worth:** the SOC now reviews each finished attack and a person accepts lessons, but no live AI case has read one yet, and nothing shows yet that the next defense gets better.
+- **The meaning of "restart an entire organization"** is our reading (close, clean in order, prove, open). Ask the team lead whether they meant the same. A backup to compare the records with does not exist.
 - **Not proven live:** a case to its end, an agent the factory created, a rule the Rule Author wrote and a person approved.
 - **Added on 2026-12-17 and covered by tests, not yet watched on the live application:** asset discovery, patching before and
   during an attack, the recovery clock, the audit trail, the flood guard, the false-alarm model; DET-104, DET-105 and DET-108 to

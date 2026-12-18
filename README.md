@@ -49,6 +49,7 @@ Ctrl+C stops everything.
 |---|---|
 | `--listen 0.0.0.0` | The gateway and the decoy ports also listen on the network, for an attacker on another machine. Everything else stays on this computer |
 | `--reset-infra` | Put the company back as it was before any attack. What the SOC learned stays |
+| `--real-only` | Protect real applications: no practice customers or attackers, and separate data in `runs/live`. Approve the response plan and add the applications there once |
 | `--no-attacks` | Start no practice attackers: only the customers use the Portal. For a round a real attacker plays |
 | `--build` | Rebuild the pages after changing [web/src](web/src) |
 | `--no-infra`, `--no-browser`, `--port 8001` | The SOC only; no browser; another port |
@@ -72,16 +73,19 @@ The SOC never reads the attacker's log while a round runs. Only the scorer reads
 | Page | What it shows |
 |---|---|
 | Command Center | The state now: threat level, the active attack, what waits for a person, the stop switch |
-| Attack Trajectory | Each campaign step by step on the attack graph, with the evidence, the predicted next steps and what was closed in advance. Downloads: incident report (draft), indicators as STIX 2.1 |
+| Attack Trajectory | Each campaign step by step on the attack graph, with the evidence, the predicted next steps, what was closed in advance, and the ID of every asset it went to. Hosted applications have a map of their own. Downloads: incident report (draft), indicators as STIX 2.1 |
+| Applications | Give the SOC a web application by address, or only its log or folder. It opens a guarded address, tests it every 30 seconds, covers its weak points, shows who attacks it and how far they got, and checks the owner's repair |
+| Data Pipeline | What was done to each source's data: names, times and values put into one form, noise and repeats left out; the model in front of the SOC; from every event down to the few AI cases |
+| AI Cost | Every AI call with its model and price, what routing, caching and code save, the daily limit, and what a volume such as 1 TB would cost |
 | Signals | The pool of signals and the funnel from events to alerts to real attacks; every verdict with its reasons; the queue to look at first |
 | Users and Entities | Behavior of every account and address, risk over time, forced re-checks and the questions to the application's owner |
 | Response | The response plan, what the SOC did and why, requests waiting for a person, undo, the stop switch |
 | Cases | The agent team working a campaign through all six phases |
 | Agents | The agent map, who handed over to whom, every step and AI call, agents the factory created, the Supervisor's gaps |
-| Business Resilience | Whether customers were still served during the attack: customers served, customers the SOC's own controls turned away, and what the attacker got |
+| Business Resilience | Each service and hosted application: available, served, minutes down, answer time; recovery against its target. Customers served, customers the SOC's own controls turned away, and what the attacker got |
 | Evaluation | Rounds and scores, speed of detection and response, coverage of ATT&CK, prediction accuracy, the labelled dataset |
 | Detection | The rules, what each raised, drafts waiting for approval. Download: the rules as Sigma |
-| Observability | Health of every sensor and of the SOC's own parts, the Wazuh connection, every event |
+| Observability | Every source of data (connected tools, hosted applications, log files, company services): does it still send, how late, how much could be read. The Wazuh connection, every event |
 
 ## Where each idea is
 
@@ -93,6 +97,12 @@ The SOC never reads the attacker's log while a round runs. Only the scorer reads
 | Agent authoring agent | Architect, Builder and Reviewer for agents; the Rule Author for detection rules, replayed on stored events before a person approves |
 | Predict the attack before it lands and stop it | [predict.py](soc_app/predict.py): the attack graph, the likely next steps, and closing the weak point before the attacker reaches it. Accuracy is measured on Evaluation |
 | Pre-empt: stop an attack at its first request, before the SOC has anything to add up | [shield.py](infra/shield.py) in the gateway: seven kinds of request that are an attack whoever sends them (a scanning tool, `../`, injection text, the diagnostics page, a script upload and so on) are refused before the Portal sees them, and their sender is held for 15 minutes. A person turns this on, on the Response page; until then the gateway only reports them |
+| Stop what can be predicted before it reaches the SOC, without tokens | [mlgate.py](infra/mlgate.py): a small pre-trained model in the gateway reads every request. It catches part of what the signatures miss; [CHANGELOG.md](CHANGELOG.md) has the measured figures |
+| Any hosted application: a URL, localhost or a folder | [applications.py](soc_app/applications.py) and the guarded address in [apps.py](infra/apps.py) |
+| Data from CrowdStrike and Palo Alto through MCP or API | The Settings page. `python -m infra.practice_mcp` plays both, with alerts labelled as invented, when there is no licence |
+| Clean the data first | [intake.py](soc_app/intake.py) |
+| Agents that create agents, again and again | An agent in a case creates a read-only specialist, and a specialist another one: at most three levels and six in a case ([soc.py](soc_factory/soc.py)) |
+| Use fewer tokens without losing safety | [routing.py](soc_factory/routing.py), [economy.py](soc_app/economy.py): code first, small model for small work, large model for judgment, and a daily limit in dollars |
 | An attack no rule names | [ueba.py](soc_app/ueba.py): the SOC learns what kinds of request the customers send. A client that never signed in and does three things no customer does is an alert (DET-101), with no knowledge of the attack. The Supervisor then finds what no rule watches, and the Rule Author writes the rule |
 | Is the attack real or fake | [verify.py](soc_app/verify.py): every alert rated real, not clear or false alarm, with the reasons and their weights. Only real alerts set off the response |
 | False-positive signals; focus on the actual signals | The Signals page: false alarms are kept and counted, and the queue puts what is real and risky first |
@@ -120,6 +130,7 @@ Real processes on this computer, started by `run.py`.
 |---|---|---|
 | 8100 | Gateway | The only way in. Logs every request with who sent it, and refuses what the SOC blocks |
 | 8110 | Gateway admin | Blocks, rate limits, isolation. Needs the SOC's token |
+| 8130 to 8189 | Guarded addresses | One for each application added on the Applications page |
 | 8101 | Customer Portal | Sign-in, account, document upload. Refuses requests that go around the gateway |
 | 8102 | Records/Payments API | Customer records and payments. Needs the service password |
 | 2222, 2323, 5901, 6380 | Decoy ports | No real service. Any connection is reported |

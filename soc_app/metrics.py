@@ -23,7 +23,7 @@ from .telemetry import Store
 QUIET_KINDS = ("heartbeat", "request", "control", "decoy_port_ready", "delivery_restored", "login_success", "login_password_ok", "records_read",
                "payment_created", "signin")
 # What the gateway says about a request it did not pass on because of the SOC, rather than because something was broken.
-REFUSALS = ("blocked", "rate limited", "virtual patch", "refused by shield")
+REFUSALS = ("blocked", "rate limited", "virtual patch", "refused by shield", "refused by model", "no length given")
 CHANGING = tuple(sorted(n for n, t in CATALOG.items() if t.needs_approval))
 CONTAINING = ("block_indicator", "disable_account", "isolate_host", "block_behavior", "force_recheck")
 EXPLOITING = ("initial_access", "persistence", "lateral_movement", "collection")  # past looking and guessing: the attack got something
@@ -66,7 +66,7 @@ class Metrics:
         since = time.time() - 60 * minutes
         with self.store.lock:  # one pass over the window, so that every figure below counts the same thing as a signal
             db = self.store.db
-            pool = db.execute("SELECT component, kind, kind = 'request' AND component = 'gateway' AND status >= 400 AS refused, COUNT(*) AS n "
+            pool = db.execute("SELECT component, kind, kind = 'request' AND component IN ('gateway', 'applog') AND status >= 400 AS refused, COUNT(*) AS n "
                               "FROM events WHERE received >= ? AND kind != 'heartbeat' GROUP BY 1, 2, 3", (since,)).fetchall()
             alerts = db.execute("SELECT COUNT(*), COALESCE(SUM(hits), 0) FROM alerts WHERE created >= ?", (since,)).fetchone()
             verdicts = {r[0]: r[1] for r in db.execute("SELECT v.verdict, COUNT(*) FROM verdicts v JOIN alerts a ON a.id = v.alert WHERE a.created >= ? "
@@ -202,6 +202,14 @@ class Metrics:
             if who:
                 out[r["kind"]][who] += r["amount"]
         return list(out.values())
+
+    def verdicts(self) -> dict[str, dict[str, int]]:
+        """For each campaign, how many of its alerts are rated real, not clear and false."""
+        out: dict[str, dict[str, int]] = {}
+        for r in state.rows(self.store, "SELECT a.campaign, COALESCE(v.verdict, 'unsure') AS verdict, COUNT(*) AS n FROM alerts a LEFT JOIN verdicts v ON v.alert = a.id "
+                                        "WHERE a.campaign IS NOT NULL GROUP BY 1, 2"):
+            out.setdefault(r["campaign"], {})[r["verdict"]] = r["n"]
+        return out
 
     # --- Deadlines for people ---
 

@@ -4,10 +4,17 @@ The response plan sets the deadline (`recover_within_minutes`, 15). For every ca
 real, the clock starts at the first suspicious event (the first event in the evidence of its first alert, by the sensor's own time)
 and counts, in code:
 
-- contained: every attacking address is refused at the gateway, or a containing action ran for the campaign;
+- contained: every attacking address is refused or slowed at the gateway, each for itself, or the account it took is held;
+- covered: each hosted application it went to answers, and the gateway refuses there the kind of request that was sent, unless the
+  application itself is proven repaired;
 - repaired: every system or account the campaign's attack types must prove (soc_app/defense.py) has passed its repair check since
   the campaign began;
-- nothing left isolated or locked.
+- nothing left isolated or locked;
+- over: for SETTLE seconds after all that, nothing of the attack got through. What the gateway refuses does not count, what it lets
+  pass does. The time to recover is the moment everything was in place and the last such request, not the end of this watch.
+
+An attack that gets through again after that is open again (`recovery_reopened`): on the same clock while its deadline has not passed,
+on a new one after it. One that missed its deadline stays missed.
 
 While it is not recovered, the clock runs the campaign's defense again every DRIVE_EVERY seconds (containment, repair, and the
 repair checks), under the plan like every other action. At two thirds of the deadline it escalates: the campaign, what is still
@@ -26,14 +33,16 @@ from .state import seconds
 from .telemetry import Store
 
 DRIVE_EVERY = 60      # seconds between drives of an unrecovered campaign's defense
+SETTLE = 60           # seconds in which nothing of the attack may get through before it counts as recovered
 OLD = 30 * 60         # a campaign already quiet this long when the clock first sees it started before the clock: not timed
 CONTAINING = ("block_indicator", "disable_account", "isolate_host", "block_behavior", "force_recheck")
 ACTOR = "soc recovery"
+REFUSED_KINDS = ("login_blocked", "account_locked", "upload_refused", "second_step_failure")  # a system already said no
 
 
 class RecoveryClock:
-    def __init__(self, store: Store, detector: Any, responder: Any, every: float = 5.0):
-        self.store, self.detector, self.responder, self.every = store, detector, responder, every
+    def __init__(self, store: Store, detector: Any, responder: Any, every: float = 5.0, settle: float = SETTLE):
+        self.store, self.detector, self.responder, self.every, self.settle = store, detector, responder, every, settle
         self.stopped, self.thread, self.errors = threading.Event(), None, 0
         self.driven: dict[str, float] = {}
         state.prepare(store)
@@ -41,6 +50,10 @@ class RecoveryClock:
             store.db.execute("""CREATE TABLE IF NOT EXISTS recovery (
                 campaign TEXT PRIMARY KEY, started TEXT NOT NULL, deadline TEXT NOT NULL, status TEXT NOT NULL, recovered_at TEXT, seconds REAL,
                 missing TEXT NOT NULL DEFAULT '[]', escalated TEXT, updated REAL NOT NULL)""")
+            have = {r["name"] for r in store.db.execute("PRAGMA table_info(recovery)")}
+            for column in ("ready REAL", "reopened INTEGER NOT NULL DEFAULT 0"):  # when everything was in place, and how often it came back
+                if column.split()[0] not in have:
+                    store.db.execute(f"ALTER TABLE recovery ADD COLUMN {column}")
 
     def minutes(self) -> int:
         value = self.responder.plan.playbook.get("recover_within_minutes", 15)
@@ -76,31 +89,52 @@ class RecoveryClock:
             return out
         for c in self.detector.campaigns():
             row = known.get(c["id"])
-            if row and (row["status"] in ("recovered", "before_clock") or row["status"] == "missed" and row["recovered_at"]):
-                continue  # settled. A missed campaign is still driven and timed until it does recover
+            if row and row["status"] == "before_clock":
+                continue
+            settled = row["recovered_at"] if row else None  # a missed campaign is still driven and timed until it does recover
+            if settled and not (c["last_time"] and seconds(c["last_time"]) > seconds(settled)):
+                continue
             alerts = state.rows(self.store, """SELECT a.* FROM alerts a JOIN verdicts v ON v.alert = a.id WHERE a.campaign = ? AND v.verdict = 'real'
                                                ORDER BY a.number""", c["id"])
             if not alerts:
                 continue  # not a confirmed attack: nothing to recover from yet
-            started = self._started(c["id"], alerts[0]) or c["first_time"]
+            started = row["started"] if row and row["reopened"] else self._started(c["id"], alerts[0]) or c["first_time"]
             if row is None and c["last_time"] and time.time() - seconds(c["last_time"]) > OLD:
                 self._save(c["id"], started, started, "before_clock", None, [])
                 continue
             limit = 60 * self.minutes()
             deadline = state.stamp(seconds(started) + limit)
-            missing = self._missing(c, alerts, gateway, portal, unresolved, started)
-            now = time.time()
-            if not missing:
-                took = round(now - seconds(started), 1)
+            missing, now = self._missing(c, alerts, gateway, portal, unresolved, started), time.time()
+            through = self._through(c, gateway, seconds(settled) if settled else row["ready"] if row and row["ready"] else seconds(started))
+            if settled:
+                if not missing and not through:
+                    continue  # it tried again, and nothing of it got anywhere
+                started, deadline = self._reopen(c, row, through, missing, limit, now)
+                row = {**row, "recovered_at": None, "ready": None}
+            ready = None if missing else row["ready"] if row and row["ready"] else now
+            going = ready is not None and through is not None and through["at"] >= ready
+            if going:  # also an address that was joined to this attack only later: what it got through before that counts
+                ready = through["at"]
+            if not missing and now - ready >= self.settle:
+                took = round(ready - seconds(started), 1)
                 status = "recovered" if took <= limit else "missed"
-                self._save(c["id"], started, deadline, status, state.stamp(now), [], took)
+                self._save(c["id"], started, deadline, status, state.stamp(now), [], took, ready)
                 self.responder._record(ACTOR, "recovered", c["id"], {}, f"Within {self.minutes()} minutes: {'yes' if status == 'recovered' else 'no'}",
                                        "not needed", "done", f"Contained, every repair proven and nothing left isolated or locked, "
-                                       f"{round(took / 60, 1)} minutes after the first suspicious event.", c["id"])
+                                       f"{self._span(took)} after the first suspicious event. Nothing of it got through in the "
+                                       f"{round(now - ready)} seconds after that.", c["id"])
                 out.append({"campaign": c["id"], "status": status, "seconds": took})
                 continue
+            if not missing:
+                missing = [f"still going on: {through['address']} got through to {through['where']} {max(0, round(now - through['at']))} seconds ago" if going else
+                           f"everything is in place; watching that nothing more gets through, {max(1, round(self.settle - (now - ready)))} seconds left"]
+                if not going:  # nothing to drive or to escalate: only time has to pass, and it does not count against the deadline
+                    status = "missed" if ready > seconds(deadline) else "running"
+                    self._save(c["id"], started, deadline, status, None, missing, ready=ready)
+                    out.append({"campaign": c["id"], "status": status, "missing": missing})
+                    continue
             status = "missed" if now > seconds(deadline) else "running"
-            self._save(c["id"], started, deadline, status, None, missing)
+            self._save(c["id"], started, deadline, status, None, missing, ready=ready)
             if status == "missed" and not (row and row["status"] == "missed"):
                 self.responder._record(ACTOR, "recovery_missed", c["id"], {}, "; ".join(missing)[:300], "not needed", "done",
                                        f"Not recovered within {self.minutes()} minutes. Still missing: {'; '.join(missing)}"[:1000], c["id"])
@@ -111,6 +145,59 @@ class RecoveryClock:
                 self._drive(alerts)
             out.append({"campaign": c["id"], "status": status, "missing": missing})
         return out
+
+    @staticmethod
+    def _span(took: float) -> str:
+        return f"{round(took)} seconds" if took < 90 else f"{round(took / 60, 1)} minutes"
+
+    def _reopen(self, c: dict[str, Any], row: dict[str, Any], through: dict[str, Any] | None, missing: list[str], limit: float, now: float) -> tuple[str, str]:
+        """The attack came back after it counted as recovered. Returns when its clock started and its deadline."""
+        started = row["started"]
+        if row["status"] == "recovered" and now > seconds(row["deadline"]):
+            started = state.stamp(through["at"] if through else min(now, seconds(c["last_time"])))  # a new round; the first one was met
+        deadline = state.stamp(seconds(started) + limit)
+        with self.store.lock, self.store.db:
+            self.store.db.execute("UPDATE recovery SET reopened = reopened + 1, recovered_at = NULL, ready = NULL, started = ?, deadline = ? WHERE campaign = ?",
+                                  (started, deadline, c["id"]))
+        why = f"{through['address']} got through to {through['where']} again" if through else "; ".join(missing)
+        self.responder._record(ACTOR, "recovery_reopened", c["id"], {}, why[:300], "not needed", "done",
+                               f"The attack went on after it counted as recovered: {why}"[:1000], c["id"])
+        self.driven.pop(c["id"], None)
+        return started, deadline
+
+    def _through(self, c: dict[str, Any], gateway: dict[str, Any], since: float) -> dict[str, Any] | None:
+        """The last thing of this attack after `since` that nobody refused: when, from which address, and where. Counted from the events themselves, each
+        with what became of it, and not from who is blocked now: an address can be joined to the attack and blocked after it got through. The SOC's own
+        decoy ports hold nothing, so reaching one is not getting through."""
+        addresses = [s.split(":", 1)[1] for s in c["subjects"] if s.startswith("address:")][:200]
+        if not addresses:
+            return None
+        guarded, after = gateway.get("apps", {}), state.stamp(since)
+        marks = ",".join("?" * len(addresses))
+        found = {e["id"]: e for e in state.rows(self.store, f"""SELECT id, time, component, kind, client_address, path, status, data FROM events
+                     WHERE client_address IN ({marks}) AND time > ? AND kind IN ('shield', 'prediction', 'login_failure') ORDER BY id DESC LIMIT 200""", *addresses, after)}
+        ids = {i for a in state.rows(self.store, "SELECT evidence FROM alerts WHERE campaign = ? AND last_time > ? ORDER BY number DESC LIMIT 50", c["id"], after)
+               for i in json.loads(a["evidence"]) if isinstance(i, int) and i not in found}
+        if some := sorted(ids)[-500:]:
+            found.update({e["id"]: e for e in state.rows(self.store, f"""SELECT id, time, component, kind, client_address, path, status, data FROM events
+                              WHERE id IN ({','.join('?' * len(some))}) AND client_address IN ({marks}) AND time > ?""", *some, *addresses, after)})
+        for e in sorted(found.values(), key=lambda e: -e["id"]):
+            d = json.loads(e["data"] or "{}")
+            app = str(d.get("app") or "")
+            unguarded = e["component"] == "applog" and app not in guarded
+            if e["component"] == "decoys" or e["kind"] in REFUSED_KINDS or d.get("refused_by"):
+                continue
+            if e["kind"] in ("shield", "prediction") and not unguarded:
+                if d.get("action") in ("refused", "held"):
+                    continue
+                answer = state.rows(self.store, "SELECT data FROM events WHERE id > ? AND client_address = ? AND path IS ? AND kind = 'request' AND component = ? "
+                                    "ORDER BY id LIMIT 1", e["id"], e["client_address"], e["path"], e["component"])
+                if not answer or json.loads(answer[0]["data"]).get("outcome", "forwarded") != "forwarded":
+                    continue  # a virtual patch, a limit or a block stopped it after it was recognized
+            elif e["kind"] == "request" and d.get("outcome", "forwarded") != "forwarded":
+                continue
+            return {"at": seconds(e["time"]), "address": e["client_address"], "where": app or e["component"]}
+        return None
 
     def _started(self, campaign: str, first: dict[str, Any]) -> str | None:
         """The first suspicious event: the earliest event in the evidence of any of the campaign's alerts, by the sensor's own time."""
@@ -126,14 +213,21 @@ class RecoveryClock:
                  started: str) -> list[str]:
         missing = []
         blocked = set(gateway.get("blocks", {}))
-        contained = bool(state.rows(self.store, f"""SELECT 1 FROM actions WHERE campaign = ? AND outcome = 'done'
-                                                   AND action IN ({','.join('?' * len(CONTAINING))}) LIMIT 1""", c["id"], *CONTAINING))
-        loose = [a for a in (s.split(":", 1)[1] for s in c["subjects"] if s.startswith("address:")) if f"address:{a}" not in blocked]
-        if loose and not contained:
+        mine = [s.split(":", 1)[1] for s in c["subjects"] if s.startswith("address:")]
+        held = {str(r["target"]).removeprefix("address:") for r in state.rows(
+            self.store, f"SELECT DISTINCT target FROM actions WHERE campaign = ? AND outcome = 'done' AND action IN ({','.join('?' * len(CONTAINING))})",
+            c["id"], *CONTAINING)}
+        # One address held says nothing about the next one. An account locked, a client refused or a service cut off holds whoever used it.
+        loose = [] if held - set(mine) else [a for a in mine if a not in held and f"address:{a}" not in blocked]
+        if loose:
             missing.append(f"not contained: {', '.join(loose[:3])} can still reach the gateway")
         prove: list[str] = []
+        touched: dict[str, set[str]] = {}
+        apps = getattr(self.responder, "apps", None)
         for a in alerts:
             a = {**a, "subjects": json.loads(a["subjects"]) if isinstance(a["subjects"], str) else a["subjects"]}
+            for app, patches in (apps.of({**a, "evidence": json.loads(a["evidence"])}) if apps is not None else {}).items():
+                touched.setdefault(app, set()).update(patches)
             for target in plan_for(a, portal).prove:
                 if target not in prove:
                     prove.append(target)
@@ -142,10 +236,30 @@ class RecoveryClock:
             check = json.loads(raw[0]["value"]) if raw else {}
             if not check.get("passed") or seconds(check.get("time") or started) < seconds(started):
                 missing.append(f"repair of {target} not proven")
+        for app, patches in touched.items():
+            missing += self._application(app, patches, gateway.get("apps", {}).get(app), apps)
         missing += [f"{u}" for u in unresolved]
         waiting = state.rows(self.store, "SELECT id, action, target FROM requests WHERE status = 'waiting' AND campaign = ? ORDER BY number LIMIT 5", c["id"])
         missing += [f"waiting for a person: {w['id']} {w['action'].replace('_', ' ')} {w['target']}" for w in waiting]
         return missing
+
+    def _application(self, ident: str, patches: set[str], guarded: dict[str, Any] | None, apps: Any) -> list[str]:
+        """What still stands open at a hosted application this attack went to. One with only its log read cannot be covered: there the attack is over
+        when it stops, which `_through` watches."""
+        if guarded is None or not apps.known(ident):
+            return []
+        found = apps.findings(ident)
+        out = []
+        if (apps.seen.get(ident) or {}).get("answers") is False:
+            out.append(f"{ident} does not answer")
+        for patch in sorted(patches):
+            about = [f for f in found if f["patch"] == patch]
+            if patch not in guarded["patches"]:
+                if not about or any(f["status"] != "closed" for f in about):
+                    out.append(f"{ident} is not covered against what was sent ({patch})")
+            elif any(f["status"] == "open" for f in about):
+                out.append(f"the cover of {ident} is not proven ({patch})")
+        return out
 
     def _drive(self, alerts: list[dict[str, Any]]) -> None:
         """Run the campaign's defense again, from its latest real alert: containment, repair and the repair checks, under the plan."""
@@ -165,13 +279,13 @@ class RecoveryClock:
                                f"{'; '.join(missing)}"[:1000], campaign)
 
     def _save(self, campaign: str, started: str, deadline: str, status: str, recovered_at: str | None, missing: list[str],
-              took: float | None = None) -> None:
+              took: float | None = None, ready: float | None = None) -> None:
         with self.store.lock, self.store.db:
-            self.store.db.execute("""INSERT INTO recovery (campaign, started, deadline, status, recovered_at, seconds, missing, updated)
-                                     VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (campaign) DO UPDATE SET started = excluded.started,
+            self.store.db.execute("""INSERT INTO recovery (campaign, started, deadline, status, recovered_at, seconds, missing, updated, ready)
+                                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (campaign) DO UPDATE SET started = excluded.started,
                                      deadline = excluded.deadline, status = excluded.status, recovered_at = excluded.recovered_at,
-                                     seconds = excluded.seconds, missing = excluded.missing, updated = excluded.updated""",
-                                  (campaign, started, deadline, status, recovered_at, took, json.dumps(missing), time.time()))
+                                     seconds = excluded.seconds, missing = excluded.missing, updated = excluded.updated, ready = excluded.ready""",
+                                  (campaign, started, deadline, status, recovered_at, took, json.dumps(missing), time.time(), ready))
 
     # --- Reading ---
 

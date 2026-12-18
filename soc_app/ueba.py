@@ -79,7 +79,8 @@ WAVE_SPREAD = 0.2         # the quiet between bursts varies less than this share
 SHIELD_AGAIN = 600        # seconds before the same address is raised again for the shield's reports
 # The finding that raises each of these alerts. Its points are already what the alert is about.
 OWN_FINDING = {"DET-101": "unlike_customers", "DET-104": "paced", "DET-105": "slow_spray", "DET-108": "stranger", "DET-109": "shield",
-               "DET-111": "spread_spray", "DET-112": "waves", "DET-113": "relay", "DET-114": "headless", "DET-123": "retries", "DET-124": "stopped"}
+               "DET-111": "spread_spray", "DET-112": "waves", "DET-113": "relay", "DET-114": "headless", "DET-123": "retries", "DET-124": "stopped",
+               "DET-128": "predicted"}
 ALERT_POINTS = {"low": 5, "medium": 12, "high": 25, "critical": 40}
 TITLES = {
     "new_address": "Sign-in from a new address", "many_accounts": "One address, several accounts", "two_places": "One account in two places",
@@ -88,6 +89,7 @@ TITLES = {
     "second_step": "Guessing at the second sign-in step", "alert": "A detection rule fired",
     "odd_hour": "Sign-in at an hour this account never keeps", "unlike_customers": "Behaves like no customer",
     "paced": "Sends on a timer, like a program", "slow_spray": "Failed sign-ins to several accounts, slowly",
+    "predicted": "The model predicted an attack",
     "stranger": "Signed in after behaving like an attacker", "shield": "The gateway's shield recognized an attack",
     "spread_spray": "One account failed from many addresses", "relay": "Second step finished elsewhere or late",
     "headless": "A headless or automated browser", "waves": "Sends in timed waves",
@@ -98,6 +100,7 @@ TITLES = {
 STRANGER_TEXT = ("{key} signed in to an account from an address it never used, and before that {why}. Valid credentials in the hands of a "
                  "client that behaved like an attacker.")
 SHIELD_TEXT = "The gateway's shield recognized {value} request(s) from {key} as an attack by itself: {what}."
+PREDICTED_TEXT = "The model at the gateway predicted an attack in {value} request(s) from {key}: {what}, at most {sure} sure."
 SPREAD_TEXT = "{key} failed to sign in from {value} different addresses within {minutes} minutes. One person signs in from one or two places."
 RELAY_TEXT = "{key} gave the right password from {first} and finished the second step {how}. That is how a stolen code or sign-in is relayed."
 HEADLESS_TEXT = "{key} sends with a headless or automated browser ({program}). A person uses an ordinary browser."
@@ -136,6 +139,8 @@ class Client:
     spray_told: int = 0                                # how many accounts it had failed when the SOC last said so
     shielded: deque = field(default_factory=lambda: deque(maxlen=20))  # ids of the shield's reports about it
     shield_told: float = 0
+    predicted: deque = field(default_factory=lambda: deque(maxlen=20))  # (event, how sure) of what the model predicted about it
+    predicted_told: float = 0
     headless_told: bool = False
     burst: list = field(default_factory=lambda: [0.0, 0.0, 0])  # the burst of requests under way: start, last, count
     waves: deque = field(default_factory=lambda: deque(maxlen=WAVES_AT + 1))  # (start, event) of its earlier bursts
@@ -318,7 +323,7 @@ class Behavior:
                 if e.get("client_id") and len(client.ids) < 5 and (browser := str(e["client_id"])[:40]) not in client.ids:
                     client.ids.add(browser)
                     self._browser(browser, address, client, e, quiet)
-            if kind == "request" and e["component"] == "gateway" and client is not None:
+            if kind == "request" and e["component"] in ("gateway", "applog") and client is not None:
                 client.window.append(moment)
                 while client.window and client.window[0] < moment - 60:
                     client.window.popleft()
@@ -351,6 +356,12 @@ class Behavior:
                 if not quiet and moment - client.shield_told >= SHIELD_AGAIN:
                     client.shield_told = moment
                     self._shield(e, address, client)
+                return
+            if kind == "prediction" and client is not None:
+                client.predicted.append((e["id"], float(e["data"].get("confidence") or 0)))
+                if not quiet and moment - client.predicted_told >= SHIELD_AGAIN:
+                    client.predicted_told = moment
+                    self._predicted(e, address, client)
                 return
             if kind == "login_password_ok" and name:
                 self.password_ok[name[:80]] = (moment, address, e["id"])
@@ -531,6 +542,14 @@ class Behavior:
         self.raise_(address, "shield", 30, f"The gateway's shield recognized {len(client.shielded)} attack request(s) from {address}.", e)
         self._in_code(SHIELD_RULE, "client_address", address, {**e, "data": {**e["data"], "what_": what}}, list(client.shielded),
                       len(client.shielded), SHIELD_TEXT.replace("{what}", "{what_}"))
+
+    def _predicted(self, e: dict[str, Any], address: str, client: Client) -> None:
+        """The model predicted an attack that no sign of the shield named, or beside one. The Verifier decides what it is worth."""
+        from .detection import PREDICTION_RULE
+        what, sure = str(e["data"].get("what", "an attack"))[:120], max(c for _, c in client.predicted)
+        self.raise_(address, "predicted", 20, f"The model predicted an attack in {len(client.predicted)} request(s) from {address}.", e)
+        self._in_code(PREDICTION_RULE, "client_address", address, {**e, "data": {**e["data"], "what_": what, "sure_": f"{sure:.1%}"}},
+                      [i for i, _ in client.predicted], len(client.predicted), PREDICTED_TEXT.replace("{what}", "{what_}").replace("{sure}", "{sure_}"))
 
     def _headless(self, e: dict[str, Any], address: str, agent: str) -> None:
         from .detection import HEADLESS_RULE

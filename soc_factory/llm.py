@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BaseModel
 
+from . import routing
 from .vertex import VertexSignIn, address, endpoint
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -186,7 +187,8 @@ class Claude:
         calls = [Obj(id=b.id, function=Obj(name=b.name, arguments=json.dumps(b.input))) for b in reply.content if b.type == "tool_use"]
         used = reply.usage
         sent = used.input_tokens + (used.cache_read_input_tokens or 0) + (used.cache_creation_input_tokens or 0)
-        return Obj(served=reply.model, usage=Obj(prompt_tokens=sent, completion_tokens=used.output_tokens),
+        return Obj(served=reply.model, usage=Obj(prompt_tokens=sent, completion_tokens=used.output_tokens, cache_read=used.cache_read_input_tokens or 0,
+                                                 cache_write=used.cache_creation_input_tokens or 0),
                    choices=[Obj(finish_reason=finish, message=Obj(
                        content="".join(b.text for b in reply.content if b.type == "text"),
                        tool_calls=calls or None, blocks=list(reply.content)))])
@@ -271,6 +273,17 @@ def _names(variable: str) -> list[str]:
     return [n.strip() for n in os.environ.get(variable, "").split(",") if n.strip()]
 
 
+def routed(role: str) -> list[str]:
+    """The names of the models for small ("lookup") and medium work, before the main ones. Empty when nothing is set and no default fits."""
+    if os.environ.get("LLM_ROUTING", "").strip().lower() == "off":
+        return []
+    if named := _names("LLM_LOOKUP_MODELS" if role == "lookup" else "LLM_MEDIUM_MODELS"):
+        return named
+    if os.environ.get("VERTEX_KEY_FILE", "").strip() or urlsplit(os.environ.get("LLM_BASE_URL", "").strip()).hostname != ANTHROPIC_HOST:
+        return []  # what another provider offers is not known here
+    return [routing.SMALL if role == "lookup" else routing.MEDIUM]
+
+
 def provider() -> dict[str, Any]:
     """What is set up, for people: the provider's host and the models of each role. Never the key."""
     load_env()
@@ -278,8 +291,8 @@ def provider() -> dict[str, Any]:
     on_vertex = bool(os.environ.get("VERTEX_KEY_FILE", "").strip())
     if on_vertex or base and os.environ.get("LLM_API_KEY"):
         return {"host": "aiplatform.googleapis.com" if on_vertex else urlsplit(base).netloc, "agents": _names("LLM_MODELS"), "reviewer": _names("LLM_REVIEWER_MODELS") or _names("LLM_MODELS"),
-                "lookup": _names("LLM_LOOKUP_MODELS")}
-    return {"host": "", "agents": [], "reviewer": [], "lookup": []}
+                "lookup": routed("lookup"), "medium": routed("medium")}
+    return {"host": "", "agents": [], "reviewer": [], "lookup": [], "medium": []}
 
 
 def key_mark() -> str:
@@ -294,7 +307,7 @@ def key_mark() -> str:
 
 
 def models(role: str = "agents") -> list[Model]:
-    """The models for a role, best first: "agents", "reviewer", or "lookup" for the sub-agents that only read.
+    """The models for a role, best first: "agents", "reviewer", "lookup" for the sub-agents that only read, or "medium" (routing.py).
 
     From LLM_BASE_URL, LLM_API_KEY and LLM_MODELS (LLM_REVIEWER_MODELS for the Reviewer, LLM_LOOKUP_MODELS for lookups) in `.env` or the
     environment. The agents' models stand behind the lookup models, so a lookup never fails because the small model did.
@@ -305,8 +318,8 @@ def models(role: str = "agents") -> list[Model]:
     sign_in = vertex()
     if sign_in or base and key:
         names = (_names("LLM_REVIEWER_MODELS") if role == "reviewer" else []) or _names("LLM_MODELS")
-        if role == "lookup":
-            names = list(dict.fromkeys([*_names("LLM_LOOKUP_MODELS"), *names]))
+        if role in ("lookup", "medium"):
+            names = list(dict.fromkeys([*routed(role), *names]))
         if not names:
             raise SystemExit("LLM_MODELS is empty in .env. List the models to use, separated by commas.")
         if sign_in:
@@ -318,7 +331,7 @@ def models(role: str = "agents") -> list[Model]:
         return [Model(n, last if i == len(names) - 1 else client, title=n.split("/")[-1],
                       max_tokens=int(os.environ.get("LLM_MAX_TOKENS", CLAUDE_MAX_TOKENS if claude else "8000")))
                 for i, n in enumerate(names)]
-    return azure_models("agents" if role == "lookup" else role)
+    return azure_models("agents" if role in ("lookup", "medium") else role)
 
 
 def azure_models(role: str = "agents") -> list[Model]:
@@ -363,8 +376,14 @@ class Pace:
 
 
 pace = Pace()
-# Called after every request with {"model", "prompt_tokens", "completion_tokens", "seconds", "ok"}. A failing listener never stops an agent.
+# Called after every request with {"model", "prompt_tokens", "completion_tokens", "cache_read", "cache_write", "agent", "weight", "seconds", "ok"}. A failing listener never stops an agent.
+class Limited(AgentStopped):
+    """A limit on money or requests stopped the work. Another model would not help, so none is tried."""
+
+
 listeners: list[Callable[[dict[str, Any]], None]] = []
+# Asked before every request: a reason not to send it, or None. This is how a limit on money stops work that is already under way.
+limits: list[Callable[[], str | None]] = []
 
 
 def _report(record: dict[str, Any]) -> None:
@@ -441,6 +460,8 @@ class LLM:
                         return answer
                     if corrections == MAX_CORRECTIONS:
                         raise AgentStopped("its replies did not match the required format")
+            except Limited:
+                raise
             except Exception as e:  # any failure of this model, so let the next one try
                 reason = f"{type(e).__name__}: {str(e)[:300]}"
                 if not waiting:
@@ -466,6 +487,9 @@ class LLM:
 
     def _call(self, model: Model, messages: list[dict[str, Any]], effort: str,
               tools: list[dict[str, Any]] | None) -> Any:
+        for limit in list(limits):
+            if why := limit():
+                raise Limited(why)
         request: dict[str, Any] = {"model": model.name, "messages": messages, "max_tokens": model.max_tokens}
         if tools:
             request["tools"] = tools
@@ -475,13 +499,16 @@ class LLM:
             request["reasoning_effort"] = effort
         if isinstance(model.client, Claude) or type(model.client).__module__.startswith("openai"):  # a real provider; scripted test clients are not paced
             pace.wait()
-        started, record = time.monotonic(), {"model": model.title or model.name, "prompt_tokens": 0, "completion_tokens": 0, "ok": False}
+        agent, weight = routing.working()
+        started, record = time.monotonic(), {"model": model.title or model.name, "prompt_tokens": 0, "completion_tokens": 0, "cache_read": 0, "cache_write": 0,
+                                             "agent": agent, "weight": weight, "ok": False}
         try:
             reply = model.client.chat.completions.create(**request)
             if served := getattr(reply, "served", ""):
                 record["model"] = served  # Anthropic may have had another of its models answer
             usage = getattr(reply, "usage", None)
-            record.update(prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0, completion_tokens=getattr(usage, "completion_tokens", 0) or 0)
+            record.update(prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0, completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
+                          cache_read=getattr(usage, "cache_read", 0) or 0, cache_write=getattr(usage, "cache_write", 0) or 0)
             choice = reply.choices[0]
             if choice.finish_reason not in ("stop", "tool_calls"):  # cut off, or declined by a safety check
                 raise AgentStopped(f"stopped early: {choice.finish_reason}")

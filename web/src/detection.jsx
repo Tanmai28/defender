@@ -1,7 +1,7 @@
 // Detection: alerts that the SOC's rules raised from real events, linked into campaigns. Code decides here, not AI.
 import { useEffect, useState } from 'react'
 import { api } from './store.js'
-import { save, useAct } from './ui.jsx'
+import { Empty, num, save, span, Stats, useAct, Verdict } from './ui.jsx'
 
 const LEVEL = { critical: 'failed', high: 'failed', medium: 'waiting', low: '' } // colors from the existing status styles
 const clock = (t) => (t ? t.slice(11, 19) : '')
@@ -28,7 +28,57 @@ function Chain({ stages, reached }) {
   )
 }
 
-function Campaign({ campaign, stages }) {
+const ORDER = ['real', 'unsure', 'false_alarm']
+const KINDS = [['address:', 'address'], ['host:', 'computer'], ['user:', 'account'], ['account:', 'account']]
+
+/** What an attack is about: its addresses, or, when a tool saw it on a computer, the computer and the account. */
+function who(subjects) {
+  for (const [start, name] of KINDS) {
+    const found = subjects.filter((s) => s.startsWith(start)).map((s) => s.slice(start.length))
+    if (found.length) return `${name} ${found.slice(0, 4).join(', ')}${found.length > 4 ? ` and ${found.length - 4} more` : ''}`
+  }
+  return 'nothing named'
+}
+
+/** The day in figures, and which source raised what: whose alerts are worth a look, and whose are noise. */
+function Today({ overview }) {
+  const day = overview.day
+  if (!day) return null
+  const sum = (k) => day.reduce((n, s) => n + s[k], 0)
+  const quiet = overview.rules.filter((r) => r.status === 'active' && !r.alerts && !r.in_code && !r.needs).length
+  return (
+    <>
+      <Stats items={[
+        ['Open attacks', num(overview.campaigns.filter((c) => c.status !== 'closed').length), `${num(overview.campaigns.length)} listed below`],
+        ['Alerts, 24 hours', num(sum('alerts')), `${num(sum('serious'))} high or critical`],
+        ['Real attacks', num(sum('real')), 'alerts rated real', sum('real') ? 'bad' : ''],
+        ['Not clear yet', num(sum('unsure')), 'nothing acts on them', sum('unsure') ? 'warn' : ''],
+        ['False alarms', num(sum('false_alarm')), 'recognized by the Verifier'],
+        ['Rules that never fired', num(quiet), 'not proven by a real event here'],
+      ]} />
+      <section className="card">
+        <div className="card-head"><h2>Who raised them</h2><small>the last 24 hours</small></div>
+        {day.length ? <BySource rows={day} /> : <Empty>No alert in the last 24 hours.</Empty>}
+      </section>
+    </>
+  )
+}
+
+export const BySource = ({ rows }) => (
+  <div className="table-wrap" tabIndex={0} role="region" aria-label="Alerts by source">
+    <table>
+      <thead><tr><th>Source</th><th>Alerts</th><th>High or critical</th><th>Real</th><th>Not clear</th><th>False alarm</th><th>From event to alert</th><th>A person agreed</th></tr></thead>
+      <tbody>
+        {rows.map((s) => (
+          <tr key={s.source}><td><b>{s.source}</b></td><td>{num(s.alerts)}</td><td>{num(s.serious)}</td><td>{num(s.real)}</td><td>{num(s.unsure)}</td><td>{num(s.false_alarm)}</td>
+            <td>{span(s.detect)}</td><td>{s.asked ? `${num(s.right)} of ${num(s.asked)}` : 'nobody was asked'}</td></tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+)
+
+function Campaign({ campaign, stages, verdicts }) {
   const [open, setOpen] = useState(false)
   const [alerts, setAlerts] = useState(null)
   const [error, setError] = useState('')
@@ -43,10 +93,11 @@ function Campaign({ campaign, stages }) {
   return (
     <section className="card">
       <div className="card-head">
-        <h2>{campaign.id}: {campaign.subjects.filter((s) => s.startsWith('address:')).map((s) => s.slice(8)).join(', ') || 'no address'}</h2>
+        <h2>{campaign.id}: {who(campaign.subjects)}</h2>
         <Severity value={campaign.severity} />
       </div>
-      <p>{campaign.alerts} alerts from {clock(campaign.first_time)} to {clock(campaign.last_time)} UTC. Furthest stage: <strong>{campaign.furthest}</strong>.</p>
+      <p>{ORDER.filter((v) => verdicts?.[v]).map((v) => <span key={v}>{num(verdicts[v])} <Verdict value={v} />{' '}</span>)}</p>
+      <p>{campaign.alerts === 1 ? '1 alert' : `${campaign.alerts} alerts`} from {clock(campaign.first_time)} to {clock(campaign.last_time)} UTC. Furthest stage: <strong>{campaign.furthest || 'not named by the tool'}</strong>.</p>
       <Chain stages={stages} reached={campaign.stages} />
       <p className="note">Linked by: {campaign.subjects.join(', ')}</p>
       <button className="quiet" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? 'Hide alerts' : 'Show alerts and evidence'}</button>
@@ -60,11 +111,12 @@ function Alerts({ alerts, evidence = false }) {
   return (
     <div className="table-wrap" tabIndex={0} role="region" aria-label="Alerts">
       <table>
-        <thead><tr><th>Alert</th><th>Rule</th><th>Severity</th><th>Technique</th><th>What was seen</th><th>Seen</th><th>Last (UTC)</th>{evidence && <th>Evidence</th>}</tr></thead>
+        <thead><tr><th>Alert</th><th>Source</th><th>Rule</th><th>Severity</th><th>Verdict</th><th>Technique</th><th>Asset</th><th>What was seen</th><th>Seen</th><th>Last (UTC)</th>{evidence && <th>Evidence</th>}</tr></thead>
         <tbody>
           {alerts.map((a) => (
             <tr key={a.id}>
-              <td>{a.id}</td><td>{a.rule} {a.name}</td><td><Severity value={a.severity} /></td><td>{a.technique}</td>
+              <td>{a.id}</td><td>{a.source}</td><td>{a.rule} {a.name}</td><td><Severity value={a.severity} /></td><td><Verdict value={a.verdict?.verdict} score={a.verdict?.confidence} /></td><td>{a.technique || 'not named'}</td>
+              <td>{a.assets?.length ? a.assets.slice(0, 3).map((i) => <div key={i}><a className="text-link mono" href={`#/assets/${encodeURIComponent(i)}`}>{i}</a></div>) : '–'}{a.assets?.length > 3 && `and ${a.assets.length - 3} more`}</td>
               <td>{a.explanation}</td><td>{a.hits}</td><td>{clock(a.last_time)}</td>
               {evidence && (
                 <td>
@@ -182,8 +234,8 @@ export function Detection() {
     <>
       <header className="page-head">
         <h1>Detection</h1>
-        <p>Rules in code check every real event the SOC stores, about a second after it arrives. No AI decides here. Alerts that share an address,
-          a browser, a file or an account being taken over are linked into one campaign, so an attack is seen as a whole, with how far it got.</p>
+        <p>Rules in code check every event the SOC stores, about a second after it arrives. No AI decides here. Alerts that share an address, a browser,
+          a file, a computer or an account are linked into one campaign, whichever source raised them, so an attack is seen as a whole, with how far it got.</p>
       </header>
       {error && <p role="alert">{error}</p>}
       {overview && !overview.enabled && <section className="card"><p>Detection is off. Start the SOC with its infrastructure: <code>python run.py</code></p></section>}
@@ -195,8 +247,9 @@ export function Detection() {
           </p>
           {message && <p role="status" className="note">{message}</p>}
           <Reviewed reviewed={overview.reviewed} act={act} />
+          <Today overview={overview} />
           {overview.campaigns.length
-            ? overview.campaigns.map((c) => <Campaign key={c.id} campaign={c} stages={overview.stages} />)
+            ? overview.campaigns.map((c) => <Campaign key={c.id} campaign={c} stages={overview.stages} verdicts={overview.verdicts?.[c.id]} />)
             : <section className="card"><p>No campaigns. Nothing has set off a rule.</p></section>}
           <Latest />
           <Shadow deployed={overview.deployed} minutes={overview.shadow_minutes} />

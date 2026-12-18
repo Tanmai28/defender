@@ -18,8 +18,9 @@ CITIES = "Leeds Lyon Porto Graz Ghent Turin Bergen Aarhus Krakow Malaga".split()
 WEAK_PASSWORD = "Welcome123!"  # on purpose: one of the most common passwords
 
 
-def default_settings() -> Settings:
-    return Settings(state=ROOT / "runs" / "infra", secrets_file=ROOT / "local" / "infra.json")
+def default_settings(real_only: bool = False) -> Settings:
+    """`real_only`: a place of its own, so that nothing the practice customers and attackers did is mixed with real traffic."""
+    return Settings(state=ROOT / "runs" / "live" / "infra" if real_only else ROOT / "runs" / "infra", secrets_file=ROOT / "local" / "infra.json")
 
 
 def prepare(settings: Settings, reset: bool = False) -> None:

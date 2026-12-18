@@ -19,9 +19,12 @@ import threading
 import time
 from typing import Any
 
+from infra.mlgate import STOP_AT
+
 from . import audit, state
 from .state import addresses, seconds, users
 from .telemetry import Store
+from .wire import STOPPED
 
 REAL, UNSURE, FALSE = "real", "unsure", "false_alarm"
 REAL_FROM, FALSE_UP_TO = 70, 35
@@ -91,6 +94,7 @@ FIDELITY: dict[str, tuple[int, str]] = {
     "DET-124": (45, "Going silent at the first refusal, after a steady stream, is what a program does; a person who is refused also leaves."),
     "DET-125": (70, "A service meant for this computer only that listens on a network address can be reached by others on that network."),
     "DET-126": (35, "A new device is common on an office network; on a network of servers it is not."),
+    "DET-128": (55, "A model saw an attack in one request. On attacks it had not seen it finds a part of them, and it is rarely wrong about a customer."),
     "DET-127": (55, "Another tool's alert is that tool's opinion; how reliable it is here is not yet measured."),
     **{f"DET-{n:03d}": (60, "Wazuh's own rules raised it, at its level 7 or more; how reliable each of them is here is not yet measured.")
        for n in range(24, 31)},
@@ -200,6 +204,15 @@ class Verifier:
         rules = [o["rule"] for o in others]
         return rules, {w for r in [*rules, rule] if isinstance(w := where.get(r), str)}
 
+    def _tools(self, campaign: str) -> list[str]:
+        """The separate products whose alerts are in a campaign. One product connected twice is one voice."""
+        found: dict[str, str] = {}
+        for r in state.rows(self.store, "SELECT evidence FROM alerts WHERE campaign = ? AND rule = 'DET-127'", campaign):
+            for e in self.detector.evidence(json.loads(r["evidence"])):
+                ident = str(e["data"].get("connector") or "")
+                found.setdefault(ident if ident.startswith("mcp-") else ident.rsplit("-", 1)[0], str(e["data"].get("tool") or ident)[:60])
+        return sorted(found.values())
+
     def _seen_before(self, a: dict[str, Any]) -> dict[str, str] | None:
         """An earlier attack, rated real and over before this alert, that came from the same address or the same browser."""
         mine = {s for s in a["subjects"] if s.startswith(("address:", "client:"))}
@@ -262,6 +275,11 @@ class Verifier:
             if len(sources) >= 2:
                 add(10, f"Seen by {len(sources)} independent sensors: {', '.join(sorted(sources))}.")
 
+            if a["rule"] == "DET-127" and len(tools := self._tools(a["campaign"])) > 1:
+                add(15, f"{len(tools)} separate tools report the same computer, account or address: {', '.join(tools)}.")
+        if a["rule"] == "DET-127" and any(STOPPED.match(str(e["data"].get("handled") or "")) for e in events):
+            add(0, "The tool that reported it says it stopped this by itself.")
+
         if back := self._seen_before(a):
             feats["seen_before"] = 1
             add(20, f"{back['subject']} was part of {back['campaign']}, an earlier attack rated real, {back['ago']} before this.")
@@ -279,6 +297,8 @@ class Verifier:
             add(10, "The requests came from a program, not a browser.")
             feats["tool_agent"] = 1
 
+        if a["rule"] == "DET-128" and (sure := max((float(e["data"].get("confidence") or 0) for e in events if e["kind"] == "prediction"), default=0)) >= STOP_AT:
+            add(15, f"The model is {sure:.1%} sure. At {STOP_AT:.0%} and above it was never wrong about the ordinary requests it was measured on.")
         if a["rule"] in ("DET-006", "DET-009"):  # who failed to sign in: the account's own user, or someone else?
             account = a["key"] if a["rule"] == "DET-006" else (accounts[0] if accounts else str(events[-1]["username"]) if events else "")
             sources = sorted({e["client_address"] for e in events if e["client_address"]})

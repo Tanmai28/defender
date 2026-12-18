@@ -26,7 +26,9 @@ function Follow({ runId }) {
         {list.map((v, i) => (
           <li key={i} className="card">
             <header className="card-head"><h3><Icon name={v.phase} />{v.agent}</h3>{v.report && <span className={`tag ${v.report.verdict}`}>{v.report.verdict}, {v.report.severity}</span>}</header>
-            {v.work.map((e, j) => (e.type === 'tool' ? <Tool key={j} e={e} /> : <p key={j} className="sub"><b>{e.sub_agent ?? 'Note'}: </b>{e.text}</p>))}
+            {v.work.map((e, j) => (e.type === 'tool' ? <Tool key={j} e={e} /> : e.type === 'specialist'
+              ? <p key={j} className="made" style={{ marginLeft: 18 * (e.depth - 1) }}><b>New specialist: {e.sub_agent}.</b> {e.text}</p>
+              : <p key={j} className="sub"><b>{e.sub_agent ?? 'Note'}: </b>{e.text}</p>))}
             {v.report && <p className="report">{v.report.text} <b>Next: {v.report.next}</b></p>}
             {v.assign && <p className="assign"><Icon name="orchestrate" /><span><b>Orchestrator gives the case to: {v.assign.to}.</b> {v.assign.task} {v.assign.reason}</span></p>}
           </li>

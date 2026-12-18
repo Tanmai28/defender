@@ -221,7 +221,7 @@ export function visits(events) {
     if (e.type === 'agent') list.push({ ...e, work: [] })
     else if (e.type === 'report' && list.length) list.at(-1).report = e
     else if (e.type === 'assign' && list.length) list.at(-1).assign = e
-    else if (['step', 'tool', 'note', 'answer'].includes(e.type) && list.length) list.at(-1).work.push(e)
+    else if (['step', 'specialist', 'tool', 'note', 'answer'].includes(e.type) && list.length) list.at(-1).work.push(e)
   }
   return list
 }

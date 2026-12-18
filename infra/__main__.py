@@ -2,6 +2,7 @@
 
 Options: --reset puts the company back as it was before any attack. --no-traffic starts no customers.
 --no-attacks starts no practice attackers (infra/intruders.py), for a round a real attacker plays.
+--real-only starts neither, and keeps its state in runs/live/infra, apart from the practice data.
 --listen ADDRESS lets the gateway and the decoy ports listen on that address (0.0.0.0 for every network), for an attacker
 on another machine. Everything else stays on this computer.
 Press Ctrl+C to stop everything.
@@ -31,6 +32,7 @@ def main() -> int:
     parser.add_argument("--reset", action="store_true", help="undo every change an attack or a repair made")
     parser.add_argument("--no-traffic", action="store_true", help="start no normal customers")
     parser.add_argument("--no-attacks", action="store_true", help="start no practice attackers")
+    parser.add_argument("--real-only", action="store_true", help="no customers and no practice attackers, with a state of its own")
     parser.add_argument("--with-parent", action="store_true", help="stop when the program that started this one stops")
     parser.add_argument("--listen", default=HOST, help="address for the gateway and the decoys (default: this computer only)")
     args = parser.parse_args()
@@ -42,7 +44,8 @@ def main() -> int:
     stopped = threading.Event()
     if args.with_parent:
         exit_with_parent(stopped)
-    settings = default_settings()
+    args.no_traffic, args.no_attacks = args.no_traffic or args.real_only, args.no_attacks or args.real_only
+    settings = default_settings(args.real_only)
     settings.public_host = listen
     busy = [f"{name} ({port})" for name, port in settings.ports.items() if name != "collector" and not free(port)]  # the SOC owns the collector
     if busy:
@@ -56,6 +59,8 @@ def main() -> int:
     deadline = time.time() + 15
     while free(settings.ports["gateway"]) and time.time() < deadline:
         time.sleep(0.2)
+    if free(settings.ports["gateway"]):
+        print(f"  WARNING: the gateway does not answer on port {settings.ports['gateway']} yet. Nothing is protected until it does.", flush=True)
     print(f"  Company infrastructure is running. The Customer Portal is at http://{HOST}:{settings.ports['gateway']}\n"
           f"  Logs: {settings.state / 'logs'}", flush=True)
     if not args.no_attacks:

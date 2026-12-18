@@ -5,6 +5,8 @@ made-up company in a temporary folder, and sends real requests. Nothing here cal
 import http.client
 import json
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -15,7 +17,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from infra import gateway, portal, records
-from infra.common import HOST, KNOWN_GOOD, Settings, totp
+from infra.common import HOST, KNOWN_GOOD, ROOT, Settings, totp
 from infra.decoys import Decoys
 from infra.gateway import Enforcement
 from infra.host_sensor import HostSensor
@@ -478,6 +480,32 @@ class Logs(Company):
         for secret in (self.secrets["network"], self.secrets["control"], self.secrets["service_credential"], self.secrets["decoy_api_key"],
                        own["password"], WEAK_PASSWORD):
             self.assertNotIn(secret, text)
+
+
+class AsItsOwnProcess(unittest.TestCase):
+    def test_the_gateway_starts_as_run_py_starts_it_and_ends_with_its_parent(self):
+        """With input from a pipe, as the launcher holds it: loading the model once hung here, on Windows, and no other test saw it."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            settings = Settings(state=root / "state", secrets_file=root / "secrets.json",
+                                ports={n: free_port() for n in ("gateway", "gateway_admin", "portal", "records")}, decoy_ports={})
+            prepare(settings)
+            process = subprocess.Popen([sys.executable, "-m", "infra.gateway", "--state", str(settings.state), "--with-parent"], cwd=ROOT, stdin=subprocess.PIPE)
+            try:
+                until = time.time() + 25
+                while time.time() < until and process.poll() is None:
+                    with socket.socket() as probe:
+                        if probe.connect_ex((HOST, settings.ports["gateway"])) == 0:
+                            break
+                    time.sleep(.2)
+                else:
+                    self.fail("The gateway did not start.")
+                process.stdin.close()
+                self.assertEqual(process.wait(10), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(10)
 
 
 if __name__ == "__main__":

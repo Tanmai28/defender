@@ -36,6 +36,8 @@ TYPES = [
                frozenset({"credential_access", "initial_access"}),
                "Block the source, turn on sign-in lockout and, if an account was taken over, lock it, give it a new password and prove "
                "the attacker can no longer use it."),
+    AttackType("web_attack", "Attack in a web request", frozenset({"DET-109", "DET-128"}), frozenset(),
+               "Block the source, and cover the kind of request it used at the gateway, for everyone, until the application itself is repaired."),
     AttackType("web_shell", "Web shell / malicious upload", frozenset({"DET-010", "DET-011", "DET-012", "DET-013", "DET-014"}),
                frozenset({"persistence", "execution"}),
                "Block the source, lock and reset the account that uploaded, quarantine every script, rebuild the Portal's files from "

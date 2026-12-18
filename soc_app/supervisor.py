@@ -36,7 +36,7 @@ from .telemetry import COMPONENTS, Store
 MAX_PER_HOUR = 3
 MISSED_AT = 3  # attacker actions of one stage and technique missed in scored rounds before it is a gap
 # Alerts that say how a sender behaves, not what its attack is. A campaign with nothing else is an attack no rule names.
-BEHAVIOR_ONLY = {"DET-101", "DET-104", "DET-105", "DET-109", "DET-112", "DET-114", "DET-123", "DET-124"}
+BEHAVIOR_ONLY = {"DET-101", "DET-104", "DET-105", "DET-109", "DET-112", "DET-114", "DET-123", "DET-124", "DET-128"}
 NAMELESS_AT = 3  # such addresses in a week before it is a gap
 NAMELESS = "nameless:gateway/request"
 STATUSES = (400, 401, 403, 404, 405, 413, 415, 422, 429, 500, 502, 503)  # answers a rule may look at; the services choose them, not the sender
@@ -44,7 +44,7 @@ NAME = re.compile(r"[a-z_]{1,40}")
 TECHNIQUE = re.compile(r"T\d{4}(\.\d{3})?")
 IGNORED = {"delivery_failed", "integrity_differs_at_start", "decoy_port_unavailable", "login_success", "file_uploaded", "uploaded_file_requested",
            "records_read", "login_failure", "signin",  # ordinary by themselves; rules already count or qualify them
-           "shield"}  # watched in code: DET-109
+           "shield", "prediction", "log_line"}  # the first two are watched in code: DET-109, DET-128; a plain log line says nothing by itself
 
 RULE_AUTHOR = """\
 You are the Rule Author of a Security Operations Center. The SOC's Supervisor found an event that attackers cause and \

@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FACTORY = {"Architect": "Designs new agents", "Builder": "Writes their instructions", "Reviewer": "Judges every build independently",
            "Rule Author": "Writes detection rules for gaps the Supervisor finds"}
 ANSWER_WITHIN = 30 * 60  # seconds; an unanswered question counts as no
-STORED = {"agent": "took_over", "report": "report", "assign": "handover", "step": "task", "tool": "tool", "created": "created",
+STORED = {"specialist": "specialist", "agent": "took_over", "report": "report", "assign": "handover", "step": "task", "tool": "tool", "created": "created",
           "approval": "asked_person", "answer": "answer", "result": "result", "error": "error", "building": "factory"}
 
 
@@ -278,17 +278,19 @@ class Run:
         try:
             env = RealEnvironment(self.target, real["store"], real["detector"], real["responder"], self._stop,
                                   note=lambda text: self.emit("note", text=text), parts=real)
-            lookup = None
+            lookup = light = None
             if real.get("llm"):  # scripted replies, for tests
-                llm, orchestrator = real["llm"], real.get("orchestrator")
+                llm, orchestrator, lookup = real["llm"], real.get("orchestrator"), real.get("lookup")
             else:
                 llm = LLM(models(), log=lambda text: self.emit("note", text=text.strip()))
-                orchestrator = Orchestrator(LLM(models(), log=lambda _: None), COMMON_RULES)
                 if provider()["lookup"]:
                     lookup = LLM(models("lookup"), log=lambda text: self.emit("note", text=text.strip()))
+                if provider()["medium"]:
+                    light = LLM(models("medium"), log=lambda text: self.emit("note", text=text.strip()))
+                orchestrator = Orchestrator(LLM(models("medium"), log=lambda _: None), COMMON_RULES)
             self.emit("case", alert=env.alerts[self.target], id=self.target, real=True)
             case = RealSOC(self, llm, self._all.charter, self._all.specs, env, env.approve, log=lambda _: None, phone=Feed(self),
-                           orchestrator=orchestrator, lookup=lookup).handle(self.target)
+                           orchestrator=orchestrator, lookup=lookup, light=light).handle(self.target)
             if self._stop.is_set():
                 raise Stopped
             saved, status = case.save(real["folder"]), case.status
@@ -332,7 +334,7 @@ class WatchedSOC(SOC):
         target = self.agents.get(report.next)
         self.run.emit("report", phase=self.charter.phase_of(spec), agent=spec.title, verdict=report.verdict, severity=report.severity,
                       text=report.summary, next=target.title if target else {"close": "Close the case"}.get(report.next, "A person"),
-                      next_phase=self.charter.phase_of(target) if target else None, ai=self.llm.last_model or "")
+                      next_phase=self.charter.phase_of(target) if target else None, ai=self.used.last_model or "")
         self.run.wait()
         return report
 
@@ -350,16 +352,16 @@ class WatchedSOC(SOC):
                        phase=self.charter.phase_of(spec), target=title)
         return chosen
 
-    def _run_sub_agent(self, spec: AgentSpec, case: Case, work: list[dict[str, Any]], name: str, args: Any) -> tuple[str, bool]:
-        before = len(work)
-        answer = super()._run_sub_agent(spec, case, work, name, args)
-        if len(work) > before and "summary" in work[before]:
-            sub = next(s for s in spec.sub_agents if s.name == name)
-            self.run._all.worked(self.run, spec.title, sub.title, work[before]["summary"])
-            self.run.emit("step", phase=self.charter.phase_of(spec), agent=spec.title, sub_agent=sub.title, text=work[before]["summary"], tone="",
-                          ai=self.llm.last_model or "")
-            self.run.wait(.4)
-        return answer
+    def _created(self, spec: AgentSpec, sub: SubAgent, made: dict[str, Any]) -> None:
+        self.run.emit("specialist", phase=self.charter.phase_of(spec), agent=spec.title, sub_agent=sub.title, by=made["by"], depth=made["depth"], tools=sub.tools,
+                      text=f"{made['by']} created the {sub.title}: {sub.mission}")
+        self.run.wait(.4)
+
+    def _worked(self, spec: AgentSpec, sub: SubAgent, entry: dict[str, Any]) -> None:
+        self.run._all.worked(self.run, spec.title, sub.title, entry["summary"])
+        self.run.emit("step", phase=self.charter.phase_of(spec), agent=spec.title, sub_agent=sub.title, text=entry["summary"], tone="",
+                      ai=self.used.last_model or "")
+        self.run.wait(.4)
 
     def _run_tool(self, spec: AgentSpec, sub: SubAgent, case: Case, steps: list[dict[str, Any]], name: str, args: Any) -> tuple[str, bool]:
         content, is_error = super()._run_tool(spec, sub, case, steps, name, args)

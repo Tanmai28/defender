@@ -482,6 +482,15 @@ class CrowdStrike(Adapter):
                                                                                     "https://api.eu-1.crowdstrike.com", "https://api.laggar.gcw.crowdstrike.com")),
               Field("client", "API client id"), Field("key", "API client secret", secret=True))
     can, actions = ("alerts_in", "indicators_out", "verdict_out", "actions"), ("isolate_host",)
+    # Names and fields from CrowdStrike's own server, github.com/CrowdStrike/falcon-mcp, read on 2026-12-17.
+    preset = {"url": "http://127.0.0.1:8300/mcp", "header": "x-api-key",
+              "note": "CrowdStrike's own server, falcon-mcp. Start it with --transport streamable-http --port 8300 --api-key (its usual port 8000 is this page's) and, "
+                      "unless verdicts go back, --read-only.",
+              "steps": {"alerts_in": {"tool": "falcon_search_detections", "list": "", "arguments": {"filter": "created_timestamp:>'{since}'", "sort": "created_timestamp.asc", "limit": 100},
+                                      "fields": {"id": "composite_id", "title": "display_name", "severity": "severity", "time": "created_timestamp", "address": "source_ip",
+                                                 "user": "user_name", "host": "device.hostname", "device": "device.device_id", "technique": "technique_id", "tactic": "tactic", "hash": "sha256",
+                                                 "program": "filename", "command": "cmdline", "handled": "pattern_disposition_description"}},
+                        "verdict_out": {"tool": "falcon_update_detections", "arguments": {"ids": ["{id}"], "append_comment": "{text}"}}}}
 
     def auth(self) -> dict[str, str]:
         return {"Authorization": "Bearer " + self.oauth(self.base + "/oauth2/token", {"client_id": self.s["client"], "client_secret": self.s["key"]})}
@@ -496,7 +505,9 @@ class CrowdStrike(Adapter):
             return []
         got = self.ask("POST", "/alerts/entities/alerts/v2", {"composite_ids": ids})
         return [outside(a.get("composite_id"), a.get("display_name") or a.get("name") or a.get("description"), severity(a.get("severity"), 100), a.get("created_timestamp"),
-                        a.get("source_ip") or a.get("remote_address"), a.get("user_name"), dig(a, "device.hostname"), a.get("technique_id"), a.get("tactic"))
+                        a.get("source_ip") or a.get("remote_address"), a.get("user_name"), dig(a, "device.hostname"), a.get("technique_id"), a.get("tactic"),
+                        hash=a.get("sha256"), program=a.get("filename"), command=a.get("cmdline"), device=dig(a, "device.device_id") or a.get("agent_id"),
+                        handled=a.get("pattern_disposition_description"))
                 for a in rows(got.get("resources"))]
 
     def say(self, ident: str, words: str) -> None:
@@ -528,6 +539,59 @@ class CrowdStrike(Adapter):
     def undo(self, action: str, target: str, reference: str) -> str:
         self._contain("lift_containment", reference)
         return f"Falcon was asked to lift the containment of {target}."
+
+
+class CortexXdr(Adapter):
+    id, title, kind, checked = "cortex", "Palo Alto Cortex XDR", "Endpoint", "partly the vendor's documentation, 2026-12-17"
+    about = "Alerts from Palo Alto's endpoints and firewalls in. With a person's yes: isolate an endpoint."
+    fields = (Field("url", "API address", hint="https://api-yourtenant.xdr.us.paloaltonetworks.com"), Field("client", "API key id"),
+              Field("key", "API key", secret=True, hint="A key of the kind Standard, with a role that may view alerts."))
+    can, actions = ("alerts_in", "actions"), ("isolate_host",)
+    # The tool's name is from Palo Alto's documentation. Its arguments are not published there: the test shows what the server takes.
+    preset = {"url": "http://127.0.0.1:8300/mcp", "header": "Authorization",
+              "note": "Palo Alto's own Cortex MCP server, started with MCP_TRANSPORT set to streamable-http. Its documentation names the tool get_issues, not its arguments: "
+                      "look at what the test shows and add a filter for the time, or every pull reads the same issues again (each is still taken once).",
+              "steps": {"alerts_in": {"tool": "get_issues", "arguments": {}, "list": "", "fields": {}}}}
+
+    def auth(self) -> dict[str, str]:
+        return {"Authorization": self.s["key"], "x-xdr-auth-id": self.s["client"]}
+
+    def _ask(self, path: str, data: dict[str, Any]) -> dict[str, Any]:
+        reply = self.ask("POST", f"/public_api{path}", {"request_data": data}).get("reply")
+        return reply if isinstance(reply, dict) else {}
+
+    def _alerts(self, since: int, most: int) -> list[dict[str, Any]]:
+        return rows(self._ask("/v2/alerts/get_alerts_multi_events", {"filters": [{"field": "creation_time", "operator": "gte", "value": since}], "search_from": 0, "search_to": most,
+                                                                      "sort": {"field": "creation_time", "keyword": "asc"}}).get("alerts"))
+
+    def test(self) -> str:
+        self._alerts(millis("2026-01-01T00:00:00+00:00"), 1)
+        return "Cortex XDR answered."
+
+    def pull(self, since: str) -> list[dict[str, str]]:
+        first = lambda v: v[0] if isinstance(v, list) and v else "" if isinstance(v, list) else v  # noqa: E731
+        found = []
+        for a in self._alerts(millis(since), 100):
+            events = rows(a.get("events"))  # the first event of an alert holds what the alert itself leaves out
+            get = lambda name: first(a.get(name)) or first(events[0].get(name) if events else "")  # noqa: E731,B023
+            found.append(outside(a.get("alert_id"), a.get("name") or a.get("description"), severity(a.get("severity")),
+                                 a.get("detection_timestamp"), get("action_remote_ip"), get("user_name"), get("host_name"),
+                                 str(get("mitre_technique_id_and_name") or "").split(" ")[0], str(get("mitre_tactic_id_and_name") or "").split(" - ")[-1],
+                                 hash=get("action_file_sha256") or get("actor_process_image_sha256"), program=get("actor_process_image_name"),
+                                 command=get("actor_process_command_line"), device=get("endpoint_id"), handled=a.get("action_pretty") or a.get("action")))
+        return found
+
+    def act(self, action: str, target: str, reason: str) -> tuple[str, str]:
+        found = self.ask("POST", "/public_api/v1/endpoints/get_endpoint", {"request_data": {"filters": [{"field": "hostname", "operator": "in", "value": [a_host(target)]}]}})
+        ids = [text(e.get("endpoint_id"), 80) for e in rows(dig(found, "reply.endpoints")) if e.get("endpoint_id")]
+        if len(ids) != 1:
+            raise Refused(f"{len(ids)} endpoints have this name, so none was touched.")
+        self._ask("/v1/endpoints/isolate", {"endpoint_id": ids[0]})
+        return f"Cortex XDR was asked to isolate {target}.", ids[0]
+
+    def undo(self, action: str, target: str, reference: str) -> str:
+        self._ask("/v1/endpoints/unisolate", {"endpoint_id": reference})
+        return f"Cortex XDR was asked to end the isolation of {target}."
 
 
 class DefenderEndpoint(Microsoft):
@@ -597,7 +661,8 @@ class SentinelOne(Adapter):
         got = self._ask("GET", "/threats", createdAt__gt=zulu(since), sortBy="createdAt", sortOrder="asc", limit=100)
         return [outside(t.get("id") or dig(t, "threatInfo.threatId"), dig(t, "threatInfo.threatName"),
                         "high" if dig(t, "threatInfo.confidenceLevel") == "malicious" else "medium", dig(t, "threatInfo.createdAt"),
-                        user=dig(t, "threatInfo.processUser"), host=dig(t, "agentRealtimeInfo.agentComputerName")) for t in rows(got.get("data"))]
+                        user=dig(t, "threatInfo.processUser"), host=dig(t, "agentRealtimeInfo.agentComputerName"),
+                        device=dig(t, "agentRealtimeInfo.agentId")) for t in rows(got.get("data"))]
 
     def say(self, ident: str, words: str) -> None:
         self._ask("POST", "/threats/notes", {"data": {"text": words}, "filter": {"ids": [ident]}})
@@ -1026,5 +1091,5 @@ class McpServer(Adapter):
 
 
 CATALOG: dict[str, type[Adapter]] = {a.id: a for a in (
-    Splunk, Sentinel, QRadar, Elastic, WazuhIndexer, ServiceNow, Jira, TheHive, Xsoar, PagerDuty, Opsgenie, Slack, Teams, CrowdStrike, DefenderEndpoint,
+    Splunk, Sentinel, QRadar, Elastic, WazuhIndexer, ServiceNow, Jira, TheHive, Xsoar, PagerDuty, Opsgenie, Slack, Teams, CrowdStrike, CortexXdr, DefenderEndpoint,
     SentinelOne, Okta, Entra, Cloudflare, Misp, Taxii, Shodan, AnthropicUsage, Webhook, SyslogCef, McpServer)}

@@ -33,8 +33,11 @@ const Findings = ({ items }) => items.length
 
 const Mark = ({ on, label }) => <span className={`mark-cell ${on ? 'on' : ''}`}><Icon name={on ? 'check' : 'cross'} size={14} /><span className="sr">{label}: {on ? 'yes' : 'no'}</span></span>
 
-export function Assets() {
-  const [tab, setTab] = useState('attack')
+const sentence = (text) => (text.endsWith('.') ? text : `${text}.`)
+
+export function Assets({ asset: asked }) {
+  const [picked, setTab] = useState(null)
+  const tab = picked ?? (asked ? 'all' : 'attack')
   const [data, error, reload] = useLive('register', 6000)
   if (error) return <p role="alert">{error}</p>
   if (!data) return <p role="status">Loading...</p>
@@ -57,7 +60,7 @@ export function Assets() {
       <div className="tabs" role="tablist" aria-label="Assets">
         {TABS.map(([k, label]) => <button key={k} aria-current={tab === k ? 'true' : undefined} onClick={() => setTab(k)}>{label}</button>)}
       </div>
-      {tab === 'attack' ? <ByAttack data={data} /> : tab === 'all' ? <All data={data} reload={reload} /> : tab === 'known' ? <Known scan={data.scan} assets={data.assets} /> : tab === 'wishes' ? <Wishes data={data} /> : <Meaning data={data} />}
+      {tab === 'attack' ? <ByAttack data={data} /> : tab === 'all' ? <All key={asked} data={data} reload={reload} asked={asked} /> : tab === 'known' ? <Known scan={data.scan} assets={data.assets} /> : tab === 'wishes' ? <Wishes data={data} /> : <Meaning data={data} />}
     </>
   )
 }
@@ -85,7 +88,7 @@ function Way({ asset, work, data }) {
 }
 
 function ByAttack({ data }) {
-  const doors = data.assets.filter((a) => a.attackers > 0).sort((a, b) => (b.found_by === 'attack') - (a.found_by === 'attack') || b.attackers - a.attackers)
+  const doors = data.assets.filter((a) => a.type === 'door' && a.attackers > 0).sort((a, b) => (b.found_by === 'attack') - (a.found_by === 'attack') || b.attackers - a.attackers)
   const first = doors.filter((d) => d.found_by === 'attack')
   const others = doors.filter((d) => d.found_by !== 'attack')
   const weak = others.filter((d) => d.work?.length)
@@ -123,10 +126,10 @@ function Door({ asset: a, data }) {
   return (
     <article className="asset">
       <div className="card-head">
-        <h3 className="mono">{a.name}</h3>
+        <h3 className="mono">{a.name} <small>ID {a.id}</small></h3>
         <span>{a.status === 'closed' ? <span className="chip good"><Icon name="check" size={13} />Closed{a.ended && ` ${day(a.ended)} UTC`}</span> : <Findings items={a.findings} />}</span>
       </div>
-      <p>{a.what}. {a.status === 'open' && <>Opens for: <b>{a.opens_for}</b>.</>} {num(a.attackers)} attacking address(es) asked for it {num(a.asks)} times, and it answered {num(a.answered)} of them.</p>
+      <p>{sentence(a.what)} {a.status === 'open' && <>Opens for: <b>{a.opens_for}</b>.</>} {num(a.attackers)} attacking address(es) asked for it {num(a.asks)} times, and it answered {num(a.answered)} of them{a.refused > 0 && `; the gateway refused ${num(a.refused)}`}.</p>
       {a.chain?.length > 0 && (
         <p className="chain"><small>{a.status === 'open' ? 'Leads to' : 'Led to'}</small>{a.chain.map((x, i) => <span key={x}>{i > 0 && <Icon name="next" size={13} />}{THING[x] ?? x}</span>)}</p>
       )}
@@ -136,14 +139,16 @@ function Door({ asset: a, data }) {
   )
 }
 
-function All({ data, reload }) {
+function All({ data, reload, asked }) {
   const [type, setType] = useState('')
   const [gaps, setGaps] = useState(false)
-  const [chosen, setChosen] = useState(null)
+  const [chosen, setChosen] = useState(asked ?? null)
   const shown = data.assets.filter((a) => (!type || a.type === type) && (!gaps || a.findings.length)).sort((a, b) => a.protected - b.protected)
   const asset = data.assets.find((a) => a.id === chosen)
   return (
     <>
+      {asked && !asset && <p className="note">No asset has the ID <span className="mono">{asked}</span> now.</p>}
+      {asset && <One key={asset.id} asset={asset} data={data} reload={reload} />}
       <section className="card">
         <div className="card-head"><h2>By business service</h2><small>what each part of the business stands on</small></div>
         <table>
@@ -162,10 +167,10 @@ function All({ data, reload }) {
         </div>
         <div className="table-wrap tall" tabIndex={0} role="region" aria-label="The asset register">
           <table>
-            <thead><tr><th>Asset</th><th>Type</th><th>Found by</th><th title="On the company's list">Claimed</th><th>Seen</th><th>Confirmed</th><th>Protected</th><th>Owner</th><th>What is missing</th></tr></thead>
+            <thead><tr><th>Asset and its ID</th><th>Type</th><th>Found by</th><th title="On the company's list">Claimed</th><th>Seen</th><th>Confirmed</th><th>Protected</th><th>Owner</th><th>What is missing</th></tr></thead>
             <tbody>{shown.map((a) => (
               <tr key={a.id}>
-                <td><button className="link mono" onClick={() => setChosen(chosen === a.id ? null : a.id)} aria-expanded={chosen === a.id}>{a.name}</button></td>
+                <td><button className="link mono" onClick={() => setChosen(chosen === a.id ? null : a.id)} aria-expanded={chosen === a.id}>{a.name}</button><br /><small className="mono">{a.id}</small></td>
                 <td>{data.types[a.type]}</td><td>{data.how[a.found_by]}</td>
                 <td><Mark on={a.claimed} label="Claimed" /></td><td><Mark on={a.seen} label="Seen" /></td><td><Mark on={!!a.confirmed} label="Confirmed" /></td><td><Mark on={a.protected} label="Protected" /></td>
                 <td>{a.owner || '–'}</td><td>{a.decoy ? <span className="chip">Our decoy</span> : <Findings items={a.findings} />}</td>
@@ -174,7 +179,6 @@ function All({ data, reload }) {
           </table>
         </div>
       </section>
-      {asset && <One key={asset.id} asset={asset} data={data} reload={reload} />}
     </>
   )
 }
@@ -186,9 +190,12 @@ function One({ asset: a, data, reload }) {
   return (
     <section className="card">
       <div className="card-head"><h2 className="mono">{a.name}</h2><small>{data.types[a.type]} of {a.supports}</small></div>
-      <p>{a.what}{a.what.endsWith('.') ? '' : '.'} {a.opens_for && <>Opens for: <b>{a.opens_for}</b>.</>}</p>
+      <p><b>Asset ID:</b> <span className="mono">{a.id}</span>{a.tool_id && <>. {a.tool}'s own ID for it: <span className="mono">{a.tool_id}</span></>}</p>
+      <p>{sentence(a.what)} {a.opens_for && <>Opens for: <b>{a.opens_for}</b>.</>}</p>
       {a.chain?.length > 0 && <p className="chain"><small>Leads to</small>{a.chain.map((x, i) => <span key={x}>{i > 0 && <Icon name="next" size={13} />}{THING[x] ?? x}</span>)}</p>}
       <p><b>How we know:</b> {Object.entries(a.sources).map(([k, t]) => `${data.how[k]} (${day(t)})`).join(', ')}. {a.proof && `${a.proof}.`}</p>
+      {a.attackers > 0 && <p><b>Under attack:</b> {num(a.attackers)} attacking address(es) sent it {num(a.asks)} requests. It answered {num(a.answered)}{a.refused > 0 && `, and the gateway refused ${num(a.refused)}`}. Last at {day(a.last_attack)} UTC.</p>}
+      {a.tool_alerts > 0 && <p><b>Alerts from {a.tool}:</b> {num(a.tool_alerts)}, the last at {day(a.last_attack)} UTC.</p>}
       {a.findings.length > 0 && <ul>{a.findings.map((f) => <li key={f.text}><b>{FINDING[f.kind]?.[0]}:</b> {f.text}</li>)}</ul>}
       <div className="controls">
         <label>Owner <input value={owner} maxLength={60} onChange={(e) => setOwner(e.target.value)} /></label>

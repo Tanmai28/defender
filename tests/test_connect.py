@@ -13,15 +13,19 @@ from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from infra.practice_mcp import Server as PracticeServer
 from soc_app import connect, state, wire
 from soc_app.connect import Connectors, public
 from soc_app.connectors import CATALOG, Cloudflare, McpServer, SyslogCef
 from soc_app.detection import Detector
 from soc_app.guard import FloodGuard
 from soc_app.indicators import Feed
+from soc_app.intake import Intake
+from soc_app.register import Register
 from soc_app.response import Responder
 from soc_app.activity import Activity
 from soc_app.server import App, Server
+from soc_app.tactics import Tactics
 from soc_app.telemetry import Collector, Store, Telemetry
 from soc_app.verify import Verifier
 from soc_app.wire import ConnectorError, Http, Mcp, refuse_address
@@ -356,6 +360,27 @@ class In(Desk):
         self.assertEqual(self.desk.sync(ident, now + 140), {"alerts_in": 0})
         self.assertEqual(self.desk.overview()["connectors"][0]["state"], "working")
 
+    def test_alerts_flow_from_the_practice_server_through_each_vendors_filled_in_form(self):
+        self.store.intake = Intake(self.store)
+        server = PracticeServer(0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for tool in ("crowdstrike", "cortex"):
+            preset = next(t for t in self.desk.catalog() if t["id"] == tool)["preset"]
+            settings = {"url": server.url, "header": preset["header"], "key": server.token}
+            ident = self.on(tool, settings, "alerts_in", how="mcp", steps=preset["steps"], least_in="low")
+            self.assertEqual(self.desk.sync(ident, time.time()), {"alerts_in": 4})  # the one sent twice is taken once
+        rows = state.rows(self.store, "SELECT data FROM events WHERE component = 'connector' OR kind = 'outside_alert'")
+        told = [json.loads(r["data"]) for r in rows]
+        self.assertEqual(len(told), 8)
+        self.assertTrue(all("[Practice]" in json.dumps(t) and t["time"].startswith("20") for t in told))
+        seen = {s["source"]: (s["received"], s["names"], s["time"], s["repeated"], s["kept"]) for s in self.store.intake.overview()["sources"]}
+        self.assertEqual(seen, {f"tool: {name}": (5, 4, 4, 1, 4) for name in ("CrowdStrike Falcon", "Palo Alto Cortex XDR")})
+        wrong = Mcp(server.url, "not-the-token", Http())
+        with self.assertRaises(ConnectorError):
+            wrong.tools()
+
     def test_marks_go_into_the_feed_and_the_providers_count_is_compared(self):
         tool = self.tool(lambda m, p, q, b, h: (200, {"response": {"Attribute": [{"type": "ip-src", "value": "203.0.113.77"}, {"type": "comment", "value": "x"}]}, "version": "2.5"}))
         ident = self.on("misp", {"url": tool.url, "key": WORD}, "indicators_in")
@@ -506,6 +531,138 @@ class Actions(Desk):
         with self.assertRaises(Refused):
             c.act("isolate_host", "pc-1' or hostname:'*", "x")
         self.assertEqual(tool.asked("POST", "/devices/entities/devices-actions/v2"), [])
+
+
+class Endpoint(Desk):
+    """Attacks that only the connected tools see: linked, judged, predicted from, and answered with a question to a person."""
+
+    def setUp(self):
+        super().setUp()
+        self.desk.tactics = self.tactics = Tactics(self.store)
+
+    def falcon(self, *exchanges: str) -> tuple[str, Tool]:
+        tool = self.tool(lambda m, p, q, b, h: (200, {"access_token": "t", "resources": ["device-1"] if "devices/queries" in p else []}))
+        with self.desk.lock:  # the cloud's address is one of a fixed list, so the stand-in is put there directly
+            self.desk.saved["crowdstrike-1"] = {"tool": "crowdstrike", "name": "CrowdStrike Falcon", "how": "api", "on": True, "tested": state.stamp(), "since": time.time() - 60, "hook": "",
+                                                "settings": {"url": tool.url, "client": "c", "key": WORD}, "exchanges": list(exchanges), "least_in": "low", "least_out": "high"}
+        return "crowdstrike-1", tool
+
+    def say(self, ident: str, n: int, tactic: str = "", host: str = "PC-7.corp.example", severity: str = "high", ago: float = 0, **more: str) -> None:
+        self.desk.take(ident, self.desk.saved[ident], [wire.outside(f"{ident}-{n}", f"Finding {n}", severity, state.stamp(time.time() - ago), more.pop("address", ""), more.pop("user", ""), host,
+                                                                   "T1059", tactic, **more)])
+        self.verifier.step()
+
+    def waiting(self) -> list[tuple[str, str]]:
+        return [(json.loads(r["args"])["action"], r["target"]) for r in state.rows(self.store, "SELECT args, target FROM requests WHERE status = 'waiting' ORDER BY number")]
+
+    def test_two_tools_that_name_only_the_computer_show_one_attack(self):
+        one, two = self.webhook("push_in")[0], self.webhook("push_in")[0]
+        self.say(one, 1, "Execution", "PC-7.corp.example", user="CORP\\j.doe")
+        self.say(two, 1, "Lateral Movement", "pc-7", user="J.Doe")
+        self.say(two, 2, "Execution", "pc-8", user="SYSTEM")
+        self.say(one, 2, "Execution", "pc-9", user="NT AUTHORITY\\SYSTEM")  # an account every computer has links nothing
+        campaigns = self.detector.campaigns()
+        self.assertEqual(sorted(sorted(s for s in c["subjects"] if s.startswith(("host", "user"))) for c in campaigns), [["host:pc-7", "user:j.doe"], ["host:pc-8"], ["host:pc-9"]])
+
+    def test_what_the_tool_does_not_name_is_not_made_up(self):
+        ident, _ = self.webhook("push_in")
+        self.desk.take(ident, self.desk.saved[ident], [wire.outside("1", "Odd", "medium", state.stamp(), "", "", "pc-1", "", "")])
+        alert = self.detector.alerts(size=1)[0]
+        self.assertEqual((alert["stage"], alert["technique"]), ("", ""))
+        self.assertEqual((self.detector.campaigns()[0]["stages"], self.detector.campaigns()[0]["furthest"]), ([], ""))
+
+    def test_after_the_last_tactic_nothing_is_guessed(self):
+        self.assertEqual(self.tactics.next([{"tactic": "impact"}]), [])
+        self.assertEqual([n["tactic"] for n in self.tactics.next([{"tactic": "command and control"}])], ["exfiltration", "impact"])
+
+    def test_a_computer_that_a_tool_names_is_an_asset_with_the_tools_own_id(self):
+        ident, _ = self.webhook("push_in")
+        self.desk.take(ident, self.desk.saved[ident], [wire.loose({"id": "1", "title": "Odd", "severity": "high", "hostname": "PC-7.corp.example", "device": {"device_id": "0a1b2c"}})])
+        controls = mock.Mock()
+        controls.call.side_effect = lambda service, what, *rest: {} if service == "gateway" else (_ for _ in ()).throw(ConnectionError())
+        register = Register(self.store, controls)
+        register.sweep()
+        asset = next(a for a in register.assets() if a["id"] == "system:computer:pc-7")
+        self.assertEqual((asset["tool_id"], asset["found_by"], asset["confirmed"], asset["tool_alerts"]), ("0a1b2c", "tool", None, 1))
+        self.assertIsNone(register.get("pc-7"))  # a name the tool chose is not given to the agents as a confirmed asset
+        found = register.involved(self.detector.campaigns()[0], self.detector)
+        self.assertEqual([a["id"] for a in found["assets"]], ["system:computer:pc-7"])
+
+    def test_what_the_tool_knows_about_the_program_is_kept(self):
+        ident, _ = self.webhook("push_in")
+        self.desk.take(ident, self.desk.saved[ident], [wire.loose({"id": "1", "title": "Odd", "severity": "high", "host": "pc-1", "sha256": "a" * 64, "filename": "x.exe", "cmdline": "x.exe -enc AAAA",
+                                                                   "action_taken": "Prevention, process killed."})])
+        kept = json.loads(state.rows(self.store, "SELECT data FROM events WHERE kind = 'siem_alert'")[0]["data"])
+        self.assertEqual((kept["hash"], kept["program"], kept["command"], kept["handled"]), ("a" * 64, "x.exe", "x.exe -enc AAAA", "Prevention, process killed."))
+
+    def test_two_separate_tools_count_for_more_and_still_do_not_make_it_real(self):
+        one, _ = self.webhook("push_in")
+        two, _ = self.falcon("alerts_in")
+        self.say(one, 1, "Execution")
+        alone = state.rows(self.store, "SELECT confidence FROM verdicts")[0]["confidence"]
+        self.say(two, 1, "Persistence")
+        self.verifier.step()
+        for v in state.rows(self.store, "SELECT verdict, confidence, reasons FROM verdicts"):
+            self.assertEqual(v["verdict"], "unsure")
+            self.assertGreater(v["confidence"], alone)
+            self.assertIn("2 separate tools", v["reasons"])
+
+    def test_a_serious_endpoint_alert_asks_a_person_to_isolate_the_computer_and_nothing_runs_before_the_yes(self):
+        ident, tool = self.falcon("alerts_in", "actions")
+        self.say(ident, 1, "Execution")
+        self.desk.sync(ident, force=True)
+        self.desk.sync(ident, force=True)
+        self.assertEqual(self.waiting(), [("isolate_host", "PC-7.corp.example")])  # once
+        self.assertEqual(tool.asked("POST", "/devices/entities/devices-actions/v2"), [])
+        row = state.rows(self.store, "SELECT id, campaign, why FROM requests")[0]
+        self.assertTrue(row["campaign"])
+        self.assertEqual(self.responder.decide(row["id"], True)["outcome"], "done")
+        self.assertEqual(len(tool.asked("POST", "/devices/entities/devices-actions/v2")), 1)
+
+    def test_what_the_tool_stopped_itself_or_a_person_dismissed_asks_nothing(self):
+        ident, _ = self.falcon("alerts_in", "actions")
+        self.say(ident, 1, "Execution", "pc-1", handled="Prevention, process killed.")
+        self.say(ident, 2, "Execution", "pc-2")
+        self.verifier.say(self.detector.alerts(size=1)[0]["id"], False, "person")
+        self.verifier.step()
+        self.say(ident, 3, "Execution", "pc-3", "medium")  # one medium finding is no reason to cut a computer off
+        self.say(ident, 4, "Execution", "pc-4", handled="Detection, process would have been blocked if the policy were on.")
+        self.desk.sync(ident, force=True)
+        self.assertEqual(self.waiting(), [("isolate_host", "pc-4")])
+
+    def test_an_attack_that_moves_on_asks_before_its_third_step(self):
+        ident, _ = self.falcon("alerts_in", "actions")
+        self.say(ident, 1, "Execution", "pc-1", "medium", ago=60)
+        self.desk.sync(ident, force=True)
+        self.assertEqual(self.waiting(), [])
+        self.say(ident, 2, "Credential Access", "pc-1", "medium", user="j.doe")
+        self.desk.sync(ident, force=True)
+        self.assertEqual(self.waiting(), [("isolate_host", "pc-1")])
+
+    def test_the_next_tactic_is_predicted_from_what_earlier_attacks_did_here_and_checked(self):
+        ident, _ = self.webhook("push_in")
+        for n in range(4):  # four earlier attacks went from execution straight to impact
+            self.say(ident, 10 * n, "Execution", f"old-{n}", ago=900)
+            self.say(ident, 10 * n + 1, "Impact", f"old-{n}", "critical", ago=800)
+        self.say(ident, 90, "Execution", "pc-1", ago=60)
+        self.tactics.step()
+        campaign = next(c["id"] for c in self.detector.campaigns() if "host:pc-1" in c["subjects"])
+        first = self.tactics.of(campaign)["next"][0]
+        self.assertEqual((first["tactic"], first["basis"]), ("impact", "Came after execution in 4 of 4 earlier campaigns here."))
+        time.sleep(0.01)
+        self.say(ident, 91, "Impact", "pc-1", "critical", ago=-1)
+        self.tactics.step()
+        found = self.tactics.accuracy()
+        self.assertEqual((found["checked"], found["first"]), (1, 1))
+
+    def test_a_tactic_that_was_over_before_the_prediction_is_no_prediction(self):
+        ident, _ = self.webhook("push_in")
+        self.say(ident, 1, "Execution", "pc-1", ago=100)
+        self.tactics.step()
+        self.say(ident, 2, "Persistence", "pc-1", "critical", ago=50)  # the tool reports it late
+        self.tactics.step()
+        found = self.tactics.accuracy()
+        self.assertEqual((found["checked"], found["in_top_three"], found["too_late_or_missed"]), (1, 0, 1))
 
 
 class Mapped(Desk):
@@ -674,6 +831,22 @@ class Products(Standing):
         self.assertEqual({s["body"]["action"] for s in tool.seen if s["path"] == "/api/indicators"}, {"Audit"})
         self.assertEqual(d.act("isolate_host", "pc-1", "x")[1], "m1")
         self.assertEqual(tool.seen[-1]["path"], "/api/machines/m1/isolate")
+
+        def cortex(method, path, query, body, headers):
+            if path.endswith("get_alerts_multi_events"):
+                return 200, {"reply": {"total_count": 1, "alerts": [{"alert_id": "a7", "name": "Odd", "severity": "SEV_040_HIGH", "detection_timestamp": 1797501600000,
+                    "host_name": "pc-1", "user_name": ["j.doe"], "events": [{"action_remote_ip": "45.33.32.156"}],
+                    "mitre_technique_id_and_name": ["T1110 - Brute Force"], "mitre_tactic_id_and_name": ["TA0006 - Credential Access"]}]}}
+            return 200, {"reply": {"endpoints": [{"endpoint_id": "e9"}]}}
+        x, tool = self.made("cortex", cortex, client="12")
+        found = x.pull(self.SINCE)[0]
+        self.assertEqual([found[k] for k in ("id", "severity", "address", "user", "host", "technique", "tactic")],
+                         ["a7", "high", "45.33.32.156", "j.doe", "pc-1", "T1110", "credential access"])
+        self.assertTrue(found["time"].startswith("2026-12-17"))
+        self.assertEqual(tool.seen[-1]["headers"]["x-xdr-auth-id"], "12")
+        self.assertEqual(x.act("isolate_host", "pc-1", "x")[1], "e9")
+        x.undo("isolate_host", "pc-1", "e9")
+        self.assertEqual((tool.seen[-1]["path"], tool.seen[-1]["body"]["request_data"]["endpoint_id"]), ("/public_api/v1/endpoints/unisolate", "e9"))
 
         s, tool = self.made("sentinelone", lambda m, p, *a: (200, {"data": [{"id": "g1", "threatInfo": {"threatName": "Odd", "confidenceLevel": "malicious"}}]}))
         self.assertEqual(s.pull(self.SINCE)[0]["severity"], "high")

@@ -31,8 +31,8 @@ from soc_factory import notify
 from soc_factory.orchestrator import MISSION, TITLE
 from soc_factory.tools import CATALOG, Refused
 
-from . import state
-from .response import seconds
+from . import sources, state
+from .response import ControlError, seconds
 from .runs import FACTORY, ROOT, Company, Run
 from .telemetry import COMPONENTS, Telemetry
 
@@ -59,6 +59,7 @@ class App:
         self.company, self.pace, self.phone_file, self.telemetry = company or Company(), pace, phone_file, telemetry
         self.connectors_file = connectors_file  # the connected tools' settings and secrets
         self.scanner = scanner  # the folder Trivy is in; without one, nothing is scanned and nothing is downloaded
+        self.real_only = False  # started with --real-only: no practice customers and attackers, and a database of its own
         self.real_case_parts: dict[str, Any] = {}  # what a run needs of the SOC: store, detector, responder and so on
         self.runs: OrderedDict[str, Run] = OrderedDict()
         self._lock = threading.Lock()
@@ -68,6 +69,7 @@ class App:
     def attach(self, store: Any, collector: Any, controls: Any, folder: Path, decoy_ports: Any = ()) -> Telemetry:
         """Build every live part of the SOC on one store, and connect them. Called once, where the SOC starts."""
         from .activity import Activity
+        from .applications import Applications
         from .arena import Arena
         from .assets import Inventory
         from .connect import Connectors
@@ -79,15 +81,20 @@ class App:
         from .fpmodel import FalseAlarmModel
         from .guard import FloodGuard
         from .indicators import Feed
+        from .intake import Intake
+        from .learning import Learning
+        from .logsource import LogSource
         from .patching import Patcher
         from .recovery import RecoveryClock
         from .register import Register
         from .dataset import Dataset
+        from .economy import Economy
         from .detection import Detector
         from .metrics import Metrics
         from .predict import Predictor
         from .real import CaseDesk
         from .response import Responder
+        from .restart import Restart
         from .supervisor import Supervisor
         from .supplychain import SupplyChain
         from .ueba import Behavior
@@ -95,7 +102,9 @@ class App:
         from .vulnscan import VulnScan
         from .wazuh import Wazuh
 
+        store.intake = Intake(store)  # every event is put into one form, and the noise counted, before it is stored
         activity = Activity(store)
+        economy = Economy(store)
         detector = Detector(store)
         responder = Responder(store, controls, detector=detector)
         behavior = Behavior(store, detector, responder)
@@ -119,6 +128,13 @@ class App:
         connectors = Connectors(store, detector, responder, verifier, feed, guard, self.connectors_file)
         vulnscan = VulnScan(store, self.scanner, detector)
         register = Register(store, controls, inventory, patcher, supplychain, lambda: self.suppliers(connectors), vulnscan=vulnscan)
+        logs = LogSource(store)
+        own = {*controls.ports.values(), *decoy_ports, *([collector.server_port] if collector is not None else [])}
+        applications = register.applications = responder.apps = Applications(store, controls, responder, detector, patcher, logs, own, folder.parent / "app_backups")
+        inventory.doors = applications.ports
+        connectors.tactics = predictor.tactics
+        learning = Learning(store, detector, responder)  # looks back at every finished attack
+        restart = responder.restart = Restart(store, responder, detector, applications)
         if collector is not None:
             collector.hook = connectors.push
         arena = Arena(store, detector, metrics)
@@ -130,13 +146,15 @@ class App:
         self.company.log = activity
         if activity.llm not in ai.listeners:
             ai.listeners.append(activity.llm)
+        ai.limits[:] = [economy.stop]  # one SOC in a process: the daily limit of the one that started last holds
         self.real_case_parts = {"store": store, "detector": detector, "responder": responder, "folder": folder, "finished": desk.finished,
-                                "verifier": verifier, "behavior": behavior, "predictor": predictor, "metrics": metrics, "supervisor": supervisor, "register": register}
+                                "verifier": verifier, "behavior": behavior, "predictor": predictor, "metrics": metrics, "supervisor": supervisor, "register": register, "applications": applications}
         self.telemetry = Telemetry(store, collector, detector, responder, desk, verifier=verifier, behavior=behavior, predictor=predictor,
                                    metrics=metrics, arena=arena, supervisor=supervisor, activity=activity, dataset=dataset, wazuh=wazuh,
                                    inventory=inventory, patcher=patcher, recovery=recovery, guard=guard, fpmodel=fpmodel,
                                    fallback=fallback, operations=operations, reposcan=reposcan,
-                                   sealer=sealer, feed=feed, egress=egress, supplychain=supplychain, vulnscan=vulnscan, connectors=connectors, register=register)
+                                   sealer=sealer, feed=feed, egress=egress, supplychain=supplychain, vulnscan=vulnscan, connectors=connectors, register=register,
+                                   logs=logs, applications=applications, economy=economy, learning=learning, restart=restart)
         return self.telemetry
 
     def suppliers(self, connectors: Any) -> list[tuple[str, str]]:
@@ -171,7 +189,8 @@ class App:
             "telemetry": self.telemetry is not None,
             "parts": {n: self.has(n) for n in ("detector", "responder", "verifier", "behavior", "predictor", "metrics", "arena", "supervisor", "desk",
                                                 "inventory", "patcher", "recovery", "guard", "fpmodel", "fallback", "operations", "reposcan", "sealer",
-                                                "feed", "egress", "supplychain", "vulnscan", "connectors", "register")},
+                                                "feed", "egress", "supplychain", "vulnscan", "connectors", "register", "applications", "economy", "learning", "restart")},
+            "real_only": self.real_only,
         }
 
     def _count_events(self, store: Any) -> int:
@@ -253,7 +272,7 @@ class App:
     def telemetry_overview(self) -> dict[str, Any]:
         if self.telemetry is None:
             return {"enabled": False}
-        return self.telemetry.overview()
+        return {**self.telemetry.overview(), "data": sources.overview(self.telemetry), "components": sorted(COMPONENTS)}
 
     def telemetry_events(self, query: dict[str, str]) -> dict[str, Any]:
         if self.telemetry is None:
@@ -267,7 +286,10 @@ class App:
     def detection_overview(self) -> dict[str, Any]:
         if not self.has("detector"):
             return {"enabled": False}
-        return {"enabled": True, **self.telemetry.detector.overview(), "coverage": self.telemetry.metrics.coverage() if self.has("metrics") else None}
+        found = {"enabled": True, **self.telemetry.detector.overview(), "coverage": self.telemetry.metrics.coverage() if self.has("metrics") else None}
+        if not self.has("verifier"):
+            return found
+        return {**found, "day": sources.alerts_by_source(self.telemetry.store), "verdicts": self.telemetry.metrics.verdicts()}
 
     def detection_alerts(self, campaign: str, after: int) -> dict[str, Any]:
         """Alerts, newest first, each with the events that are its evidence."""
@@ -278,6 +300,11 @@ class App:
         if campaign:
             for a in alerts:
                 a["events"] = detector.evidence(a["evidence"])
+        if self.has("register"):
+            for a in alerts:
+                a["assets"] = self.telemetry.register.about(a, lambda a=a: a["events"] if campaign else detector.evidence(a["evidence"]))
+        for a in alerts:
+            a["source"] = sources.tool_of(a["rule"], a.get("key") or "")
         if self.has("verifier"):
             for a in alerts:
                 a["verdict"] = self.telemetry.verifier.get(a["id"])
@@ -365,7 +392,14 @@ class App:
             return {"enabled": False}
         if campaign and not re.fullmatch(r"CMP-\d{4,8}", campaign):
             raise BadRequest("No such campaign.")
-        return {"enabled": True, **self.telemetry.predictor.overview(campaign)}
+        out = self.telemetry.predictor.overview(campaign)
+        if self.has("register"):
+            detector, register = self.part("detector"), self.telemetry.register
+            for c in out["campaigns"]:
+                if c["id"] == campaign or not campaign and c is next((x for x in out["campaigns"] if x["active"]), out["campaigns"][0]):  # the one shown
+                    whole = detector.campaign(c["id"]) or c
+                    c["assets"] = register.involved(whole, detector)
+        return {"enabled": True, **out}
 
     def timeline(self, campaign: str) -> dict[str, Any]:
         """Everything that happened in one campaign, in order: what the attacker did, what the SOC noticed, predicted and did."""
@@ -401,7 +435,10 @@ class App:
         if not self.has("metrics"):
             return {"enabled": False}
         m = self.telemetry.metrics
-        return {"enabled": True, **m.resilience(minutes if minutes in (15, 60, 180, 720) else 60), "speed": m.speed(), "deadlines": m.deadlines()}
+        return {"enabled": True, **m.resilience(minutes if minutes in (15, 60, 180, 720) else 60), "speed": m.speed(), "deadlines": m.deadlines(),
+                "services": sources.services(self.telemetry, minutes if minutes in (15, 60, 180, 720) else 60, m.attackers()),
+                "recovery": self.telemetry.recovery.overview() if self.has("recovery") else None,
+                "restarts": self.telemetry.restart.now() if self.has("restart") else None}
 
     def evaluation(self) -> dict[str, Any]:
         if not self.has("metrics"):
@@ -414,7 +451,8 @@ class App:
                 x["rounds"] = tried.get(x["technique"])
         known = {x["technique"] for s in overview["coverage"]["stages"] for x in s["techniques"]}
         overview["coverage"]["unwatched"] = [{"technique": k, **v} for k, v in sorted(tried.items()) if k not in known]
-        return {"enabled": True, **overview, "funnel_day": t.metrics.recent_funnel(24 * 60), "arena": t.arena.overview() if t.arena else None,
+        return {"enabled": True, **overview, "funnel_day": t.metrics.recent_funnel(24 * 60), "by_source": sources.alerts_by_source(t.store, 7 * 1440),
+                "outside_prediction": t.predictor.tactics.accuracy() if t.predictor else None, "arena": t.arena.overview() if t.arena else None,
                 "scorecards": self._scorecards(), "readiness": self.readiness()}
 
     # --- Asset discovery, patching, recovery, the audit chain, the flood guard and the false-alarm model ---
@@ -471,6 +509,62 @@ class App:
         if not isinstance(body.get("paused"), bool):
             raise BadRequest("Say paused: true or false.")
         return self.part("patcher").set_paused(body["paused"], "person")
+
+    # --- Applications and the way in ---
+
+    def learning_overview(self) -> dict[str, Any]:
+        return {"enabled": True, **self.telemetry.learning.overview()} if self.has("learning") else {"enabled": False}
+
+    def decide_lesson(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A person's yes or no to a proposal from the review of an attack. A yes is read by the agents of the next case."""
+        if not isinstance(body.get("id"), str) or not isinstance(body.get("yes"), bool):
+            raise BadRequest("Say which proposal, and yes: true or false.")
+        try:
+            return self.part("learning").decide(body["id"][:100], body["yes"])
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+
+    def restart_overview(self) -> dict[str, Any]:
+        return {"enabled": True, **self.telemetry.restart.overview()} if self.has("restart") else {"enabled": False}
+
+    def restart(self, what: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Only a person gets here: closing and cleaning everything, and opening what was proven, are each their yes."""
+        part = self.part("restart")
+        if body.get("sure") is not True:
+            raise BadRequest("Confirm it first.")
+        try:
+            return {"begin": part.begin, "reopen": part.reopen, "cancel": part.cancel}[what]()
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+
+    def applications_overview(self) -> dict[str, Any]:
+        return {"enabled": True, **self.telemetry.applications.overview()} if self.has("applications") else {"enabled": False}
+
+    def applications(self, what: str, body: dict[str, Any]) -> dict[str, Any]:
+        """A person adds or takes out an application, or asks for a test, a check of its packages or one fix."""
+        part, ident = self.part("applications"), str(body.get("id", ""))[:24]
+        work = {"add": lambda: part.add(body), "remove": lambda: part.remove(ident), "deep": lambda: part.deep(ident),
+                "packages": lambda: part.check_packages(ident), "fix": lambda: part.fix_package(ident, str(body.get("name", ""))[:100]),
+                "repaired": lambda: part.repaired(ident, str(body.get("finding", ""))[:200], body.get("word") is True)}[what]
+        try:
+            return work()
+        except (ValueError, Refused, ControlError) as e:
+            raise BadRequest(str(e)) from None
+
+    def pipeline_overview(self) -> dict[str, Any]:
+        """The way of the data: what each source sent, what the preparation did to it, and what each filter left for the next."""
+        if not self.has("applications"):
+            return {"enabled": False}
+        t = self.telemetry
+        try:
+            gate = {**t.responder.controls.call("gateway", "status").get("gate", {}), "since": (t.responder.gate() or {}).get("time", "")}
+        except ControlError as e:
+            gate = {"error": str(e)}
+        return {"enabled": True, "intake": t.store.intake.overview(24), "funnel": t.metrics.recent_funnel(24 * 60), "gate": gate}
+
+    def profile(self, source: str) -> dict[str, Any]:
+        self.part("applications")
+        return self.telemetry.store.intake.profile(source[:80])
 
     def register_overview(self) -> dict[str, Any]:
         return {"enabled": True, **self.telemetry.register.overview(), "scan": self._overview_of("vulnscan")} if self.has("register") else {"enabled": False}
@@ -638,6 +732,27 @@ class App:
         except ValueError as e:
             raise BadRequest(str(e)) from None
 
+    def cost(self, terabytes: str = "", attacks: str = "") -> dict[str, Any]:
+        if not self.has("economy"):
+            return {"enabled": False}
+        try:
+            size, number = float(terabytes or 1), int(attacks or 50)
+        except ValueError:
+            raise BadRequest("Give the volume in terabytes and the attacks as numbers.") from None
+        if not 0.001 <= size <= 100_000 or not 0 <= number <= 1_000_000:
+            raise BadRequest("The volume goes from 0.001 to 100,000 TB, the attacks from 0 to 1,000,000.")
+        return {"enabled": True, **self.telemetry.economy.overview(size, number, self.models())}
+
+    def set_cost_limit(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A person sets how many dollars a day the AI may cost."""
+        economy, before = self.part("economy"), self.part("economy").limit()
+        try:
+            out = economy.set_limit(body.get("dollars"))
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+        self.part("responder")._record("person", "ai_limit", "AI spending", {}, f"${before:.2f} to ${out['limit']:.2f} a day", "person", "done", "")
+        return out
+
     def cases_overview(self) -> dict[str, Any]:
         if not self.has("desk"):
             return {"enabled": False}
@@ -749,6 +864,8 @@ class App:
                 return responder.set_kill_switch(body["on"], str(body.get("reason", ""))[:200])
             if what == "shield":
                 return responder.set_shield(str(body.get("mode", "")))
+            if what == "gate":
+                return responder.set_gate(str(body.get("mode", "")))
             if what == "undo":
                 if type(body.get("number")) is not int:
                     raise BadRequest("Say which action, by its number.")
@@ -864,7 +981,8 @@ GET = {"/api/overview": "overview", "/api/pulse": "pulse", "/api/agents": "agent
        "/api/dataset": "dataset_overview", "/api/assets": "assets_overview", "/api/patching": "patching_overview",
        "/api/recovery": "recovery_overview", "/api/audit": "audit_overview", "/api/fpmodel": "fpmodel_overview", "/api/flood": "flood_overview", "/api/fallback": "fallback_overview", "/api/operations": "operations_overview", "/api/reposcan": "reposcan_overview",
        "/api/readiness": "readiness_page", "/api/artex": "artex_coverage", "/api/connectors": "connectors_overview",
-       "/api/indicators": "indicators_overview", "/api/register": "register_overview"}
+       "/api/indicators": "indicators_overview", "/api/register": "register_overview", "/api/applications": "applications_overview",
+       "/api/pipeline": "pipeline_overview", "/api/learning": "learning_overview", "/api/restart": "restart_overview"}
 EXPORTS = {"/api/dataset/file": "dataset", "/api/export/sigma": "sigma", "/api/export/stix": "stix", "/api/export/report": "report"}
 
 
@@ -924,6 +1042,10 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(lambda: app.detection_alerts(query.get("campaign", ""), number("after")))
         elif url.path == "/api/detection/replay":
             self._answer(lambda: app.detection_replay(query.get("rule", "")))
+        elif url.path == "/api/cost":
+            self._answer(lambda: app.cost(query.get("terabytes", ""), query.get("attacks", "")))
+        elif url.path == "/api/pipeline/profile":
+            self._answer(lambda: app.profile(query.get("source", "")))
         elif url.path == "/api/entities/one":
             self._answer(lambda: app.entity(query.get("name", "")))
         elif url.path == "/api/trajectory":
@@ -974,7 +1096,7 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(app.phone_test)
         elif path in ("/api/response/plan/approve", "/api/response/plan/withdraw"):
             self._answer(lambda: app.response(path.rsplit("/", 1)[1] + "_plan", body))
-        elif path in ("/api/response/act", "/api/response/kill", "/api/response/undo", "/api/response/shield"):
+        elif path in ("/api/response/act", "/api/response/kill", "/api/response/undo", "/api/response/shield", "/api/response/gate"):
             self._answer(lambda: app.response(path.rsplit("/", 1)[1], body))
         elif path in ("/api/cases/open", "/api/cases/auto"):
             self._answer(lambda: app.cases(path.rsplit("/", 1)[1], body))
@@ -984,6 +1106,14 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(lambda: app.connect(m[1], body))
         elif m := re.fullmatch(r"/api/indicators/(add|remove|import)", path):
             self._answer(lambda: app.indicators(m[1], body))
+        elif m := re.fullmatch(r"/api/applications/(add|remove|deep|packages|fix|repaired)", path):
+            self._answer(lambda: app.applications(m[1], body))
+        elif path == "/api/learning/decide":
+            self._answer(lambda: app.decide_lesson(body))
+        elif m := re.fullmatch(r"/api/restart/(begin|reopen|cancel)", path):
+            self._answer(lambda: app.restart(m[1], body))
+        elif path == "/api/cost/limit":
+            self._answer(lambda: app.set_cost_limit(body))
         elif path == "/api/register/claim":
             self._answer(lambda: app.claim_asset(body))
         elif path == "/api/response/patching":

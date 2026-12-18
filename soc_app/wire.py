@@ -189,6 +189,7 @@ class Adapter:
     fields: tuple[Field, ...] = ()
     can: tuple[str, ...] = ()
     actions: tuple[str, ...] = ()
+    preset: dict[str, Any] = {}  # how the vendor's own MCP server is filled in on the Settings page: url, header, note, steps
 
     def __init__(self, settings: dict[str, str], http_: Http | None = None):
         self.s = {f.name: f.default for f in self.fields} | {k: v for k, v in settings.items() if isinstance(v, str)}
@@ -290,8 +291,8 @@ WORDS = {"critical": "critical", "fatal": "critical", "emergency": "critical", "
 
 def severity(value: Any, top: float = 0) -> str:
     """An outside severity as one of the SOC's four. `top` is the highest number the tool gives; unknown: 10 or 100 by size."""
-    if isinstance(value, str) and value.strip().lower() in WORDS:
-        return WORDS[value.strip().lower()]
+    if isinstance(value, str) and (word := re.sub(r"^sev_(\d+_)?", "", value.strip().lower())) in WORDS:  # Cortex writes SEV_040_HIGH
+        return WORDS[word]
     try:
         share = float(value)
     except (TypeError, ValueError):
@@ -315,16 +316,25 @@ GUESS = {"id": ("id", "_id", "alert_id", "alertId", "event_id", "sid", "uuid", "
          "user": ("user", "username", "user.name", "user_name", "userPrincipalName", "account", "dstuser"),
          "host": ("host", "hostname", "host.name", "computer", "device", "agent.name", "computerDnsName"),
          "technique": ("technique", "technique_id", "mitre", "mitre_technique", "rule.mitre.id"),
-         "tactic": ("tactic", "stage", "mitre_tactic", "rule.mitre.tactic")}
+         "tactic": ("tactic", "stage", "mitre_tactic", "rule.mitre.tactic"),
+         "hash": ("sha256", "file_hash", "file.hash.sha256", "process.hash.sha256", "file_sha256"),
+         "program": ("process_name", "process.name", "filename", "file_name", "image"),
+         "command": ("command_line", "cmdline", "process.command_line", "process_command_line", "commandLine"),
+         "device": ("device_id", "device.device_id", "endpoint_id", "endpoint.id", "agent_id", "agent.id", "host.id", "machineId", "deviceId", "aid"),
+         "handled": ("action_taken", "disposition", "action_pretty", "pattern_disposition_description", "remediation_status")}
+STOPPED = re.compile(r"^\s*(prevent|block|quarantin|kill|remediat|contain|clean)", re.I)  # how a tool says that it stopped the thing itself. Only at the start:
+# "Detection, process would have been blocked if ..." says that it did not
 
 
 def outside(id: Any = "", title: Any = "", severity_: str = "medium", time_: Any = None, address_: Any = "", user: Any = "", host: Any = "",
-            technique: Any = "", tactic: Any = "") -> dict[str, str]:
+            technique: Any = "", tactic: Any = "", **more: Any) -> dict[str, str]:
     """One alert of an outside tool, in the one form the engine takes."""
     technique = text(technique, 20).upper()
-    return {"id": text(id, 200), "title": text(title, 200), "severity": severity_, "time": moment(time_), "address": address(address_),
+    when = moment(time_)
+    return {**({"time_as_sent": text(time_, 60)} if time_ not in (None, "") and text(time_, 60) != when else {}), "id": text(id, 200), "title": text(title, 200), "severity": severity_, "time": when, "address": address(address_),
             "user": text(user, 64), "host": text(host, 120), "technique": technique if re.fullmatch(r"T\d{4}(\.\d{3})?", technique) else "",
-            "tactic": text(tactic, 60).lower().replace("_", " ").replace("-", " ")}
+            "tactic": text(tactic, 60).lower().replace("_", " ").replace("-", " "),
+            **{k: text(more[k], 400 if k == "command" else 160) for k in ("hash", "program", "command", "device", "handled") if more.get(k) not in (None, "", [], {})}}
 
 
 def loose(item: dict[str, Any], names: dict[str, str] | None = None) -> dict[str, str]:
@@ -333,7 +343,8 @@ def loose(item: dict[str, Any], names: dict[str, str] | None = None) -> dict[str
         if names and names.get(what):
             return dig(item, names[what])
         return next((v for n in GUESS[what] if (v := dig(item, n)) not in (None, "", [], {}) and not isinstance(v, dict)), None)
-    return outside(get("id"), get("title"), severity(get("severity")), get("time"), get("address"), get("user"), get("host"), get("technique"), get("tactic"))
+    return outside(get("id"), get("title"), severity(get("severity")), get("time"), get("address"), get("user"), get("host"), get("technique"), get("tactic"),
+                   **{k: get(k) for k in ("hash", "program", "command", "device", "handled")})
 
 
 def items_of(value: Any, path: str = "") -> list[dict[str, Any]]:

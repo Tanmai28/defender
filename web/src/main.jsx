@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { Learning, Restart } from './after.jsx'
 import { Agents } from './agents.jsx'
+import { Applications } from './applications.jsx'
 import { Assets } from './assets.jsx'
 import { Cases } from './cases.jsx'
 import { Command } from './command.jsx'
+import { Cost } from './cost.jsx'
 import { Detection } from './detection.jsx'
 import { Entities } from './entities.jsx'
 import { Evaluation } from './evaluation.jsx'
 import { Icon } from './icons.jsx'
+import { Pipeline } from './pipeline.jsx'
 import { ThreatStrip, usePulse } from './pulse.jsx'
 import { Readiness } from './readiness.jsx'
 import { Resilience } from './resilience.jsx'
@@ -21,7 +25,7 @@ import { Trajectory } from './trajectory.jsx'
 import './styles.css'
 
 function useRoute() {
-  const read = () => window.location.hash.replace(/^#\/?/, '').split('/')
+  const read = () => window.location.hash.replace(/^#\/?/, '').split('/').map((part) => { try { return decodeURIComponent(part) } catch { return part } })
   const [route, setRoute] = useState(read)
   useEffect(() => {
     const change = () => setRoute(read())
@@ -82,15 +86,21 @@ const PAGES = [
   ['signals', 'funnel', 'Signals'],
   ['entities', 'user', 'Users and Entities'],
   'Defense',
+  ['applications', 'window', 'Applications'],
   ['assets', 'server', 'Assets'],
   ['readiness', 'predict', 'Readiness'],
   ['response', 'protect', 'Response'],
   ['cases', 'heal', 'Cases'],
   ['agents', 'agents', 'Agents'],
+  'After an attack',
+  ['learning', 'clock', 'What We Learned'],
+  ['restart', 'power', 'Restart'],
   'Assurance',
   ['resilience', 'resilience', 'Business Resilience'],
   ['evaluation', 'score', 'Evaluation'],
+  ['cost', 'coin', 'AI Cost'],
   'Engineering',
+  ['pipeline', 'data', 'Data Pipeline'],
   ['detection', 'detect', 'Detection'],
   ['telemetry', 'monitor', 'Observability'],
   'Setup',
@@ -133,7 +143,7 @@ function App() {
           </div>
           <Phone on={data.phone} setOn={(phone) => setData({ ...data, phone })} />
           <button className="theme" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}><Icon name="theme" size={16} />{theme === 'light' ? 'Dark' : 'Light'} theme</button>
-          <small>Every figure here comes from real traffic through the gateway on port 8100. Nothing is scripted, except the Defense Simulation page, which says so.</small>
+          <small>{data.real_only ? 'Real applications only: no practice customers and no practice attackers.' : 'Every figure here comes from real traffic through the gateway on port 8100. The customers and the attackers with addresses from 127.66 are for practice.'} Only the Defense Simulation page is scripted, and it says so.</small>
         </div>
       </aside>
       <main key={page || 'home'}>
@@ -142,12 +152,17 @@ function App() {
           : page === 'trajectory' ? <Trajectory campaign={first} />
           : page === 'signals' ? <Signals />
           : page === 'entities' ? <Entities />
-          : page === 'assets' ? <Assets />
+          : page === 'applications' ? <Applications picked={first} />
+          : page === 'pipeline' ? <Pipeline />
+          : page === 'cost' ? <Cost />
+          : page === 'assets' ? <Assets asset={first} />
           : page === 'readiness' ? <Readiness />
           : page === 'response' ? <Response />
           : page === 'cases' ? <Cases runId={first} />
           : page === 'agents' ? <Agents runId={first} />
           : page === 'resilience' ? <Resilience />
+          : page === 'learning' ? <Learning />
+          : page === 'restart' ? <Restart />
           : page === 'evaluation' ? <Evaluation />
           : page === 'detection' ? <Detection />
           : page === 'telemetry' ? <Telemetry />

@@ -5,7 +5,10 @@ address or client gets 403, a rate-limited one 429, and an isolated service 503.
 
 The gateway also has a shield (shield.py): it recognizes requests that are an attack whoever sends them, from the one
 request, before an application sees it. It only reports them until a person in the SOC turns stopping on; then it
-refuses them and their sender.
+refuses them and their sender. Behind the shield, a model (mlgate.py) predicts an attack from forms nobody wrote a sign for; it too only
+reports until a person lets it stop.
+
+Any other application can stand behind this gateway too, each at a port of its own (apps.py).
 
 Clients are told apart by their address and by a cookie the gateway gives them, because on one
 computer several clients can share an address. Only the SOC can change what is refused, through a
@@ -23,7 +26,10 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
 
+from .apps import MAX_UPLOAD, PATCHES, Apps, exposed, passes
 from .common import HOST, Handler, Service, Settings, read_json, serve, settings_from_command_line, write_json
+from .mlgate import MODES as GATE_MODES
+from .mlgate import STOP_AT, WHAT, Gate
 from .shield import HOLD_MINUTES, MODES, SIGNATURES, Shield, content
 
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade",
@@ -63,10 +69,16 @@ class Enforcement:
         self.shield = Shield(saved.get("shield", {}))
         self.patches: dict[str, dict[str, Any]] = {k: v for k, v in saved.get("patches", {}).items() if k in PATCHABLE}  # weak point -> until, reason
         self.login_failures: dict[str, deque[float]] = defaultdict(deque)
+        self.gate = Gate(saved.get("gate", {}))
+        self.apps: dict[str, dict[str, Any]] = saved.get("apps", {})                    # the applications behind the gateway (apps.py)
+        self.app_patches: dict[str, dict[str, dict[str, Any]]] = saved.get("app_patches", {})  # application -> patch -> until, reason
+        self.app_locks: dict[str, dict[str, float]] = saved.get("app_locks", {})         # application -> account -> until
+        self.doors: Apps | None = None
 
     def save(self) -> None:
         write_json(self.file, {"blocks": self.blocks, "limits": self.limits, "isolated": sorted(self.isolated), "shield": self.shield.saved(),
-                               "patches": self.patches})
+                               "patches": self.patches, "gate": self.gate.saved(), "apps": self.apps, "app_patches": self.app_patches,
+                               "app_locks": self.app_locks})
 
     def status(self) -> dict[str, Any]:
         with self.lock:
@@ -74,6 +86,8 @@ class Enforcement:
             return {"blocks": {t: b for t, b in self.blocks.items() if not b["until"] or b["until"] > now}, "limits": dict(self.limits),
                     "isolated": sorted(self.isolated), "shield": self.shield.status(),
                     "patches": {w: p for w, p in self.patches.items() if p["until"] > now}, "patchable": sorted(PATCHABLE),
+                    "gate": self.gate.status(), "apps": self.doors.status() if self.doors else {},
+                    "app_patchable": {p: what for p, (what, _, _) in PATCHES.items()},
                     "routes": {"/": "portal", RECORDS_PREFIX: "records"}}  # what the gateway passes on from outside, and to whom
 
     def patched(self, weakness: str) -> bool:
@@ -88,6 +102,23 @@ class Enforcement:
         if failed:
             seen.append(now)
         return len(seen) >= LOGIN_FAILURES[0]
+
+    def too_many_at(self, app: str, address: str, user: str, failed: bool = False) -> bool:
+        """The stand-in for an application's own lockout: by address and account, and by address."""
+        from .apps import LOGIN_FAILURES as allowed
+        now, over = time.time(), False
+        for key, most in ((f"{app}|{address}", allowed[1]), (f"{app}|{address}|{user.lower()}", allowed[0])):
+            if key not in self.login_failures and not failed:
+                continue
+            seen = self.login_failures[key]
+            while seen and seen[0] < now - allowed[2]:
+                seen.popleft()
+            if len(seen) >= most:
+                return True  # nothing more is counted for this address, so the names it makes up cannot fill the memory
+            if failed:
+                seen.append(now)
+            over = over or len(seen) >= most
+        return over
 
     def refused(self, address: str, client: str) -> str:
         """Why this request is refused, or an empty string."""
@@ -111,12 +142,27 @@ class Enforcement:
 class Public(Handler):
     """Requests from clients: customers, staff, and anyone else."""
 
+    def place(self) -> str:
+        """Which service the request is for."""
+        return "records" if self.url.path == RECORDS_PREFIX or self.url.path.startswith(RECORDS_PREFIX + "/") else "portal"
+
+    def patched_for(self, found: str, predicted: tuple[str, float] | None) -> bool:
+        """Refuse what a virtual patch of this service covers. True if refused."""
+        if found and self._virtual_patch(SIGNATURES[found][1], found):
+            return True
+        if self.command == "POST" and self.service == "portal" and self.url.path == "/login" and self.server.enforcement.patched("W-NO-LOCKOUT"):
+            with self.server.enforcement.lock:
+                over = self.server.enforcement.too_many_failures(self.peer)
+            if over:
+                return self._virtual_patch("W-NO-LOCKOUT", "lockout", status=429)
+        return False
+
     def respond(self) -> None:
         enforcement: Enforcement = self.server.enforcement
         self.peer, self.client, self.new_client = self.client_address[0], self._client(), False
         if not self.client:
             self.client, self.new_client = secrets.token_hex(8), True
-        self.service = "records" if self.url.path == RECORDS_PREFIX or self.url.path.startswith(RECORDS_PREFIX + "/") else "portal"
+        self.service = self.place()
         reason = enforcement.refused(self.peer, self.client)
         if reason:
             self.outcome = reason
@@ -128,17 +174,16 @@ class Public(Handler):
             sent = self.body() if self.headers.get("Content-Length") else None
         except ValueError:
             sent = None  # too large to read: the application refuses it as before
-        found = content(self.url.path, self.url.query, self.headers.get("User-Agent", ""), self.headers.get("Content-Type", "").lower(), sent)
-        if found and self._virtual_patch(SIGNATURES[found][1], found):
+        kind = self.headers.get("Content-Type", "").lower()
+        found = content(self.url.path, self.url.query, self.headers.get("User-Agent", ""), kind, sent)
+        predicted = enforcement.gate.predict(self.url.path, self.url.query, kind, sent)
+        if self.patched_for(found, predicted):
             return
-        sign_in = self.command == "POST" and self.service == "portal" and self.url.path == "/login"
-        if sign_in and enforcement.patched("W-NO-LOCKOUT"):
-            with enforcement.lock:
-                over = enforcement.too_many_failures(self.peer)
-            if over:
-                return self._virtual_patch("W-NO-LOCKOUT", "lockout", status=429)
         if found and self._shield(found):
             return
+        if predicted and self._predicted(*predicted):
+            return
+        sign_in = self.command == "POST" and self.service == "portal" and self.url.path == "/login"
         self._forward()
         if sign_in and getattr(self, "status", 0) == 401:
             with enforcement.lock:
@@ -183,11 +228,32 @@ class Public(Handler):
             did = (("refused it" if refused else "had answered it already")
                    + (f", and refuses everything from this sender for {HOLD_MINUTES} minutes" if held else f". The sender is not held: {kept}"))
         self.server.log("shield", signature=signature, what=what, action="refused" if refused else "held" if held else "seen", held=held,
-                        did=did, mode=shield.mode, path=self.url.path[:300], **self.who())
+                        did=did, mode=shield.mode, service=self.service, **self.about(), path=self.url.path[:300], **self.who())
         if refused:
             self.outcome = "refused by shield"
             self.page(403, "Refused", "The security gateway refused this request.")
         return refused
+
+    def _predicted(self, label: str, sure: float) -> bool:
+        """Report what the model predicted. In stop mode, refuse the request if the model is nearly certain. True when refused here."""
+        enforcement: Enforcement = self.server.enforcement
+        gate = enforcement.gate
+        refused = gate.mode == "stop" and sure >= STOP_AT
+        with enforcement.lock:
+            gate.counts["reported"] += 1
+            gate.counts["refused"] += refused
+        did = ("refused it before any application saw it" if refused else "let it through, because stopping by the model is not turned on"
+               if gate.mode != "stop" else "let it through, because it is not certain enough to refuse it")
+        self.server.log("prediction", label=label, what=WHAT[label], confidence=round(sure, 4), action="refused" if refused else "seen", did=did,
+                        mode=gate.mode, service=self.service, **self.about(), path=self.url.path[:300], **self.who())
+        if refused:
+            self.outcome = "refused by model"
+            self.page(403, "Refused", "The security gateway refused this request.")
+        return refused
+
+    def about(self) -> dict[str, str]:
+        """Which of the applications behind the gateway this is about, for the log."""
+        return {}
 
     def _client(self) -> str:
         try:
@@ -233,7 +299,65 @@ class Public(Handler):
         return {"client_address": self.client_address[0], "client_id": getattr(self, "client", ""), "via": "internet"}
 
     def record(self) -> dict[str, Any]:
-        return {"service": getattr(self, "service", ""), "outcome": getattr(self, "outcome", ""), "new_client": getattr(self, "new_client", False)}
+        return {"service": getattr(self, "service", ""), "outcome": getattr(self, "outcome", ""), "new_client": getattr(self, "new_client", False),
+                **self.about()}
+
+
+class AppDoor(Public):
+    """Requests to one of the applications behind the gateway (apps.py), at that application's own port."""
+
+    max_body = MAX_UPLOAD
+
+    def respond(self) -> None:
+        if self.headers.get("Transfer-Encoding"):  # two ways to say where a body ends is how one request is hidden in another
+            self.client, self.new_client, self.service, self.outcome = "", False, self.server.app, "no length given"
+            self.close_connection = True
+            return self.page(411, "Length needed", "Send the request with its length.")
+        super().respond()
+
+    def place(self) -> str:
+        return self.server.app
+
+    def about(self) -> dict[str, str]:
+        return {"app": self.server.app}
+
+    def patched_app(self, patch: str) -> bool:
+        found = self.server.enforcement.app_patches.get(self.server.app, {}).get(patch)
+        return bool(found) and found["until"] > time.time()
+
+    def patched_for(self, found: str, predicted: tuple[str, float] | None) -> bool:
+        enforcement, app = self.server.enforcement, self.server.app
+        for patch, (_, signatures, labels) in PATCHES.items():
+            if (found in signatures or predicted and predicted[0] in labels and predicted[1] >= STOP_AT) and self.patched_app(patch):
+                return self._refuse(patch, found or f"model:{predicted[0]}")
+        if exposed(self.url.path) and self.patched_app("A-EXPOSED-FILE"):
+            return self._refuse("A-EXPOSED-FILE", "exposed_file")
+        if self.command in ("POST", "PUT") and self.headers.get("Content-Length"):
+            from .apps import sign_in_name
+            user = sign_in_name(self.headers.get("Content-Type", "").lower(), self.body())
+            if user and enforcement.app_locks.get(app, {}).get(user, 0) > time.time():
+                return self._refuse("account lock", "locked_account")
+            if user is not None and self.patched_app("A-NO-LOCKOUT"):
+                with enforcement.lock:
+                    over = enforcement.too_many_at(app, self.peer, user)
+                if over:  # still a failed sign-in: the rules count it, so that guessing which is stopped here is seen as well
+                    from .apps import NO_NAME
+                    self.server.apps.events("login_failure", service=app, app=app, username=user if user == NO_NAME else f"{user}@{app}"[:64], path=self.url.path[:300],
+                                            status=429, refused_by="lockout", user_agent=self.headers.get("User-Agent", "")[:160], **self.who())
+                    return self._refuse("A-NO-LOCKOUT", "lockout", 429)
+        who = self.server.apps.signed.get((app, self.client), "")
+        if who and enforcement.app_locks.get(app, {}).get(who, 0) > time.time():
+            return self._refuse("account lock", "locked_account")  # its session at the application still runs, and ends here
+        return False
+
+    def _refuse(self, patch: str, signature: str, status: int = 403) -> bool:
+        self.outcome = f"virtual patch {patch}"
+        self.server.log("virtual_patch", weakness=patch, signature=signature, service=self.service, app=self.server.app, path=self.url.path[:300], **self.who())
+        self.page(status, "Refused", "The security gateway refused this request.")
+        return True
+
+    def _forward(self) -> None:
+        passes(self, HOP)
 
 
 class Admin(Handler):
@@ -270,7 +394,7 @@ class Admin(Handler):
                     enforcement.limits.pop(t, None)
             elif action in ("isolate", "reconnect"):
                 t = str(body.get("service"))
-                if t not in SERVICES:
+                if t not in (*SERVICES, *enforcement.apps):
                     raise ValueError
                 (enforcement.isolated.add if action == "isolate" else enforcement.isolated.discard)(t)
             elif action == "virtual_patch":  # minutes 0 lifts it
@@ -281,6 +405,47 @@ class Admin(Handler):
                     enforcement.patches[t] = {"until": time.time() + 60 * minutes, "reason": reason, "signature": PATCHABLE[t]}
                 else:
                     enforcement.patches.pop(t, None)
+            elif action in ("app_add", "app_remove"):
+                try:
+                    t = enforcement.doors.add(body)["id"] if action == "app_add" else str(body.get("id"))
+                    if action == "app_remove":
+                        enforcement.doors.remove(t)
+                        enforcement.isolated.discard(t)
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+            elif action == "app_patch":  # minutes 0 lifts it
+                t, patch, minutes = str(body.get("app")), str(body.get("patch")), int(body.get("minutes", 0))
+                if t not in enforcement.apps or patch not in PATCHES or not 0 <= minutes <= 1440:
+                    raise ValueError
+                if minutes:
+                    enforcement.app_patches.setdefault(t, {})[patch] = {"until": time.time() + 60 * minutes, "reason": reason}
+                else:
+                    enforcement.app_patches.get(t, {}).pop(patch, None)
+                t = f"{t}:{patch}"
+            elif action == "app_check":  # would the patches in force refuse this request? The same code as for a visitor; nothing is sent
+                app, path, query = str(body.get("app")), str(body.get("path", "/"))[:300], str(body.get("query", ""))[:300]
+                found = content(path, query, "", "", None)
+                predicted = enforcement.gate.predict(path, query)
+                now, on = time.time(), enforcement.app_patches.get(app, {})
+                by = next((p for p, (_, signatures, labels) in PATCHES.items() if on.get(p, {}).get("until", 0) > now and (
+                    found in signatures or predicted and predicted[0] in labels and predicted[1] >= STOP_AT or p == "A-EXPOSED-FILE" and exposed(path))), "")
+                return self.send_json({"refused_by": by})
+            elif action == "app_lock":  # minutes 0 lifts it
+                t, user, minutes = str(body.get("app")), str(body.get("user"))[:64], int(body.get("minutes", 0))
+                if t not in enforcement.apps or not user or not 0 <= minutes <= 1440:
+                    raise ValueError
+                if minutes:
+                    enforcement.app_locks.setdefault(t, {})[user] = time.time() + 60 * minutes
+                else:
+                    enforcement.app_locks.get(t, {}).pop(user, None)
+                t = f"{user}@{t}"
+            elif action == "gate":  # whether the model only reports, or also stops
+                if body.get("mode") not in GATE_MODES:
+                    raise ValueError
+                t, changed = f"gate:{body['mode']}", body["mode"] != enforcement.gate.mode
+                enforcement.gate.mode = body["mode"]
+                if not changed:
+                    return self.send_json({"ok": True, "action": action, "target": t})
             elif action == "shield":  # the mode, and the established customers the shield must never hold
                 mode, trusted = body.get("mode"), body.get("trusted", [])
                 if mode not in MODES or not isinstance(trusted, list) or len(trusted) > 5000:
@@ -312,6 +477,7 @@ def make(settings: Settings) -> tuple[Service, ...]:
     admin = Service("gateway_admin", settings.ports["gateway_admin"], Admin, settings)
     for server in (*servers, admin):
         server.enforcement = enforcement
+    enforcement.doors = Apps(settings, enforcement, public.log, AppDoor, addresses(settings.public_host))
     return (*servers, admin)
 
 

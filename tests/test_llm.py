@@ -159,8 +159,8 @@ class WhichProvider(unittest.TestCase):
         env = {"LLM_BASE_URL": "https://api.anthropic.com", "LLM_API_KEY": "not-a-real-key", "LLM_MODELS": "one,two", "LLM_LOOKUP_MODELS": ""}
         with unittest.mock.patch.object(llm, "load_env", lambda: None):
             with unittest.mock.patch.dict("os.environ", env):
-                self.assertEqual([m.name for m in llm.models("lookup")], ["one", "two"])  # not set: the agents' own
-                self.assertEqual(llm.provider()["lookup"], [])
+                self.assertEqual([m.name for m in llm.models("lookup")], ["claude-haiku-5-5", "one", "two"])  # not set: the default for small work
+                self.assertEqual(llm.provider()["lookup"], ["claude-haiku-5-5"])
             with unittest.mock.patch.dict("os.environ", {**env, "LLM_LOOKUP_MODELS": "small"}):
                 self.assertEqual([m.name for m in llm.models("lookup")], ["small", "one", "two"])
 

@@ -2,7 +2,7 @@
 // every request, whether it was served or refused, and whether its address belongs to an attack campaign.
 import { useState } from 'react'
 import { Icon } from './icons.jsx'
-import { bucket, clock, Columns, Empty, num, Off, pct, Sev, span, Stats, useLive } from './ui.jsx'
+import { bucket, clock, Columns, day, Empty, num, Off, pct, Sev, span, Stats, useLive, words } from './ui.jsx'
 
 const WINDOWS = [[15, '15 minutes'], [60, '1 hour'], [180, '3 hours'], [720, '12 hours']]
 const CUSTOMERS = [
@@ -14,6 +14,42 @@ const ATTACKERS = [
   { key: 'attackers_refused', label: 'Refused', slot: 1 },
   { key: 'attackers_served', label: 'Got an answer', slot: 2 },
 ]
+
+/** Each service as its visitors had it, and whether the company came back within its own target. */
+function Services({ data }) {
+  const r = data.recovery
+  const once = data.restarts?.status && data.restarts.status !== 'never' ? data.restarts : null
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Each service, as its visitors had it</h2><a className="text-link" href="#/restart">Restart the organization</a></div>
+      {data.services.length ? (
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Each service">
+          <table>
+            <thead><tr><th>Service</th><th>Now</th><th>Available</th><th>Requests</th><th>Served</th><th>Turned away</th><th>Not available</th><th>Minutes down</th><th>Answer time</th><th>Attack requests</th></tr></thead>
+            <tbody>
+              {data.services.map((s) => (
+                <tr key={s.id}><td><b>{s.title}</b>{s.owner && <><br /><small>owner: {s.owner}</small></>}</td><td><span className={`chip ${s.now === 'open' ? 'good' : 'bad'}`}>{s.now}</span></td>
+                  <td><b>{pct(s.available, 2)}</b></td><td>{num(s.asked)}</td><td>{num(s.served)}</td><td>{num(s.refused)}</td><td>{num(s.unavailable)}</td>
+                  <td>{num(s.down_minutes)}</td><td>{span(s.ms == null ? null : s.ms / 1000)}</td><td>{num(s.attack)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <Empty>No service answered a request in this window.</Empty>}
+      <p className="note">Requests from addresses in an attack are counted on their own, not as visitors. A minute is down when no visitor was served in it and at least one was not.</p>
+      {r && (
+        <Stats items={[
+          ['Recovery target', `${num(r.minutes)} min`, 'from the first suspicious event to every repair proven'],
+          ['Target met', r.met_share == null ? '–' : pct(r.met_share), `${num(r.met)} met, ${num(r.missed)} missed`, r.missed ? 'warn' : r.met ? 'good' : ''],
+          ['Usual recovery', span(r.median_seconds), 'median of finished attacks'],
+          ['Recovering now', num(r.running.length), r.running.length ? `nearest deadline in ${span(Math.max(0, Math.min(...r.running.map((x) => x.left_seconds))))}` : 'nothing', r.running.length ? 'warn' : ''],
+          ['Last full restart', once ? words(once.status) : 'never', once?.started ? `${day(once.started)} UTC` : 'a restart was not tried yet'],
+          ['Data that could be lost', 'Not known', 'no backup is connected to this SOC'],
+        ]} />
+      )}
+    </section>
+  )
+}
 
 export function Resilience() {
   const [minutes, setMinutes] = useState(60)
@@ -47,6 +83,7 @@ export function Resilience() {
         ['Unknown senders', num(data.strangers.addresses), `${num(data.strangers.served)} requests served, ${num(data.strangers.refused)} refused; counted with nobody`],
         ['Customers blocked now', s.error ? '–' : num(s.customer_blocks?.length ?? 0), 'addresses not in any campaign', s.customer_blocks?.length ? 'bad' : ''],
       ]} />
+      {data.services && <Services data={data} />}
       <section className="card">
         <div className="card-head"><h2>Customer requests</h2><small>per {rows.length < data.series.length ? `${Math.ceil(data.series.length / rows.length)} minutes` : 'minute'}, UTC</small></div>
         {customers ? <Columns rows={rows} series={CUSTOMERS} label="Customer requests over time" />

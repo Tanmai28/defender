@@ -35,7 +35,7 @@ from .detection import EXPOSED_RULE, OUTSIDE_RULE, STAGES
 from .response import ControlError, Responder
 from .telemetry import Store
 from .wazuh import STAGE
-from .wire import HOST, MARK, USER, Adapter, ConnectorError, items_of, loose, text
+from .wire import HOST, MARK, STOPPED, USER, Adapter, ConnectorError, items_of, loose, text
 
 FILE = Path(__file__).resolve().parent.parent / "local" / "connectors.json"
 EVERY = 30             # seconds between two rounds of the same exchange
@@ -82,6 +82,7 @@ class Connectors:
             """)
             audit.prepare(store.db)
         self.saved: dict[str, dict[str, Any]] = self._read()
+        self.tactics: Any = None  # soc_app/tactics.py: how far an attack that tools report has moved on
         responder.outside = self
 
     # --- The settings file ---
@@ -354,6 +355,7 @@ class Connectors:
             recent = self.store.db.execute("SELECT COUNT(*) FROM connector_refs WHERE connector = ? AND kind = 'alert_in' AND at >= ?",
                                            (ident, time.time() - WINDOW)).fetchone()[0]
         tool, new, dropped = c["name"], 0, 0
+        here: set[str] = set()  # ids in this delivery: a pull repeats what is known already, which is not the tool's fault
         for a in alerts:
             if MARK in a["title"] or not (a["title"] or a["id"]):
                 continue  # this SOC's own alert, come back from the tool it was sent to
@@ -363,20 +365,25 @@ class Connectors:
             outside_id = a["id"] or hashlib.sha256(json.dumps({k: v for k, v in a.items() if k != "time"}, sort_keys=True).encode()).hexdigest()[:32]
             uid = f"cx-{ident}-{hashlib.sha256(outside_id.encode()).hexdigest()[:32]}"
             if state.rows(self.store, "SELECT 1 FROM connector_refs WHERE connector = ? AND kind = 'alert_in' AND key = ?", ident, outside_id):
+                if outside_id in here and self.store.intake is not None:
+                    self.store.intake.translated(tool, 0, 0, 1)
                 continue
+            here.add(outside_id)
             if recent + new >= MAX_IN:
                 dropped += 1
                 continue
             about = a["address"] or a["user"] or a["host"] or "no address, user or host"
             named = a["tactic"].replace(" ", "_")
-            stage = STAGE.get(a["tactic"], "") or (named if named in STAGES else "") or OUTSIDE_RULE["stage"]
+            stage = STAGE.get(a["tactic"], "") or (named if named in STAGES else "")  # empty when the tool names none: not known is not "looking around"
             event = {"uid": uid, "time": a["time"], "component": "connector", "kind": "siem_alert", "client_address": a["address"], "username": a["user"],
                      "connector": ident, "tool": tool, "outside_id": outside_id, "outside_title": a["title"], "outside_severity": a["severity"], "host": a["host"],
-                     "technique": a["technique"], "stage": stage}
+                     "technique": a["technique"], "stage": stage, "tactic": a["tactic"], **{k: a[k] for k in ("hash", "program", "command", "device", "handled") if a.get(k)}}
+            if self.store.intake is not None:
+                self.store.intake.translated(tool, 1, int("time_as_sent" in a), 0)
             self.store.add([event])
             found = state.rows(self.store, "SELECT id FROM events WHERE uid = ?", uid)
             key = f"{tool}, {a['severity']}: {about}"[:200]
-            self.detector.raise_in_code({**OUTSIDE_RULE, "severity": a["severity"], "stage": stage, "technique": a["technique"] or OUTSIDE_RULE["technique"]}, "what", key,
+            self.detector.raise_in_code({**OUTSIDE_RULE, "severity": a["severity"], "stage": stage, "technique": a["technique"]}, "what", key,
                                         {**event, "subject": about}, [r["id"] for r in found], 1, OUTSIDE_TEXT)
             raised = state.rows(self.store, "SELECT id FROM alerts WHERE rule = ? AND key = ? ORDER BY number DESC LIMIT 1", OUTSIDE_RULE["id"], key)
             self._ref(ident, "alert_in", outside_id, raised[0]["id"] if raised else "", outside_id, "")
@@ -597,7 +604,43 @@ class Connectors:
                 break  # too many wait already
             self._ref(ident, "asked", f"{action}:{target}", a["campaign"] or "", "", "asked")
             count += 1
+        return count + self._answers(ident, c, able)
+
+    def _answers(self, ident: str, c: dict[str, Any], able: list[str]) -> int:
+        """An attack that the tools report happens where this SOC's own controls do not reach: on an endpoint. So a person is asked to act in the tool: to isolate
+        the computer, suspend the account or block the address. Asked when the alert is high or critical, rated real, or the attack has moved on to a
+        second tactic (tactics.py), and not when the tool says it stopped it by itself."""
+        count = 0
+        if not able:
+            return 0
+        for a in state.rows(self.store, """SELECT a.id, a.campaign, a.severity, a.evidence, v.verdict FROM alerts a LEFT JOIN verdicts v ON v.alert = a.id
+                                           WHERE a.rule = ? AND a.updated >= ? AND a.status != 'over' AND COALESCE(v.verdict, 'unsure') != 'false_alarm' ORDER BY a.number DESC LIMIT 100""",
+                            OUTSIDE_RULE["id"], max(c["since"], time.time() - 86400)):
+            moved = [t["tactic"] for t in self.tactics.campaigns().get(a["campaign"], [])] if self.tactics is not None else []
+            why = ("it is rated a real attack" if a["verdict"] == "real" else f"its severity is {a['severity']}" if a["severity"] in ("high", "critical") else
+                   f"the attack moved on: {', then '.join(moved[:4])}" if len(moved) > 1 else "")
+            if not why:
+                continue
+            for e in self.detector.evidence(json.loads(a["evidence"])):
+                d = e["data"]
+                if STOPPED.match(str(d.get("handled") or "")):
+                    continue
+                theirs = d.get("connector") == ident or not any(i == d.get("connector") and "isolate_host" in self._able(o) for i, o in self.saved.items())
+                for action, target, fits in (("isolate_host", str(d.get("host") or ""), theirs and HOST.fullmatch(str(d.get("host") or ""))),
+                                             ("suspend_user", str(d.get("username") or ""), "@" in str(d.get("username") or "")),
+                                             ("block_address", str(e["client_address"] or ""), public(str(e["client_address"] or "")) and not self._customer(e["client_address"]))):
+                    if action not in able or not fits or state.rows(self.store, "SELECT 1 FROM connector_refs WHERE connector = ? AND kind = 'asked' AND key = ?", ident, f"{action}:{target}"):
+                        continue
+                    try:
+                        self.ask({"connector": ident, "action": action, "target": target, "reason": f"{d.get('tool')} reported it in {a['id']}, and {why}."}, ACTOR, a["campaign"], a["id"])
+                    except Refused:
+                        return count  # too many wait already, or not a valid name
+                    self._ref(ident, "asked", f"{action}:{target}", a["campaign"] or "", "", "asked")
+                    count += 1
         return count
+
+    def _customer(self, address: str) -> bool:
+        return bool(self.verifier is not None and self.verifier.established(address))
 
     def _able(self, c: dict[str, Any]) -> list[str]:
         """The actions this connector can really take."""
@@ -677,7 +720,7 @@ class Connectors:
         show = lambda fields: [{"name": f.name, "label": f.label, "secret": f.secret, "required": f.required, "hint": f.hint, "default": f.default,  # noqa: E731
                                 "choices": list(f.choices)} for f in fields]
         return [{"id": a.id, "title": a.title, "kind": a.kind, "about": a.about, "checked": a.checked, "fields": show(a.fields),
-                 "exchanges": [e for e in EXCHANGES if e in self._offers(a.id)], "actions": list(a.actions)} for a in CATALOG.values()]
+                 "exchanges": [e for e in EXCHANGES if e in self._offers(a.id)], "actions": list(a.actions), "preset": a.preset} for a in CATALOG.values()]
 
     def overview(self) -> dict[str, Any]:
         with self.lock:

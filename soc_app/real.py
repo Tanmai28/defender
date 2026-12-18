@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 from soc_factory.tools import CATALOG, Refused
 
+from . import state
 from .detection import SHADOW_SECONDS, STAGES, Detector, check_rule
 from .response import SCRIPT_SUFFIXES, SERVICE_ACCOUNT, Responder, stamp
 from .telemetry import COMPONENTS, Store
@@ -116,6 +117,12 @@ class RealEnvironment:
             part("likely_next", lambda: [{"step": s["title"], "probability": s["probability"]} for s in predictor.next_steps(c["id"])[:3]])
             part("senders", lambda: predictor.senders(c["subjects"]))
         part("open_weak_points", lambda: [w["id"] for w in self.responder.controls.call("portal", "status")["weaknesses"] if w["open"]])
+        if apps := self.parts.get("applications"):
+            hit = {name for a in self.detector.alerts(campaign=c["id"], size=50) for name in apps.of(a)}
+            part("applications_attacked", lambda: [apps.asset(name) for name in sorted(hit)[:4] if apps.known(name)])
+        if register := self.parts.get("register"):  # only what the SOC's own check confirmed, never a name that a sender or an outside tool chose
+            part("assets_attacked", lambda: [{k: a[k] for k in ("id", "type", "owner", "importance", "asks", "answered", "refused")} for a in register.involved(
+                c, self.detector)["assets"] if a["confirmed"]][:12])
         part("sensors_not_reporting", lambda: [s["component"] for s in self.store.sensors() if s["state"] != "reporting"])
         return brief
 
@@ -177,6 +184,8 @@ class RealEnvironment:
             return {"type": f"Portal account ({accounts[name]})", "department": department, "criticality": criticality,
                     "purpose": "Decoy account: nobody legitimate uses it." if accounts[name] == "decoy" else f"A {accounts[name]} account on the Portal.",
                     "locked": name in status["locked"], "sessions": status["sessions_by_user"].get(name, 0)}
+        if (apps := self.parts.get("applications")) and (app := apps.asset(name)):
+            return app
         if (register := self.parts.get("register")) and (known := register.get(name)):
             return known  # a door, data, software or supplier that the SOC's own check confirmed (soc_app/register.py)
         with self.store.lock:
@@ -194,10 +203,16 @@ class RealEnvironment:
         wanted = department.strip().lower()
         found = {n: f"{a['type']}, {a['criticality']}" for n, a in INVENTORY.items() if a["department"].lower() == wanted}
         found |= {n: f"Portal account, {ROLES[r][1]}" for n, r in self._accounts().items() if ROLES[r][0].lower() == wanted}
-        departments = sorted({a["department"] for a in INVENTORY.values()} | {d for d, _ in ROLES.values()})
+        apps = self.parts.get("applications")
+        if wanted == "applications" and apps:
+            found |= {n: f"protected application: {a['title']}, high" for n, a in apps.kept().items()}
+        departments = sorted({a["department"] for a in INVENTORY.values()} | {d for d, _ in ROLES.values()} | ({"Applications"} if apps and apps.kept() else set()))
         return found or f"No such department. There are: {', '.join(departments)}."
 
     def _list_weaknesses(self, target: str) -> Any:
+        if (apps := self.parts.get("applications")) and (app := apps.asset(target.strip())):
+            return {"open": app["open_findings"], "covered_at_the_gateway_not_repaired": app["covered_not_repaired"], "vulnerable_packages": app["vulnerable_packages"],
+                    "note": "For an open one with a patch named, virtual_patch with that name covers it at the gateway. Only the owner can repair the application."}
         if target.strip() != "portal":
             return "No known weakness."
         return [{"id": w["id"], "what": w["text"]} for w in self.responder.controls.call("portal", "status")["weaknesses"] if w["open"]] or "No known weakness."
@@ -400,6 +415,8 @@ class CaseDesk:
 
     MAX_RUNNING = 2
     MAX_PER_HOUR = 4
+    SETTLE_WITHIN = 3 * 60   # seconds the code has to contain and repair an early attack before agents are asked
+    EARLY = {"reconnaissance", "credential_access"}  # stages before anyone got in
     UNCLEAR_AFTER = 10 * 60  # seconds an alert must stay not clear before agents look: the Verifier often settles it by itself
 
     def __init__(self, store: Store, detector: Detector, responder: Responder, start: Callable[[str], Any]):
@@ -496,12 +513,43 @@ class CaseDesk:
                 continue  # an alert flood: only critical campaigns get an AI case now; the rest wait, nothing is dropped
             fresh = c["status"] == "open" and not c["cases"] or c["status"] == "interrupted" and len(c["cases"]) == 1  # taken up again once
             if fresh and (c["id"] in severe or c["id"] in unclear):
+                if (settles := self._settles(c)) != "no":
+                    if settles == "yes":
+                        self._settle(c)
+                    continue
                 try:
                     self.open(c["id"], "automatic cases")
                     opened.append(c["id"])
                 except Refused:
                     break
         return opened
+
+    def _settles(self, c: dict[str, Any]) -> str:
+        """Whether code settled this campaign without an AI: "yes", "wait" while it may still, or "no", which is always the safe answer.
+
+        Only an attack that never got in, is not critical, has no unclear alert, and that the recovery clock found contained, with every repair proven
+        and nothing waiting for a person. A person can open a case for it all the same."""
+        if c["severity"] == "critical" or not c["stages"] or not set(c["stages"]) <= self.EARLY:
+            return "no"
+        try:
+            with self.store.lock:
+                unclear = self.store.db.execute("SELECT 1 FROM alerts a LEFT JOIN verdicts v ON v.alert = a.id WHERE a.campaign = ? AND a.status NOT IN "
+                                                "('shadow', 'over') AND COALESCE(v.verdict, 'unsure') = 'unsure' LIMIT 1", (c["id"],)).fetchone()
+                clock = self.store.db.execute("SELECT status FROM recovery WHERE campaign = ?", (c["id"],)).fetchone()
+        except sqlite3.OperationalError:  # a store without a Verifier or a recovery clock proves nothing
+            return "no"
+        if clock and clock["status"] == "recovered" and not unclear:
+            return "yes"
+        return "wait" if clock and clock["status"] in ("running", "recovered") and time.time() - state.seconds(c["first_time"]) < self.SETTLE_WITHIN else "no"
+
+    def _settle(self, c: dict[str, Any]) -> None:
+        known = state.get(self.store, "settled_in_code", {})
+        if c["id"] in known:
+            return
+        known[c["id"]] = {"time": state.stamp(), "severity": c["severity"], "alerts": c["alerts"]}
+        state.put(self.store, "settled_in_code", known)
+        self.responder._record("case desk", "settled_in_code", c["id"], {}, "No AI case was opened", "not needed", "done",
+                               "It never got in, it is contained, every repair is proven and no alert is unclear. A person can still open a case.", c["id"])
 
     def overview(self) -> dict[str, Any]:
         return {"settings": self.settings(), "limits": {"running": self.MAX_RUNNING, "per_hour": self.MAX_PER_HOUR},

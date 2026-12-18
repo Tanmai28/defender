@@ -9,7 +9,8 @@ const NW = 152
 const NH = 68
 const GAP = 16
 const TOP = 50
-const H = TOP + 3 * NH + 2 * GAP + 36
+const tallest = (graph) => Math.max(...graph.stages.map((s) => graph.steps.filter((x) => x.stage === s).length))
+const height = (rows) => TOP + rows * NH + (rows - 1) * GAP + 36
 
 function layout(graph) {
   const col = Object.fromEntries(graph.stages.map((s, i) => [s, i]))
@@ -20,13 +21,14 @@ function layout(graph) {
   const at = {}
   by.forEach((list, c) => {
     list.sort((a, b) => long(a) - long(b)) // a step whose arrow skips stages goes last, so the arrow has a free way down
-    const offset = (3 - Math.min(3, list.length)) * (NH + GAP) / 2
+    const rows = tallest(graph)
+    const offset = (rows - Math.min(rows, list.length)) * (NH + GAP) / 2
     list.forEach((s, r) => { at[s.id] = { x: c * width + (width - NW) / 2, y: TOP + offset + r * (NH + GAP), c } })
   })
   return at
 }
 
-function way(a, b) {
+function way(a, b, H) {
   if (a.c === b.c) { // inside one stage: around the right side
     const x = a.x + NW
     return `M${x} ${a.y + NH / 2}C${x + 22} ${a.y + NH / 2} ${x + 22} ${b.y + NH / 2} ${x + 3} ${b.y + NH / 2}`
@@ -54,6 +56,7 @@ const STATE = {
 
 function PathMap({ graph, campaign, step, setStep }) {
   const at = layout(graph)
+  const H = height(tallest(graph))
   const seen = Object.fromEntries((campaign?.seen ?? []).map((s) => [s.step, s]))
   const next = Object.fromEntries((campaign?.next ?? []).map((s) => [s.step, s]))
   const closed = Object.fromEntries((campaign?.closed_off ?? []).map((s) => [s.step, s]))
@@ -79,7 +82,7 @@ function PathMap({ graph, campaign, step, setStep }) {
         ))}
         {graph.steps.flatMap((s) => s.needs.map((n) => {
           const kind = seen[n] && seen[s.id] ? 'taken' : seen[n] && next[s.id] ? 'coming' : 'plain'
-          return <path key={`${n}-${s.id}`} d={way(at[n], at[s.id])} className={`pm-way ${kind}`} markerEnd={`url(#tip-${kind})`} />
+          return <path key={`${n}-${s.id}`} d={way(at[n], at[s.id], H)} className={`pm-way ${kind}`} markerEnd={`url(#tip-${kind})`} />
         }))}
         {graph.steps.map((s) => {
           const k = state(s)
@@ -120,8 +123,8 @@ function StepDetail({ graph, campaign, id }) {
         <dt>Technique</dt><dd className="mono">{s.technique}</dd>
         <dt>Watched by</dt><dd className="mono">{s.rules.join(', ')}</dd>
         <dt>Needs first</dt><dd>{s.needs.length ? s.needs.map((n) => graph.steps.find((x) => x.id === n)?.title).join(' or ') : 'Nothing: possible from the start'}</dd>
-        <dt>Weak point it uses</dt><dd className="mono">{s.weakness.length ? s.weakness.join(', ') : 'none'}{s.weakness.length > 0 && (s.open ? ' (open)' : ' (fixed)')}</dd>
-        {seen && <><dt>In this attack</dt><dd>Seen at {clock(seen.time)} in {seen.alerts.length} alert(s): <span className="mono">{seen.alerts.slice(0, 4).join(', ')}</span></dd></>}
+        <dt>{s.patched ? 'Refused at the gateway by' : 'Weak point it uses'}</dt><dd className="mono">{s.weakness.length ? s.weakness.join(', ') : 'none'}{s.weakness.length > 0 && (s.patched ? (s.open ? ' (not at every application)' : ' (in force)') : s.open ? ' (open)' : ' (fixed)')}</dd>
+        {seen && <><dt>In this attack</dt><dd>Seen at {clock(seen.time)}{seen.apps?.length > 0 && ` at ${seen.apps.join(', ')}`} in {seen.alerts.length} alert(s): <span className="mono">{seen.alerts.slice(0, 4).join(', ')}</span></dd></>}
         {closed && <><dt>In this attack</dt><dd>{closed.why}</dd></>}
         {next && <><dt>Why it is expected</dt><dd>{next.basis}{next.usual_seconds != null && ` Usually ${span(next.usual_seconds)} after the step before.`}</dd></>}
         {next?.harden.length > 0 && <><dt>How the SOC closes it</dt><dd>{next.harden.map((h) => `${words(h.action)} ${h.what}`).join('; ')}</dd></>}
@@ -172,6 +175,57 @@ function Timeline({ campaign }) {
   )
 }
 
+/** An attack that connected tools see, on computers this map does not show: its tactics in order, and the tactic that comes next. */
+function Outside({ outside, accuracy }) {
+  return (
+    <section className="card">
+      <div className="card-head"><h2>What the connected tools see of it</h2>
+        <small>{accuracy?.checked ? `${accuracy.in_top_three} of ${accuracy.checked} earlier next tactics were in the top three` : 'no prediction checked yet'}</small></div>
+      <div className="cols">
+        <div className="stack">
+          <h3>So far</h3>
+          <ol className="reasons">{outside.seen.map((t) => <li key={t.tactic}><b>{words(t.tactic)}</b> at {clock(t.time)}, seen by {t.by}</li>)}</ol>
+        </div>
+        <div className="stack">
+          <h3>Comes next</h3>
+          {outside.next.length ? <Rows rows={outside.next.map((n) => ({ label: words(n.tactic), sub: n.basis, value: Math.round(100 * n.probability) }))} max={100} unit="%" /> : <Empty>Nothing is expected: the attack is at the last tactic, and no earlier one here went on from it.</Empty>}
+        </div>
+      </div>
+      <p className="note">The tactics are those of MITRE ATT&CK, named by the tools. When such an attack is high or critical, is rated real or moves on to a second tactic, the SOC asks a person on
+        the <a className="text-link" href="#/response">Response</a> page to isolate the computer or suspend the account in the tool, if that tool is allowed to. It never does that by itself.</p>
+    </section>
+  )
+}
+
+/** The assets an attack went to, by their id in the register, and what is known about the computers behind its addresses. */
+function InThisAttack({ assets: { assets, senders, unknown } }) {
+  const ours = senders.filter((s) => s.id)
+  const others = senders.filter((s) => !s.id)
+  return (
+    <section className="card">
+      <div className="card-head"><h2><Icon name="server" />Assets in this attack</h2><small>by their ID in the <a className="text-link" href="#/assets">asset register</a></small></div>
+      {assets.length ? (
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Assets in this attack">
+          <table>
+            <thead><tr><th>Asset ID</th><th>Name</th><th>Type</th><th>Owner</th><th>Requests</th><th>Answered</th><th>Refused at the gateway</th><th>Protected now</th></tr></thead>
+            <tbody>{assets.map((a) => (
+              <tr key={a.id}>
+                <td><a className="text-link mono" href={`#/assets/${encodeURIComponent(a.id)}`}>{a.id}</a>{a.tool_id && <><br /><small>{a.tool}: {a.tool_id}</small></>}</td>
+                <td>{a.name}</td><td>{a.type === 'door' ? 'page' : a.type}</td><td>{a.owner || 'nobody named'}</td>
+                <td>{a.asks ? num(a.asks) : '–'}</td><td>{a.asks ? num(a.answered) : '–'}</td><td>{a.asks ? num(a.refused) : '–'}</td>
+                <td><span className={`chip ${a.protected ? 'good' : 'warn'}`}>{a.protected ? 'Yes' : 'Something is missing'}</span></td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      ) : <Empty>No asset of the register was reached yet. The register is checked every 20 seconds.</Empty>}
+      {ours.length > 0 && <p><b>It comes from one of our own assets:</b> {ours.map((s) => <span key={s.address}>{s.address} is <a className="text-link mono" href={`#/assets/${encodeURIComponent(s.id)}`}>{s.id}</a> ({s.name}). </span>)}</p>}
+      {others.length > 0 && <p className="note">{others.slice(0, 6).map((s) => s.address).join(', ')}{others.length > 6 && ` and ${num(others.length - 6)} more`}: no asset of ours has {others.length === 1 ? 'this address' : 'these addresses'}. An address alone does not say which computer it is.</p>}
+      {unknown.length > 0 && <p className="note">Not in the register yet: <span className="mono">{unknown.join(', ')}</span>.</p>}
+    </section>
+  )
+}
+
 export function Trajectory({ campaign: asked }) {
   const [data, error] = useLive(asked ? `trajectory?campaign=${asked}` : 'trajectory', 3000)
   const [step, setStep] = useState(null)
@@ -182,11 +236,14 @@ export function Trajectory({ campaign: asked }) {
   const c = data.campaigns.find((x) => x.id === asked) ?? data.campaigns.find((x) => x.active) ?? data.campaigns[0]
   const a = data.accuracy
   const stopped = c?.senders.all_refused
+  const hosted = c?.apps?.length > 0 || (!c && data.app_graph.apps.length > 0)
+  const portal = !c || c.portal || !c.apps?.length
+  const mine = step && (data.graph.steps.some((s) => s.id === step) ? data.graph : data.app_graph)
   return (
     <>
       <header className="page-head">
         <h1><Icon name="route" size={26} />Attack Trajectory</h1>
-        <p>This infrastructure's own attack graph: every step an attacker can take here, what each step needs, and which weak point it uses.
+        <p>This infrastructure's own attack graphs, one for the Portal and one for the applications you added: every step an attacker can take, what each step needs, and what closes it.
           For each campaign the SOC marks the steps it has seen, works out the most likely next step from what earlier campaigns did here,
           and closes that door before the attacker tries it. Each prediction is later checked against what really happened.</p>
       </header>
@@ -212,16 +269,27 @@ export function Trajectory({ campaign: asked }) {
           <h2>{c ? <>Path of <span className="mono">{c.id}</span></> : 'The attack graph'}</h2>
           <small>{c ? `${day(c.first_time)} to ${clock(c.last_time)} UTC · ${c.subjects.filter((s) => !s.startsWith('id:')).map((s) => s.split(':').slice(1).join(':')).join(', ')}` : 'no campaign yet: the doors as they stand now'}</small>
         </div>
-        <PathMap graph={data.graph} campaign={c} step={step} setStep={setStep} />
+        {hosted && (
+          <>
+            <h3>At {(c ? c.apps : data.app_graph.apps).join(', ')}, behind the gateway</h3>
+            <PathMap graph={data.app_graph} campaign={c} step={step} setStep={setStep} />
+          </>
+        )}
+        {portal && (
+          <>
+            {hosted && <h3>At the company's own Portal</h3>}
+            <PathMap graph={data.graph} campaign={c} step={step} setStep={setStep} />
+          </>
+        )}
         {stopped && <p><span className="chip good"><Icon name="lock" size={13} />Stopped at the gateway</span> Every address of this attack is refused now: {c.senders.refused.slice(0, 6).join(', ')}.</p>}
         {c?.others.length > 0 && (
           <div className="detail">
             <h3>Also seen, but no step of this map</h3>
-            <p className="note">These say how the sender behaves, not which step it took. Nothing is predicted from them.</p>
+            <p className="note">These say how the sender behaves, or come from another tool. No step of this map is predicted from them.</p>
             <ul className="reasons">{c.others.map((o) => <li key={o.id}><b>{o.rule} {o.name}</b> <Sev value={o.severity} /> {clock(o.first_time)}{o.hits > 1 ? `, ${num(o.hits)} times` : ''}</li>)}</ul>
           </div>
         )}
-        {step ? <StepDetail graph={data.graph} campaign={c} id={step} /> : <p className="note">Choose a step to see what it needs, what watches it and how it is closed.</p>}
+        {step ? <StepDetail graph={mine} campaign={c} id={step} /> : <p className="note">Choose a step to see what it needs, what watches it and how it is closed.</p>}
         {c && (
           <div className="controls">
             <button className="quiet" onClick={() => save(`export/report?campaign=${c.id}`, setSaved)}>Incident report (draft)</button>
@@ -230,6 +298,8 @@ export function Trajectory({ campaign: asked }) {
           </div>
         )}
       </section>
+      {c?.assets && <InThisAttack assets={c.assets} />}
+      {c?.outside && <Outside outside={c.outside} accuracy={data.outside_accuracy} />}
       {c && (
         <div className="cols">
           <section className="card">
@@ -275,7 +345,7 @@ export function Trajectory({ campaign: asked }) {
         ) : <Empty>Nothing yet. A row appears here when the SOC closes a predicted step and the infrastructure then refuses attempts at it.</Empty>}
       </section>
       <section className="card">
-        <div className="card-head"><h2>Routes through the map, by goal</h2><small>{data.routes.filter((r) => r.open).length} of {data.routes.length} open now</small></div>
+        <div className="card-head"><h2>Routes through the Portal, by goal</h2><small>{data.routes.filter((r) => r.open).length} of {data.routes.length} open now</small></div>
         <ul className="routes">
           {data.routes.map((r, i) => (
             <li key={i} className={r.open ? 'open' : 'shut'}>

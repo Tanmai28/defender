@@ -1,6 +1,7 @@
 // Evaluation: rounds of attacker against defender scored against what the attacker really did, and the SOC's own measured figures.
 // The attacker's log is read only after a round has ended, and only by the scoring code. Nothing here is estimated.
 import { useRef, useState } from 'react'
+import { BySource } from './detection.jsx'
 import { Icon } from './icons.jsx'
 import { clock, day, Empty, num, Off, pct, Rows, span, Stats, useAct, useLive, words } from './ui.jsx'
 
@@ -261,6 +262,17 @@ export function Evaluation() {
                 Predictions made: {Object.entries(p.predictions).map(([k, v]) => `${num(v)} ${words(k)}`).join(', ') || 'none'}.</p>
             </>
           ) : <Empty>No attack has moved from one step to the next yet, so there is nothing to check a prediction against.</Empty>}
+          {data.outside_prediction?.checked > 0 && (
+            <>
+              <h3>Attacks that connected tools reported</h3>
+              <Rows max={data.outside_prediction.checked} rows={[
+                { label: 'First choice was right', value: data.outside_prediction.first },
+                { label: 'Within the top three', value: data.outside_prediction.in_top_three },
+                { label: 'Missed or named too late', value: data.outside_prediction.too_late_or_missed },
+              ]} />
+              <p className="note">{num(data.outside_prediction.checked)} real next tactics checked. Median warning time {span(data.outside_prediction.median_lead)}.</p>
+            </>
+          )}
         </section>
         <section className="card">
           <div className="card-head"><h2>AI use</h2><small>{ai ? `${num(ai.last_hour)} of ${num(ai.budget_per_hour)} calls this hour` : ''}</small></div>
@@ -275,6 +287,12 @@ export function Evaluation() {
           ) : <Empty>No AI model has been called. Detection, verdicts, prediction and response run in code; AI is used only when agents work a case or the factory fills a gap.</Empty>}
         </section>
       </div>
+      <section className="card">
+        <div className="card-head"><h2>How good each source is</h2><small>alerts of the last 7 days</small></div>
+        {data.by_source?.length ? <BySource rows={data.by_source} /> : <Empty>No alert in the last 7 days.</Empty>}
+        <p className="note">The verdicts are the Verifier's own. Only the last column is checked by a person, so only it shows how often a source is right. An alert of an outside tool alone stays "not clear"
+          until this SOC sees the attack itself or a person decides.</p>
+      </section>
       <section className="card">
         <div className="card-head"><h2>Caught, not only covered</h2><small>scored rounds of the last 30 days</small></div>
         {tried.length ? (

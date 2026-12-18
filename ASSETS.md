@@ -41,6 +41,17 @@ and free of open weak points. **A blank is a finding**, not a reason to leave th
 **Ahead of an attack** the same question is asked for every address any attacker ever asked for, and for the usual ones that scanners
 try everywhere, on every application behind the gateway. So a door can be found before anybody tries it.
 
+## Which asset was attacked
+
+Every asset has an ID, shown on the Assets page, such as `system:shop`, `door:shop/search`, `system:portal` or `system:computer:pc-7`.
+
+- **At an application or page:** the SOC takes the asset from the request itself. Each alert on the Detection page names its assets, and the Attack
+  Trajectory page lists every asset of an attack with what was asked, answered and refused there.
+- **On a computer that CrowdStrike or Cortex watches:** the alert names the computer, so it becomes an asset with the tool's own ID for it. It stays
+  "not confirmed", because only the tool has seen it.
+- **The attacker's side:** an attack arrives with an IP address, never with an asset ID. The SOC compares the address with the devices it knows on this
+  network and with this computer. When none matches, the page says so and nothing is guessed.
+
 ## What this does not cover
 
 - Attack traffic shows only what attackers can reach, and only after somebody tried. It is one source among several.

@@ -3,7 +3,94 @@
 Every change to this project, newest first. Each entry says what changed, why, which files, and how it was
 checked. Entries are never rewritten: a correction gets its own entry. No keys, topic names or account details.
 
+## 2026-12-18
+
+### Fixed: four gaps that an attack from start to end on a hosted application had shown
+- **Why:** an attack on a weak test shop was defended, but the pages said things that were wrong or missing. The user asked to fix all four and to run the same attack again.
+- **Recovered too early** (`recovery.py`): an attack counted as recovered after about 3 seconds, while it was still going on, because slowing its sender was enough. Now every address of the attack must be contained, the hosted application
+  must be covered, the cover proven and the application answering, and then nothing may get through for 60 seconds (`SETTLE`). The time to recover ends when the last request got through, not at the end of that minute. An attack
+  that gets through again is opened again (`recovery_reopened`); a missed deadline stays missed.
+- **Answered at the wrong place** (`predict.py`, `applications.py`, `learning.py`, `web/src/trajectory.jsx`): an attack on the shop led to predictions and repairs at the Portal. Hosted applications now have an attack graph of their own (`APP_STEPS`), an attack is
+  predicted only on the graphs it was seen on, and what is closed in advance is closed at the attacked application, under the plan. What an attack reached there is covered and proven within seconds instead of at the next self-test.
+- **A repair nobody could prove** (`applications.py`, `server.py`, `web/src/applications.jsx`): "Check the repair", a person's click, asks the same harmless question again. Only when it showed the weakness before and no longer does is the weak point closed and
+  the cover lifted. "Close it on my word" closes the finding and keeps the cover.
+- **No asset in an attack** (`register.py`, `server.py`, `real.py`, `wire.py`, `connect.py`, `connectors.py`, `infra/practice_mcp.py`, `web/src/trajectory.jsx`, `detection.jsx`, `assets.jsx`, `main.jsx`): attacks and alerts carry the ids of the assets they went to, with
+  requests sent, answered and refused, and the id of the sender when it is one of our own. The Assets page shows the ids, and `#/assets/<id>` opens one. A computer named in a vendor's alert joins the register with that tool's own id.
+- **Also:** tables with hidden text for screen readers made some pages too long and, on a narrow screen, too wide (`web/src/styles.css`).
+- **Checked:** new tests in `tests/test_apps.py`, `test_readiness.py` and `test_connect.py`; the whole suite: 412 tests, 0 failed (228 s in parallel parts). `validate` passes. The same attack on a copy with its own ports, the gateway
+  only watching: first alert after 2.0 s, the kind of request it used refused after 4.3 s, blocked after 6.1 s; a second address was refused at its first attack, got five password guesses through until 14.1 s and was blocked at 30.1 s. The clock said "still going on" both
+  times, recovered at 79 s with a time of 14 s. Three covers in advance, all at the shop. The attack showed `system:weak-shop` (31 requests) and `door:weak-shop/search` (9). The check of the repair said "not repaired yet" before it and "proven" after it. All 954 normal visits
+  during the attack were served; one failed later, while the shop was being replaced. The changed pages were looked at wide and narrow.
+- **A mistake on the way:** the first new version of the clock left out addresses that are blocked now, and so missed what the second one had got through before its block. It judges each request by its own outcome now, and a test holds that.
+- **Not checked:** a real vendor account, one of the jury's applications, any live AI call. The predictions at the shop were not accurate in this run: of three, one was named too late and two did not come. It had no earlier attack to learn from.
+
 ## 2026-12-17
+
+### Added: attacks that only CrowdStrike, Palo Alto or another tool sees are followed, predicted and answered; the assurance pages cover every source
+- **Why:** the user asked to check that the chain from prediction to containment works for both ways data comes in, the connected tools and the hosted applications, and that the pages Observability, Detection, Evaluation and Business
+  Resilience show the right data. The check found that the chain was whole for applications and thin for the tools: their alerts were stored and judged, and little followed.
+- **What a tool knows is kept** (`wire.py`, `connectors.py`): file hash, program, command line, and whether the tool stopped it itself.
+- **Linked** (`detection.py`): alerts that name only a computer or an account now join the same attack, however each tool writes the name. Accounts that every computer has (SYSTEM and the like) link nothing.
+- **Judged** (`verify.py`): two separate tools in one attack raise the score by 15. The safety rule stands: outside alerts alone are never rated real.
+- **Predicted** (`tactics.py`, new): the next MITRE ATT&CK tactic, from what followed here before, mixed with the order of the matrix while there is little history. Each prediction is checked against what came.
+- **Answered** (`connect.py`, `response.py`): when such an attack is high or critical, rated real, or moves to a second tactic, a person is asked to isolate the computer, suspend the account or block the address in the tool. Nothing is asked when the tool
+  stopped it. Such an alert no longer starts repairs on the Customer Portal, which it says nothing about.
+- **Corrected:** an alert whose tool names no tactic or technique was shown as "Looking around" and T1190. It now says that none was named. A request without a length counts as refused, not as a service that was down.
+- **Pages** (`sources.py`, new, and `web/src/`): Observability lists every source (tools, applications, log files, company services) with its state, last event, delay, what was stored and what could not be read, the hours of a day, and the storage.
+  Detection shows the day in figures, who raised what, and source and verdict of each alert. Business Resilience shows each service (available, served, turned away, minutes down, answer time), recovery against its target, and says that no backup is
+  known. Evaluation compares the sources. Attack Trajectory shows the tactics the tools saw and the ones expected next.
+- **Checked:** `tests/test_sources.py` (new) and ten more tests in `tests/test_connect.py`; the whole suite: 402 tests (223 s in parallel parts), where one could not start because two parts took the same port at once; its module passed when run again. `validate` passes. On a copy with its own ports, with both practice vendor feeds, a weak shop and the practice attackers:
+  the two tools' alerts joined into one attack each, the tactics and figures were shown, and the pages were looked at wide and narrow.
+- **Not checked:** a real CrowdStrike or Palo Alto account. The names of the new fields come from knowledge of their APIs. The question to isolate a computer, and a tactic prediction that came true, were seen in tests only.
+
+### Added: learning from every finished attack, restarting the whole organization, and a start for real applications only
+- **Why:** the user asked for three things that were still missing: that the result of a finished attack feeds the next one, what "restart an entire organization" means here, and how real
+  applications are protected without the practice data around them.
+- **What We Learned** (`soc_app/learning.py`, `web/src/after.jsx`): an attack rated real that is recovered, or quiet for 15 minutes, is reviewed in code, without an AI: predicted against what came, time to notice and to contain, what was still
+  answered, what the SOC changed by itself. What should change beyond that is a proposal; a person's yes makes it a lesson that the agents of the next case read. The same finding from several
+  attacks is one proposal, and one that comes back after it was learned is counted. From six reviewed attacks on, the earlier half is compared with the later one.
+- **Restart** (`soc_app/restart.py`, same page file): closes the Portal, the Records API and every application behind the gateway; ends all sessions, sets new passwords for the accounts attacks touched and between the
+  services; proves the data service; puts the Portal's files back, quarantines scripts, closes its weak points and tests each application. A stage that is not proven stops it with everything closed. Nothing opens by itself: a person does,
+  and only what was proven. While it holds, the response plan reconnects nothing (`Responder._why_ask`).
+- **`python run.py --real-only`** (`run.py`, `infra/__main__.py`, `infra/setup.py`): no practice customers or attackers, and a database and state of its own in `runs/live`. The response plan and the applications are approved and added there
+  once more. The practice data stays as it is.
+- **Checked:** `tests/test_after.py` (15 new tests), and the whole suite: 386 tests, 0 failed (228 s in seven parallel parts). `validate` passes. On a copy with its own ports: a restart under practice attacks closed everything, was proven in about a second, stayed closed until
+  opened, and visitors were served again; three finished attacks were reviewed and gave two proposals. With `--real-only`: no false alert in 25 seconds, and one attack on the test shop raised two alerts, both rated real.
+- **Not checked:** an AI agent reading such a lesson in a live case. Whether lessons make the next defense better is not shown yet: that needs more attacks. The restart was not tried after a heavy live attack, only in tests with planted files and a locked account.
+- **Limits:** the restart cannot rebuild a hosted application or the computer under it, and it compares no customer records with a backup, because there is none.
+
+### Added: any hosted application behind the SOC, a model in front of it, one form for all data, agents that create agents, and the cost of it all
+- **Why:** the user passed on what the jury and the team lead expect: protect applications that are already hosted (a URL, localhost or a folder), take data from
+  CrowdStrike and Palo Alto through MCP or API, clean the data first, stop what can be predicted before it reaches the SOC and costs tokens, discover and patch by itself, let
+  agents create agents, and show what 1 TB of data would cost.
+- **Applications** (`infra/apps.py`, `soc_app/applications.py`, `logsource.py`, `packages.py`, `web/src/applications.jsx`): a person names an application. The gateway opens a guarded
+  address for it (from port 8130), a self-test every 30 seconds finds weak points with their proof, virtual patches cover them under the response plan and are
+  proven, its pages are learned from the traffic, its packages can be compared with OSV on a person's click, and each attacker is followed page by page. An application of which only a log file is given is watched, not guarded.
+- **The model in front** (`infra/mlgate.py`, `infra/model/`): Kit-1 Lite, pre-trained, run with numpy on this computer, not trained here. It reads each request before the application
+  does. It reports from 90% certainty; in stop mode, which only a person turns on, it refuses from 99%.
+  Measured on three public sets, as "caught / customers wrongly flagged": together with the shield at 90%: 35.5% / 0.50% (aiwaf), 6.1% / 0% (csic), 44.3% / 0% (juice); the shield alone: 15.7%, 3.8%, 8.1%, all with 0%;
+  at 99%: 24.8%, 5.1%, 30.1%, all with 0%. On our own traffic 0 of 6,498 customer requests were flagged. **The 99.9% its card claims does not carry over.** It is
+  a first filter beside the signatures and rules, never instead of them. 3 to 7 ms a request.
+- **One form for all data** (`soc_app/intake.py`, `web/src/pipeline.jsx`): names, times and values are put into one form, noise and repeats are left out and counted by source, with a profile of each source's fields.
+- **Vendors**: Cortex XDR joins the catalog (27 tools). CrowdStrike's published MCP server and Cortex's are filled in on the Settings page. `infra/practice_mcp.py` plays both with
+  alerts that are labelled invented, so the flow can be shown without a licence.
+- **Agents create agents** (`soc_factory/soc.py`): an agent in a case can create a read-only specialist for one question, and a specialist another one: three levels deep, six in a case, only tools
+  of its creator and of one capability. Every one, and every refusal, is in the record.
+- **Cost** (`soc_factory/routing.py`, `llm.py`, `soc_app/economy.py`, `activity.py`, `web/src/cost.jsx`): code where code is enough, Haiku for looking things up, Sonnet for the Orchestrator, Opus for
+  judgment; a small model's finding without evidence goes to the main model. A daily limit in dollars (25 at first) is checked before every request. An attack that the code contained and proved repaired
+  within three minutes opens no AI case. The AI Cost page counts every call and works out a volume of data, marking what is measured and what is assumed.
+- **Changed plan:** `virtual_patch` may now also act for `applications`. **A changed plan needs a person's approval again.**
+- **Fixed on the way:** the gateway hung at start when `run.py` started it (Windows: numpy loading while a thread waits on the pipe; `infra/common.py` now looks instead of waiting); a status question
+  to a service carried a body nobody read, for which Windows sometimes cut the connection (`soc_app/response.py`).
+- **Found by driving a copy of the application, and fixed:** fourteen password guesses in a third of a second beat the reaction, and the right one got in. The self-test now notices a sign-in page (also behind a link, or from the first sign-in seen) and the
+  gateway limits guessing in advance: 5 failures of an address for one account, 20 for all accounts, so that one person's typing mistakes do not stop an office. What it refuses there still counts as a failed sign-in, so the guessing
+  raises DET-006 and is not only stopped in silence. The SOC raised DET-102 about the guarded door it had opened itself; it no longer does.
+- **Checked:** the whole suite, 371 tests, 0 failed (209 s in seven parallel parts). `validate` passes. A copy without the AI key was driven several times with a weak test shop: the exposed `.env` was covered within
+  seconds, eight attack texts were refused, the right password after fourteen guesses was refused (429), the model alone stopped an attack from an address never seen before, and both practice
+  vendors' alerts arrived, were cleaned and became campaigns. The pages were looked at in a browser, wide and narrow.
+- **Not checked:** no AI call was made with this version, so routing, specialists and the real saving are tested with scripted replies only. No real CrowdStrike or Palo Alto account was used, and the
+  arguments of Cortex's MCP tool are not published. No application of the jury's was tried. A sign-in that exists only in a script (no form, no link) is limited only after the first sign-in through the gateway was seen.
+- **During this work** the copy used the standard ports for a while. The user's own application, started on 8002 at 17:23 UTC, could not start its infrastructure, and its record holds 35 refused deliveries from the copy. The copy then moved to its own ports.
 
 ### Written: the next steps, in order, at the top of `PENDING.md`
 - **Why:** the user asked for everything that comes next to be noted in the project folder.

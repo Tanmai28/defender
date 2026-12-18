@@ -13,6 +13,10 @@ SWEEP_EVERY seconds, in code and without an AI:
 5. Secure. An open weak point behind a door that attackers asked for goes to the patcher (soc_app/patching.py), which shields, closes and
    proves it, only inside the approved response plan.
 
+For the applications a person added, the same is kept for each of their pages (`app_touches`): who asked, what was answered, what the gateway
+refused. A computer that a connected tool names is kept with the tool's own id for it. `involved` then says, for one attack, which assets it
+went to, by their id in this register, and which known device stands behind an attacking address, if any.
+
 Beside the doors it holds the systems, identities, data, software and suppliers that the SOC can confirm by itself. Each record says what
 is claimed (on the company's list), seen (in traffic or on this computer), confirmed (by the SOC's own check) and protected, and what is
 missing. A blank is a finding. Paths are what a sender chose: kept as data, shown as text, and never given to an AI unless confirmed, and
@@ -24,10 +28,11 @@ import re
 import threading
 import time
 from collections import defaultdict
-from typing import Any
+from typing import Any, Callable
 
 from . import state
 from .assets import EPHEMERAL, reachable
+from .detection import CAMPAIGN_GAP, computer
 from .telemetry import Store
 
 SWEEP_EVERY = 20
@@ -40,7 +45,8 @@ PLACES_EVERY = 60            # seconds between readings of the listening address
 RECENT = 30 * 60             # seconds in which an attacker counts as active, for what is likely next
 TYPES = {"door": "Doors", "system": "Systems", "identity": "Identities", "data": "Data", "software": "Software", "supplier": "Suppliers"}
 HOW = {"list": "The company's list", "attack": "Attack traffic", "visitors": "Ordinary visitors", "check": "The SOC's own check",
-       "sweep": "The sweep of this computer", "code": "The application's own code"}
+       "sweep": "The sweep of this computer", "code": "The application's own code", "tool": "A connected tool"}
+MAX_COMPUTERS = 2000         # computers kept that connected tools named
 IMPORTANCE = ("low", "medium", "high", "critical")
 NOT_PROTECTED = {"weak", "claim", "exposed", "blind", "unchecked", "path"}  # findings that keep an asset from counting as protected
 # Paths that scanners everywhere ask for: no knowledge of this company, only what any web server is tried for.
@@ -73,6 +79,7 @@ class Register:
                  every: float = SWEEP_EVERY, vulnscan: Any = None):
         self.store, self.controls, self.inventory, self.patcher, self.supplychain = store, controls, inventory, patcher, supplychain
         self.facts = facts or (lambda: [])  # the outside services in use, as [(name, what it is)]
+        self.applications: Any = None  # the other applications this SOC protects (soc_app/applications.py), set by App.attach
         self.vulnscan = vulnscan  # compares the software with the published vulnerabilities (soc_app/vulnscan.py)
         self.every, self.stopped, self.thread, self.errors = every, threading.Event(), None, 0
         self.answers: dict[str, tuple[float, dict[str, Any]]] = {}  # path -> when it was asked about, and what the application said
@@ -91,12 +98,21 @@ class Register:
                     id TEXT PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL, sources TEXT NOT NULL, confirmed TEXT, status TEXT NOT NULL,
                     ended TEXT, details TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS asset_words (id TEXT PRIMARY KEY, owner TEXT NOT NULL, importance TEXT NOT NULL, time TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS app_touches (
+                    app TEXT NOT NULL, path TEXT NOT NULL, address TEXT NOT NULL, asks INTEGER NOT NULL, answered INTEGER NOT NULL, refused INTEGER NOT NULL,
+                    first TEXT NOT NULL, last TEXT NOT NULL, PRIMARY KEY (app, path, address));
+                CREATE INDEX IF NOT EXISTS app_touches_address ON app_touches (address);
+                CREATE TABLE IF NOT EXISTS outside_computers (
+                    name TEXT PRIMARY KEY, tool TEXT NOT NULL, device TEXT NOT NULL, alerts INTEGER NOT NULL, first TEXT NOT NULL, last TEXT NOT NULL);
             """)
         self.kept: dict[str, int] = defaultdict(int)  # address -> paths kept for it
         self.paths: set[str] = set()
         for r in state.rows(store, "SELECT path, address FROM asset_touches"):
             self.kept[r["address"]] += 1
             self.paths.add(r["path"])
+        self.kept_at: dict[tuple[str, str], int] = {(r["app"], r["address"]): r["n"] for r in state.rows(  # the same for hosted applications
+            store, "SELECT app, address, COUNT(*) AS n FROM app_touches GROUP BY app, address")}
+        self._shown: dict[str, tuple[int, float, list[str]]] = {}  # alert -> its hits, until when it holds, and the assets its evidence is about
 
     # --- Running ---
 
@@ -124,7 +140,7 @@ class Register:
             touches = state.rows(self.store, "SELECT * FROM asset_touches")
             found: dict[str, dict[str, Any]] = {}
             silent = self._doors(found, touches, senders)
-            silent |= self._systems(found)
+            silent |= self._systems(found, senders)
             self._around(found)
             self._save(found, silent)
             self._secure(found)
@@ -145,9 +161,28 @@ class Register:
             if not rows:
                 break
             new: dict[tuple[str, str], list[Any]] = {}
+            hosted: dict[tuple[str, str, str], list[Any]] = {}
+            computers: dict[str, list[Any]] = {}
             for r in rows:
+                if r["component"] == "connector" and r["kind"] == "siem_alert":
+                    d = json.loads(r["data"])
+                    if name := computer(d.get("host")):
+                        c = computers.setdefault(name, ["", "", 0, r["time"], r["time"]])
+                        c[0], c[1], c[2] = str(d.get("tool") or "")[:80], str(d.get("device") or c[1])[:160], c[2] + 1
+                        c[3], c[4] = min(c[3], r["time"]), max(c[4], r["time"])
+                    continue
+                if r["component"] in ("gateway", "applog") and r["kind"] == "request" and r["client_address"] and str(r["path"] or "").startswith("/") and '"app"' in r["data"]:
+                    d = json.loads(r["data"])
+                    if d.get("app") and not d.get("via_gateway"):  # its own log repeats what the gateway passed on
+                        passed, status = d.get("outcome", "forwarded") == "forwarded", int(r["status"]) if str(r["status"] or "").isdecimal() else 0
+                        t = hosted.setdefault((str(d["app"]), plain_path(r["path"]), r["client_address"]), [0, 0, 0, r["time"], r["time"]])
+                        t[0], t[1], t[2] = t[0] + 1, t[1] + (passed and 200 <= status < 400), t[2] + (not passed)
+                        t[3], t[4] = min(t[3], r["time"]), max(t[4], r["time"])
+                    continue
                 if r["component"] != "gateway" or r["kind"] != "request" or not r["client_address"] or not str(r["path"] or "").startswith("/"):
                     continue
+                if '"app"' in r["data"]:
+                    continue  # another application behind the gateway (applications.py): the Portal knows nothing about its doors
                 passed = json.loads(r["data"]).get("outcome") == "forwarded"  # a refusal of the gateway says nothing about the door
                 t = new.setdefault((plain_path(r["path"]), r["client_address"]), [0, 0, r["time"], r["time"]])
                 t[0] += 1
@@ -165,6 +200,26 @@ class Register:
                     self.store.db.execute("INSERT INTO asset_touches VALUES (?, ?, ?, ?, ?, ?)", (path, address, asks, answered, first, last))
                     self.kept[address] += 1
                     self.paths.add(path)
+                for (app, path, address), (asks, answered, refused, first, last) in hosted.items():
+                    if self.store.db.execute("UPDATE app_touches SET asks = asks + ?, answered = answered + ?, refused = refused + ?, first = MIN(first, ?), "
+                                             "last = MAX(last, ?) WHERE app = ? AND path = ? AND address = ?",
+                                             (asks, answered, refused, first, last, app, path, address)).rowcount:
+                        continue
+                    if self.kept_at.get((app, address), 0) >= MAX_EACH:
+                        path = ""  # one scanner cannot fill the list: what more it asks for is counted, not named
+                        if self.store.db.execute("UPDATE app_touches SET asks = asks + ?, answered = answered + ?, refused = refused + ?, last = MAX(last, ?) "
+                                                 "WHERE app = ? AND path = '' AND address = ?", (asks, answered, refused, last, app, address)).rowcount:
+                            continue
+                    self.store.db.execute("INSERT INTO app_touches VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (app, path, address, asks, answered, refused, first, last))
+                    self.kept_at[app, address] = self.kept_at.get((app, address), 0) + 1
+                if computers:
+                    many = self.store.db.execute("SELECT COUNT(*) FROM outside_computers").fetchone()[0]
+                for name, (tool, device, alerts, first, last) in computers.items():
+                    if self.store.db.execute("UPDATE outside_computers SET tool = ?, device = CASE WHEN ? != '' THEN ? ELSE device END, alerts = alerts + ?, "
+                                             "last = MAX(last, ?) WHERE name = ?", (tool, device, device, alerts, last, name)).rowcount or many >= MAX_COMPUTERS:
+                        continue
+                    self.store.db.execute("INSERT INTO outside_computers VALUES (?, ?, ?, ?, ?, ?)", (name, tool, device, alerts, first, last))
+                    many += 1
                 # In the same transaction, so that a stop in between never counts a request twice.
                 self.store.db.execute("INSERT INTO soc_state VALUES ('register_after', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value",
                                       (json.dumps(after),))
@@ -254,7 +309,7 @@ class Register:
 
     # --- The systems, identities, data, software and suppliers the SOC can confirm by itself ---
 
-    def _systems(self, found: dict[str, dict[str, Any]]) -> set[str]:
+    def _systems(self, found: dict[str, dict[str, Any]], senders: dict[str, set[str]]) -> set[str]:
         from .real import INVENTORY  # the company's list; imported here as in assets.py
         now, silent = state.stamp(), set()
         sensors = {s["component"]: s["state"] for s in self.store.sensors()}
@@ -265,8 +320,8 @@ class Register:
             except Exception:  # noqa: BLE001  restarting: what it holds is kept as it was
                 silent.add(service)
 
-        def put(ident: str, name: str, how: str, confirmed: bool, **details: Any) -> None:
-            found[ident] = {"type": ident.split(":", 1)[0], "name": name, "sources": {h: now for h in how.split()}, "status": "open",
+        def put(ident: str, name: str, how: str, confirmed: bool, since: dict[str, str] | None = None, **details: Any) -> None:
+            found[ident] = {"type": ident.split(":", 1)[0], "name": name, "sources": {**{h: now for h in how.split()}, **(since or {})}, "status": "open",
                             "confirmed": now if confirmed else None, "details": {"supports": SECURITY, **details}}
         for name, about in INVENTORY.items():
             identity = about["type"] == "service account"
@@ -294,6 +349,12 @@ class Register:
                     supports=BUSINESS["records"], importance="critical", proof="The Records API holds them")
         if self.inventory is not None:
             self._computer(put)
+        if self.applications is not None:
+            silent |= self._applications(put, senders)
+        for c in state.rows(self.store, "SELECT * FROM outside_computers ORDER BY last DESC LIMIT 500"):
+            put(f"system:computer:{c['name']}", c["name"], "", False, {"tool": c["first"]}, what=f"A computer that {c['tool']} reports on.", importance="medium",
+                tool=c["tool"], tool_id=c["device"], tool_alerts=c["alerts"], last_attack=c["last"],
+                blind=f"Only {c['tool']} watches it: its own log does not reach this SOC.")
         built = self.supplychain.last if self.supplychain is not None else {}
         for ident, name, key in (("python", "Python packages", "packages"), ("web", "Web packages", "web_packages"), ("images", "Container images", "images")):
             if built.get(key):
@@ -311,6 +372,45 @@ class Register:
             put(f"supplier:{name[:80]}", name[:80], "sweep", False, what=what, importance="medium",
                 blind="What the supplier does with the access cannot be seen from here.")
         return silent
+
+    def _applications(self, put: Any, senders: dict[str, set[str]]) -> set[str]:
+        """The other applications this SOC protects, and the pages each one answered (soc_app/applications.py)."""
+        known = self.applications.kept()
+        for ident in known:
+            try:
+                a = self.applications.asset(ident)
+            except Exception:  # noqa: BLE001  the gateway is restarting: what is known is kept as it was
+                return set(known)
+            if a is None:
+                continue
+            watched = a["reach"] == "internet"
+            by_page: dict[str, dict[str, Any]] = {}
+            for t in state.rows(self.store, "SELECT * FROM app_touches WHERE app = ?", ident):
+                attacker = t["address"] in senders["attack"]
+                for place in {"", t["path"]}:  # the application as a whole, and the page
+                    u = by_page.setdefault(place, {"since": {}, "attackers": set(), "visitors": set(), "asks": 0, "answered": 0, "refused": 0, "last_attack": ""})
+                    if attacker or t["answered"]:  # what was only asked for, by somebody who is no attacker, proves nothing
+                        who = "attack" if attacker else "visitors"
+                        u["since"][who] = min(u["since"].get(who, t["first"]), t["first"])
+                        u["attackers" if attacker else "visitors"].add(t["address"])
+                    if attacker:
+                        u["asks"], u["answered"], u["refused"] = u["asks"] + t["asks"], u["answered"] + t["answered"], u["refused"] + t["refused"]
+                        u["last_attack"] = max(u["last_attack"], t["last"])
+
+            def used(place: str) -> tuple[dict[str, str], dict[str, Any]]:
+                u = by_page.get(place)
+                return (u["since"], {**{k: u[k] for k in ("asks", "answered", "refused", "last_attack")}, "attackers": len(u["attackers"]),
+                                     "visitors": len(u["visitors"])}) if u else ({}, {})
+            since, counted = used("")
+            put(f"system:{ident}", a["title"], "list check", a["answers"] is True, since, **counted, what=a["purpose"], service=ident, supports=a["title"], importance="high", watched=True,
+                owner=a["owner"], vulnerable=[f"{f['what']} ({f['severity']})" for f in a["open_findings"] if f["severity"] != "low"] + a["vulnerable_packages"],
+                unchecked="" if watched else "Only its log is read: the SOC can see an attack there, and cannot refuse it.",
+                proof="It answers this SOC" if a["answers"] else "")
+            for p in state.rows(self.store, "SELECT path, asks, answered, refused FROM app_pages WHERE app = ? ORDER BY asks DESC LIMIT 40", ident):
+                since, counted = used(p["path"])
+                put(f"door:{ident}{p['path']}", f"{ident}{p['path']}"[:120], "" if since else "visitors", True, since, **counted, what=f"A page of {a['title']}",
+                    opens_for="whoever the application lets in", service=ident, supports=a["title"], importance="medium", owner=a["owner"], proof="The application answered it")
+        return set()
 
     def _computer(self, put: Any) -> None:
         """The ports and devices the sweep of this computer found (soc_app/assets.py) that nobody declared."""
@@ -444,7 +544,7 @@ class Register:
                 findings.append({"kind": "owner", "text": "Nobody is named as its owner."})
             out.append({**d, "id": r["id"], "type": r["type"], "name": r["name"], "status": r["status"], "ended": r["ended"], "confirmed": r["confirmed"],
                         "sources": sources, "found_by": how, "found": sources[how], "claimed": listed or bool(word),
-                        "seen": bool({"attack", "visitors", "sweep"} & set(sources)), "findings": findings,
+                        "seen": bool({"attack", "visitors", "sweep", "tool"} & set(sources)), "findings": findings,
                         "protected": r["status"] == "closed" or bool(r["confirmed"]) and not NOT_PROTECTED & {f["kind"] for f in findings}})
         return out
 
@@ -456,6 +556,78 @@ class Register:
                         **{k: a.get(k) for k in ("type", "name", "what", "status", "owner", "importance", "opens_for", "supports", "chain", "claimed",
                                                  "protected", "attackers")}}
         return None
+
+    # --- Which assets an attack went to ---
+
+    def about(self, alert: dict[str, Any], events: Callable[[], list[dict[str, Any]]]) -> list[str]:
+        """The ids of the assets that an alert's evidence is about. A page is named only when the register holds it: what was only asked for is not."""
+        known = self._shown.get(alert["id"])
+        if known and known[0] == alert["hits"] and time.time() < known[1]:
+            return known[2]
+        from .real import INVENTORY
+        systems, doors = [], []
+        for e in events():
+            d = e["data"]
+            if app := d.get("app"):
+                systems.append(f"system:{app}")
+                doors.append(f"door:{app}{plain_path(e['path'] or '')}")
+            elif e["component"] == "connector":
+                if name := computer(d.get("host")):
+                    systems.append(f"system:computer:{name}")
+            else:
+                service = d.get("service") if e["component"] == "gateway" else e["component"]
+                if service in INVENTORY and INVENTORY[service]["type"] != "service account":
+                    systems.append(f"system:{service}")
+                said = self.answers.get(plain_path(e["path"] or ""), (0.0, {}))[1] if e["component"] == "gateway" else {}
+                if said.get("kind") in ("page", "files"):
+                    doors.append(f"door:{said['prefix']}{said['door']}")
+        wanted = list(dict.fromkeys([*systems, *doors]))
+        here = {r["id"] for r in state.rows(self.store, f"SELECT id FROM asset_register WHERE id IN ({','.join('?' * len(wanted))})", *wanted)} if wanted else set()
+        found = [i for i in wanted if i in here]
+        if len(self._shown) > 5000:
+            self._shown.clear()
+        self._shown[alert["id"]] = (alert["hits"], time.time() + (3600 if found and len(found) == len(wanted) else self.every), found)  # the next sweep may add one
+        return found
+
+    def involved(self, c: dict[str, Any], detector: Any) -> dict[str, Any]:
+        """For one campaign: the assets it went to, by their id here, with what its addresses asked and got there, and what this SOC knows about the
+        computers behind those addresses."""
+        addresses = state.addresses(c["subjects"])[:200]
+        # What an address did shortly before its first alert belongs to the attack as well: the scan comes before the rule that sees it.
+        marks, since = ",".join("?" * len(addresses)), state.stamp(state.seconds(c["first_time"]) - CAMPAIGN_GAP) if c["first_time"] else ""
+        got: dict[str, dict[str, Any]] = {}
+
+        def add(ident: str, asks: int = 0, answered: int = 0, refused: int = 0) -> None:
+            g = got.setdefault(ident, {"asks": 0, "answered": 0, "refused": 0, "alerts": []})
+            g["asks"], g["answered"], g["refused"] = g["asks"] + asks, g["answered"] + answered, g["refused"] + refused
+        for a in detector.alerts(campaign=c["id"], size=100):
+            for ident in self.about(a, lambda a=a: detector.evidence(a["evidence"])):
+                add(ident)
+                got[ident]["alerts"].append(a["id"])
+        for s in c["subjects"]:
+            if s.startswith("host:"):
+                add(f"system:computer:{s[5:]}")
+        if addresses:
+            for t in state.rows(self.store, f"SELECT * FROM app_touches WHERE address IN ({marks}) AND last >= ?", *addresses, since):
+                add(f"system:{t['app']}", t["asks"], t["answered"], t["refused"])
+                if t["path"]:
+                    add(f"door:{t['app']}{t['path']}", t["asks"], t["answered"], t["refused"])
+            for t in state.rows(self.store, f"SELECT * FROM asset_touches WHERE address IN ({marks}) AND last >= ?", *addresses, since):
+                said = self.answers.get(t["path"], (0.0, {}))[1]
+                if said.get("kind") in ("page", "files"):
+                    add(f"system:{said['service']}", t["asks"], t["answered"])
+                    add(f"door:{said['prefix']}{said['door']}", t["asks"], t["answered"])
+        known = {a["id"]: a for a in self.assets()}
+        out = [{**{k: known[i].get(k) for k in ("id", "name", "type", "what", "owner", "importance", "protected", "confirmed", "tool", "tool_id")},
+                "part_of": f"system:{known[i].get('service')}" if known[i]["type"] == "door" else "", **g} for i, g in got.items() if i in known]
+        devices = {json.loads(r["details"]).get("address"): f"system:{r['name']}" for r in state.rows(
+            self.store, "SELECT name, details FROM assets WHERE kind = 'device' AND status != 'gone'")} if self.inventory is not None else {}
+        senders = []
+        for address in addresses[:50]:
+            ident = devices.get(address) or ("system:this-server" if address.startswith("127.") or address == "::1" else "")
+            senders.append({"address": address, "id": ident if ident in known else "", "name": known[ident]["name"] if ident in known else ""})
+        return {"assets": sorted(out, key=lambda a: (a["type"] != "system", -a["asks"], a["name"]))[:40], "senders": senders,
+                "unknown": sorted(i for i in got if i not in known and i.startswith("system:"))[:5]}
 
     def _work(self) -> dict[str, dict[str, Any]]:
         """For each weak point: when it was shielded at the gateway and closed, and the request that waits for a person."""

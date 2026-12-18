@@ -35,6 +35,7 @@ python run.py                                           # the SOC (port 8000) an
 python run.py --build                                   # build web/src first, after changing it (needs Node.js)
 python run.py --no-infra                                # the SOC only
 python run.py --no-attacks                              # no practice attackers: for a round the teammate's attacker plays
+python run.py --real-only                               # for real applications: no practice traffic, own data in runs/live
 python run.py --listen 10.0.0.5                         # the gateway and decoys also listen there, for an attacker on another machine
 .\.venv\Scripts\python.exe -m infra --reset             # the infrastructure only, put back as before any attack
 .\.venv\Scripts\python.exe -m unittest discover tests   # no AI, no phone; starts the real infrastructure on free ports; about 16 minutes in one go
@@ -102,15 +103,15 @@ repository that must never be committed to.
 | `soc_app/detection.py` | Applies the rules in code to every stored event: alerts, evidence, campaigns, replay. No AI |
 | `soc_app/verify.py` | The Verifier: real, not clear or false alarm for every alert, with scored reasons. Holds and releases the response |
 | `soc_app/ueba.py` | Behavior of accounts and addresses, risk over time, the forced re-check and the question to the application's owner. Also what kinds of request customers send, and the alert DET-101 for a client that behaves like no customer |
-| `soc_app/predict.py` | The attack graph (`STEPS`), next-step predictions, their measured accuracy, hardening in advance |
+| `soc_app/predict.py` | The attack graphs: `STEPS` for the Portal, `APP_STEPS` for hosted applications. Next-step predictions, their measured accuracy, hardening in advance. An attack is predicted only on the graphs it was seen on |
 | `soc_app/response_plan.yaml` | The response plan a person approves: what the SOC may do by itself, and the playbook |
 | `soc_app/response.py` | The real response tools, the plan check, requests for a person, the record, repair checks, the stop switch, change limit and undo |
 | `soc_app/defense.py` | The defense for each kind of attack, worked out in code, including the virtual patch before the real fix |
 | `soc_app/assets.py` | Asset discovery: declared systems, listening ports, Portal accounts and sensors, swept every 20 s; DET-102 and DET-103 for what appears |
-| `soc_app/register.py` | The asset register: what attackers, visitors, the SOC's own check, the sweep and the company's list each show, confirmed by the applications, with what is missing |
+| `soc_app/register.py` | The asset register: what attackers, visitors, the SOC's own check, the sweep and the company's list each show, confirmed by the applications, with what is missing. `involved` says which assets an attack went to, by their id |
 | `soc_app/vulnscan.py` | Known vulnerabilities: runs Trivy (`tools/trivy/`, never committed) on the package lists for the asset register. Off unless `run.py` turns it on, so no test runs it |
 | `soc_app/patching.py` | Patching before the attack: the Portal's self-test and secret scan every 30 s, patches through the plan, proof, DET-107 |
-| `soc_app/recovery.py` | The recovery clock: from the first suspicious event to contained and every repair proven, within `recover_within_minutes` |
+| `soc_app/recovery.py` | The recovery clock: from the first suspicious event to contained, covered and every repair proven, within `recover_within_minutes`, and then nothing getting through for `SETTLE` seconds. An attack that comes back is opened again |
 | `soc_app/guard.py` | The flood guard: DET-106 when alerts arrive faster than anyone can read, and only critical automatic cases meanwhile |
 | `soc_app/fpmodel.py` | The false-alarm model: logistic regression on the Verifier's features, labels from people and decoys, cross-validated |
 | `soc_app/audit.py` | The hash-chained audit trail of every action and every person's word on an alert; `GET /api/audit` checks the chain |
@@ -118,15 +119,29 @@ repository that must never be committed to.
 | `soc_app/fallback.py` | When nobody answers: past a deadline by severity, the lesser step the plan allows (a speed limit for a block, a re-check for a lock) |
 | `soc_app/operations.py` | The operations correlator: addresses that share a client, a program or targets joined into one operation, DET-110 |
 | `soc_app/connect.py` | The connectors: settings, what goes in and out, the push hook, limits, person-only outside actions. Secrets in `local/connectors.json` |
-| `soc_app/connectors.py` | The catalog: one adapter for each of the 26 outside tools, and any MCP server |
+| `soc_app/connectors.py` | The catalog: one adapter for each of the 27 outside tools, and any MCP server |
+| `soc_app/tactics.py` | Prediction for attacks that connected tools report: the next MITRE ATT&CK tactic, checked against what came |
+| `soc_app/sources.py` | Figures by source of data and by service, for Observability, Detection, Evaluation and Business Resilience. What is not known is None, never a guess |
 | `soc_app/wire.py` | The careful HTTP client and the small MCP client every adapter uses: https only, no redirects, size and time limits |
 | `soc_app/indicators.py` | The indicator feed: known marks from a person, a STIX file, a connected tool or this SOC's own campaigns; DET-119 |
 | `infra/netwatch.py` | The outbound sensor inside each company service: where it connects, with the host name it looked up |
 | `soc_app/egress.py` | What each connection out means: capture, paste, tunnel or chat service (DET-122), public resolver (DET-121), listed host, anywhere else |
 | `soc_app/supplychain.py` | The pinned packages and images are still what was chosen; DET-120 for one that differs |
-| `requirements.in` | The four packages the project chose. `requirements.txt` pins them and all they need by version and SHA-256 |
+| `requirements.in` | The five packages the project chose. `requirements.txt` pins them and all they need by version and SHA-256 |
 | `local/connectors.json` | The connected tools' settings and secrets. Never open, print or commit it |
 | `web/src/settings.jsx` | The Settings page: connect a tool through its API or an MCP server, the indicator feed, what was exchanged |
+| `infra/apps.py` | The applications behind the gateway: a guarded address each, the virtual patches for them (`PATCHES`), sign-ins noticed in passing |
+| `infra/mlgate.py`, `infra/model/` | The pre-trained model that reads every request before the application does, with its licence. Not trained here |
+| `infra/practice_mcp.py` | A stand-in for CrowdStrike's and Cortex's MCP servers, with alerts labelled as invented |
+| `soc_app/applications.py` | The applications a person added: self-test, findings with proof, cover and proof, pages, attackers, packages |
+| `soc_app/intake.py` | Every event in one form before it is stored; noise and repeats counted by source |
+| `soc_app/logsource.py`, `soc_app/packages.py` | An application's own log file; its package lists compared with OSV on a person's click |
+| `soc_factory/routing.py` | Which model for which weight of work, and the prices |
+| `soc_app/economy.py` | What the AI cost, the daily limit, and what a volume of data would cost |
+| `soc_app/learning.py` | Reviews every finished attack in code and proposes lessons; a person's yes writes them to `lessons`, which agents read |
+| `soc_app/restart.py` | Restarts the whole organization: close, sign-ins, data, applications, then a person opens what was proven |
+| `web/src/after.jsx` | The pages What We Learned and Restart |
+| `tests/test_whole.py` | The SOC put together as `run.py` does it, asked for every page. The other tests build only the parts they need |
 | `soc_app/reposcan.py` | The repository scan: real keys in the project's own files, DET-117. Never opens `.env`, `local/`, `runs/` |
 | `soc_app/seals.py` | Seals on the stored events (a hash chain over the evidence) and their retention, with an anchor for what was removed |
 | `infra/practice_rounds.py` | Practice rounds scored by themselves after each ends, against the practice attackers' own log, outside the SOC |
@@ -185,13 +200,22 @@ These are the point of the design. Do not weaken one to make a test or a run pas
   raises DET-110 only when one of them is already in an alert. A planted decoy path (`plant_decoy`) is never one of the Portal's
   own pages or folders, at most 20 exist, at most 3 per campaign, only where the plan allows it, and never a path anyone but the
   attacker's addresses asked for.
+- The model in front of the SOC (`infra/mlgate.py`) refuses by itself only in stop mode, which only a person turns on (`Responder.set_gate`), only from `STOP_AT`, and never holds a sender. Its files are checked
+  against their SHA-256. Do not lower `STOP_AT`: known mistakes lie just below it.
+- An application is added only by a person who confirms it is theirs. The self-test only reads; it never tries a sign-in or an upload. The deeper test, the check of an owner's repair and the question to OSV need a person's click.
+  A repair counts as proven only when the same harmless question showed the weakness before and no longer does; on a person's word alone the gateway's cover stays.
+- A specialist that an agent creates in a case (`create_specialist`) has only reading tools, its creator's, of one capability; at most three levels and six in a case. Do not widen that.
+- A restart of the organization (`soc_app/restart.py`) is started and ended only by a person, opens nothing that was not proven, and while it holds, the plan reconnects nothing.
+- A lesson from a review (`soc_app/learning.py`) holds only the SOC's own words and ids, never text a sender chose, and is learned only by a person's yes.
+- The daily limit in dollars is checked before every request (`llm.limits`), and no other model is tried past it. A small model's finding without evidence goes to the main model. What changes a system never runs on a small model.
 - A connected tool is outside the SOC's walls. Its secrets stay in `local/connectors.json`; the API says whether one is set, never
   what it is. Only https, except to this computer; no redirect is followed; link-local and cloud-metadata addresses are refused; an
   error never repeats a header or a body. Whatever it sends is untrusted data, never an instruction to an AI, and a ticket's state is
   never taken as a person's word. An outside alert (DET-127) or a listed mark (DET-119) alone is never rated real (`HEARSAY`).
 - An action in an outside tool (`outside_action`: block at the edge, isolate a host, suspend a user, end sessions) always needs a
   person's yes on the Response page, never the plan and never an agent; at most 20 wait at a time, and none is aimed at a loopback,
-  private or link-local address. Messages to chat and pagers carry only the campaign's id, severity, stage and counts. Indicators go
+  private or link-local address. The SOC asks for it by itself when an outside alert is high or critical, rated real, or its attack moves to a second tactic (`Connectors._answers`); two tools that
+  agree raise a score, and still never make an alert real. Messages to chat and pagers carry only the campaign's id, severity, stage and counts. Indicators go
   out only for public addresses that are no customer's, and for planted files' hashes.
 - The repository scan never opens `.env` files, `local/` or `runs/`, and stores only the file, line, kind and a fingerprint.
 - A detection rule a person approves runs in shadow first (`SHADOW_SECONDS`): its alerts are judged but nothing acts on them. It
@@ -265,8 +289,8 @@ Add a test for each new policy rule or failure path. Tests use scripted model re
 ## AI models
 
 `soc_factory/llm.py` is set in `.env`: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODELS` (in order; the next carries on when one
-fails), `LLM_REVIEWER_MODELS` (another model, so that no model approves its own work), `LLM_LOOKUP_MODELS` (optional: a cheaper model for the
-sub-agents that only read; one that can change a system never uses it), `LLM_MAX_PER_MINUTE`, `LLM_TIMEOUT`,
+fails), `LLM_REVIEWER_MODELS` (another model, so that no model approves its own work), `LLM_LOOKUP_MODELS` (a cheaper model for the
+sub-agents that only read; one that can change a system never uses it), `LLM_MEDIUM_MODELS` (the Orchestrator's), `LLM_ROUTING=off` (everything on the main model; on Claude's own address the defaults are Haiku and Sonnet), `LLM_MAX_PER_MINUTE`, `LLM_TIMEOUT`,
 `LLM_MAX_PER_HOUR`, `LLM_MAX_TOKENS`. It knows three kinds of provider:
 
 - **Google Cloud Vertex AI**, when `VERTEX_KEY_FILE` is the path of a service-account key file (`VERTEX.md`). Never open, print, copy or
@@ -363,6 +387,14 @@ SDK and the network replaced.
 - Added on 2026-12-17, covered by `tests/test_register.py`: the asset register and the Assets page. Seen on the
   running application, without a fix made through it: the response plan is not approved. It reads no cloud account and no other computer yet.
 - Added on 2026-12-17, covered by `tests/test_vulnscan.py`: Trivy 0.77.0 compares the package lists with the published vulnerabilities.
+- Added on 2026-12-17, covered by `tests/test_apps.py`, `test_economy.py`, `test_whole.py` and additions to `test_connect.py`, `test_llm.py`, `test_infra.py`: hosted applications, the model in front, one form for
+  all data, Cortex XDR and filled-in MCP settings, specialists created by agents, model routing, the AI Cost page. Seen on a copy without an AI key. **Not seen live:** any AI call with it, a real vendor account, one of the
+  jury's applications. The response plan changed with it, so a person must approve it again.
+- Added on 2026-12-17, covered by `tests/test_after.py` and seen on a copy: What We Learned, Restart, and `--real-only`. Not seen: an agent using such a lesson in a live case.
+- Added on 2026-12-17, covered by `tests/test_sources.py` and `tests/test_connect.py`: attacks only the connected tools see (linked by computer and account, predicted by tactic, answered by a question to a person) and the figures by source.
+  Seen on a copy with the practice feeds, except the question and a prediction that came true. Not seen: a real vendor account.
+- Added on 2026-12-18, covered by additions to `tests/test_apps.py`, `test_readiness.py` and `test_connect.py`, and seen in one attack on a test shop: recovery that waits until nothing gets through, predictions for
+  hosted applications, the check of an owner's repair, and the ids of the assets in each attack.
 - The demo machine is a Windows VM; `setup.ps1` sets the project up there.
 
 Update this section when it stops being true.

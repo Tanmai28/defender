@@ -27,7 +27,7 @@ import yaml
 from .telemetry import SILENT_AFTER, SENSORS, Store
 
 RULES_FILE = Path(__file__).with_name("detections.yaml")
-STAGES = {"reconnaissance": "Looking around", "credential_access": "Going after passwords", "initial_access": "Got in",
+STAGES = {"reconnaissance": "Looking around", "credential_access": "Going after passwords", "initial_access": "Breaking in",
           "persistence": "Planted something", "lateral_movement": "Moved to another system", "collection": "Taking data",
           "defense_evasion": "Going around or blinding the defenses"}
 SEVERITIES = ("low", "medium", "high", "critical")
@@ -91,11 +91,28 @@ DEVICE_RULE = {"id": "DET-126", "name": "Device with no sensor on the network", 
 # Raised by the connectors (connect.py): an alert of a connected security tool. Its severity and stage are that alert's own.
 OUTSIDE_RULE = {"id": "DET-127", "name": "Alert from a connected security tool", "severity": "medium", "technique": "T1190", "stage": "reconnaissance",
                 "link_user": True}
+# Raised by behavior analytics from what the model at the gateway predicted (infra/mlgate.py): an attack in a form nobody wrote a sign for.
+PREDICTION_RULE = {"id": "DET-128", "name": "Model predicted an attack", "severity": "medium", "technique": "T1190", "stage": "initial_access"}
 IN_CODE = (SILENT_RULE, UNLIKE_RULE, NEW_SERVICE_RULE, NEW_ACCOUNT_RULE, PACED_RULE, SLOW_SPRAY_RULE, FLOOD_RULE, LEAK_RULE, STRANGER_RULE,
            SHIELD_RULE, OPERATION_RULE, SPREAD_SPRAY_RULE, WAVES_RULE, RELAY_RULE, HEADLESS_RULE, EGRESS_RULE, REPO_SECRET_RULE,
            AI_KEY_RULE, INDICATOR_RULE, DEPENDENCY_RULE, DNS_RULE, DROP_RULE, RETRY_RULE, STOP_RULE, EXPOSED_RULE, DEVICE_RULE,
-           OUTSIDE_RULE)  # shown beside the rules
+           OUTSIDE_RULE, PREDICTION_RULE)  # shown beside the rules
 SHADOW_SECONDS = 600  # a rule a person approved first runs in shadow: it raises alerts that nothing acts on, then becomes active
+
+
+EVERY_COMPUTER_HAS = {"system", "local service", "network service", "root", "administrator", "guest", "nobody", "daemon"}  # accounts that link nothing
+
+
+def computer(value: Any) -> str:
+    """A computer's name as every tool means it: PC-7 and pc-7.corp.example are one."""
+    name = str(value or "").strip().lower()[:120]
+    return name if re.fullmatch(r"[\d.]+|.*:.*", name) else name.split(".")[0]
+
+
+def person(value: Any) -> str:
+    """An account without its domain: CORP\\j.doe is j.doe. Empty for a computer's own account and those that every computer has."""
+    name = str(value or "").strip().lower().rsplit("\\", 1)[-1][:64]
+    return "" if name in EVERY_COMPUTER_HAS or name.endswith("$") or name.startswith("(") else name
 
 
 @dataclass
@@ -182,9 +199,18 @@ def same(value: Any, wanted: Any) -> bool:
     return type(value) is type(wanted) and value == wanted
 
 
+# A rule written for the company's own gateway or Portal also judges the applications behind the gateway and those whose log is read: a failed
+# sign-in is a failed sign-in wherever it was seen. `application`: what the gateway sees of an application. `applog`: that application's own log.
+STANDS_FOR = {"application": ("application", "portal"), "applog": ("applog", "gateway", "portal")}
+
+
 def fits(where: dict[str, Any], event: dict[str, Any]) -> bool:
     for name, wanted in where.items():
         value = event.get(name)
+        if name == "component" and value in STANDS_FOR:
+            if not set(STANDS_FOR[value]) & set(wanted if isinstance(wanted, list) else [wanted]):
+                return False
+            continue
         if not (any(same(value, w) for w in wanted) if isinstance(wanted, list) else same(value, wanted)):
             return False
     return True
@@ -259,6 +285,9 @@ class Hit:
                 found.append(f"{name.split('_')[1]}:{e[name]}")
         if self.rule.link_user and e.get("username") and not str(e["username"]).startswith("("):
             found.append(f"user:{e['username']}")
+        if e.get("component") == "connector":  # two tools write the same computer and person differently, and half of their alerts name no address
+            found = [f for f in found if not f.startswith("user:")]
+            found += [f"{kind}:{name}" for kind, name in (("host", computer(e.get("host"))), ("user", person(e.get("username")))) if name]
         # A file links an upload to what the host sensor then saw in the same place.
         if e.get("component") == "host_sensor" and e.get("file"):
             found.append(f"file:{e.get('area')}/{e['file']}")

@@ -1,10 +1,61 @@
 // Telemetry: what the SOC really receives from the company infrastructure, and whether every sensor is still reporting.
 import { useEffect, useState } from 'react'
 import { api } from './store.js'
+import { Columns, Empty, num, span, Stats } from './ui.jsx'
 
 const STATE = { reporting: 'done', silent: 'failed', 'never seen': '' } // colors from the existing status styles
 const seconds = (s) => (s === null ? 'never' : s < 2 ? 'just now' : `${s.toLocaleString('en-US')} s ago`)
-const COMPONENTS = ['gateway', 'gateway_admin', 'portal', 'records', 'decoys', 'host_sensor', 'shipper', 'soc', 'wazuh']
+
+const HEALTH = { working: 'good', silent: 'bad', stopped: 'bad', failing: 'bad', 'never seen': 'bad', late: 'warn' } // any other state has no colour
+const INTAKE = [
+  { key: 'kept', label: 'Stored', slot: 1 },
+  { key: 'left', label: 'Left out: noise or sent twice', slot: 2 },
+  { key: 'invalid', label: 'Could not be read', slot: 3 },
+]
+const weight = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${num(Math.round(bytes / 1e6))} MB`)
+
+/** Every source in one list, so that one that stopped, runs late or sends what cannot be read is seen before an attack goes unseen. */
+function Sources({ data }) {
+  const broken = data.sources.filter((s) => HEALTH[s.state] === 'bad')
+  const delays = data.sources.filter((s) => s.delay != null).map((s) => s.delay).sort((a, b) => a - b)
+  return (
+    <>
+      <Stats items={[
+        ['Sources working', `${data.working}/${data.sources.length}`, broken.length ? `blind now: ${broken.slice(0, 3).map((s) => s.title).join(', ')}` : 'none is blind', broken.length ? 'bad' : 'good'],
+        ['Events', num(data.sources.reduce((n, s) => n + s.events, 0)), `in the last ${data.window_minutes} minutes`],
+        ['Usual delay', delays.length ? span(delays[Math.floor(delays.length / 2)]) : '–', 'from the event to its storage, median source'],
+        ['Could not be read', num(data.sources.reduce((n, s) => n + s.unreadable, 0)), 'refused in 24 hours', data.sources.some((s) => s.unreadable) ? 'warn' : ''],
+        ['Stored', weight(data.bytes), data.days_stored != null ? `the last ${span(86400 * data.days_stored)}${data.days_kept ? `; kept for ${data.days_kept} days` : ''}` : ''],
+      ]} />
+      <section className="card">
+        <div className="card-head"><h2>Every source of data</h2><a className="text-link" href="#/pipeline">How it is cleaned</a></div>
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Every source of data">
+          <table>
+            <thead><tr><th>Source</th><th>Comes through</th><th>State</th><th>Last event</th><th>Last {data.window_minutes} min</th><th>Delay</th><th>24 hours</th><th>Unreadable</th><th>Came clean</th></tr></thead>
+            <tbody>
+              {data.sources.map((s) => (
+                <tr key={s.name}>
+                  <td><b>{s.title}</b><br /><small>{s.kind}</small></td><td>{s.how}</td>
+                  <td><span className={`chip ${HEALTH[s.state] ?? ''}`}>{s.state}</span>{s.why && <><br /><small>{s.why}</small></>}</td>
+                  <td className="short">{seconds(s.last_s)}</td><td>{num(s.events)}</td><td>{s.delay == null ? '–' : <>{span(s.delay)}<br /><small>slowest {span(s.slowest)}</small></>}</td>
+                  <td>{num(s.day)}<br /><small>{num(s.kept)} stored</small></td><td>{num(s.unreadable)}</td><td>{s.quality == null ? '–' : `${s.quality}%`}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="note">A tool is asked every half minute, so its alerts come later than the company's own events. Came clean: the part that needed no repair, such as a time in another format; what was
+          repaired is complete and used like the rest. Tools are connected on the <a className="text-link" href="#/settings">Settings</a> page,
+          applications on the <a className="text-link" href="#/applications">Applications</a> page.</p>
+      </section>
+      <section className="card">
+        <div className="card-head"><h2>Events received</h2><small>per hour, the last 24 hours, UTC</small></div>
+        {data.hours.some((h) => h.kept + h.noise + h.repeated + h.invalid)
+          ? <Columns rows={data.hours.map((h) => ({ ...h, left: h.noise + h.repeated }))} series={INTAKE} label="Events received per hour" /> : <Empty>Nothing was received in the last 24 hours.</Empty>}
+      </section>
+    </>
+  )
+}
 
 function useEvery(ms, load, deps) {
   useEffect(() => {
@@ -19,7 +70,7 @@ function useEvery(ms, load, deps) {
 function Sensors({ overview }) {
   return (
     <section className="card">
-      <div className="card-head"><h2>Sensors</h2><span className="note">Silent: no heartbeat for over 45 seconds. Stopped: still alive, but it sent nothing for ten minutes although it always does. Both are blind spots.</span></div>
+      <div className="card-head"><h2>Heartbeats of the company's own sensors</h2><span className="note">Silent: no heartbeat for over 45 seconds. Stopped: still alive, but it sent nothing for ten minutes although it always does. Both are blind spots.</span></div>
       <div className="table-wrap" tabIndex={0} role="region" aria-label="Sensors">
         <table>
           <thead><tr><th>Sensor</th><th>State</th><th>Last heartbeat</th><th>Last event</th><th>Last 10 minutes</th><th>Usually</th><th>Events</th></tr></thead>
@@ -99,7 +150,7 @@ function Siem({ siem }) {
   )
 }
 
-function Events() {
+function Events({ components }) {
   const [query, setQuery] = useState('')
   const [component, setComponent] = useState('')
   const [page, setPage] = useState(0)
@@ -116,7 +167,7 @@ function Events() {
         <label className="option">From
           <select value={component} onChange={(e) => { setComponent(e.target.value); setPage(0) }}>
             <option value="">Everything</option>
-            {COMPONENTS.map((c) => <option key={c} value={c}>{c}</option>)}
+            {components.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         </label>
       </div>
@@ -181,18 +232,19 @@ export function Telemetry() {
     <>
       <header className="page-head">
         <h1>Security Observability</h1>
-        <p>Real events from the company infrastructure on this computer: the gateway, the Customer Portal, the Records/Payments API, the decoy ports
-          and the host sensor. A shipper sends each log to the SOC with a token, and the SOC stores every event once.</p>
+        <p>Can the SOC see? This page watches the data itself: every connected tool, every hosted application and every service of the company, whether it still
+          sends, how late it comes and how much of it could be read. A source that stopped is a blind spot.</p>
       </header>
       {error && <p role="alert">{error}</p>}
       {overview && !overview.enabled && <section className="card"><p>Telemetry is off. Start the SOC with its infrastructure: <code>python run.py</code></p></section>}
       {overview?.enabled && (
         <>
-          <Sensors overview={overview} />
+          {overview.data && <Sources data={overview.data} />}
           <Watch />
+          <Sensors overview={overview} />
           <Siem siem={overview.siem} />
           <Kinds overview={overview} />
-          <Events />
+          <Events components={overview.components ?? []} />
         </>
       )}
     </>

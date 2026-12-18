@@ -137,17 +137,38 @@ def write_json(path: Path, value: Any) -> None:
             time.sleep(wait)
 
 
+def _parent_gone(every: float = 0.5) -> None:
+    """Returns when the other end of our input is closed.
+
+    On Windows the pipe is looked at, never read: while one thread waits in a read of it, loading a library such as NumPy hangs, because the
+    library asks what kind of input the process has and Windows answers only after the read.
+    """
+    import sys
+
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetFileType.argtypes = [wintypes.HANDLE]
+        kernel.PeekNamedPipe.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID, wintypes.LPVOID]
+        handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+        if kernel.GetFileType(handle) == 3:  # a pipe
+            while kernel.PeekNamedPipe(handle, None, 0, None, None, None):
+                time.sleep(every)
+            return
+    while sys.stdin.buffer.read(1024):
+        pass
+
+
 def exit_with_parent(stopped: threading.Event | None = None) -> None:
     """Stop when the program that started this one ends, however it ended: it held our input open.
 
     Without `stopped`, the process ends at once. Only for processes started with input from a pipe.
     """
-    import sys
-
     def wait() -> None:
         try:
-            while sys.stdin.buffer.read(1024):
-                pass
+            _parent_gone()
         except (OSError, ValueError):
             pass
         if stopped is None:
@@ -220,6 +241,7 @@ class Handler(BaseHTTPRequestHandler):
     server: Service
     protocol_version = "HTTP/1.1"
     timeout = 20
+    max_body = MAX_BODY
     server_version = "CompanyWeb/2.4"
     sys_version = ""
 
@@ -251,7 +273,7 @@ class Handler(BaseHTTPRequestHandler):
     def body(self) -> bytes:
         if self._body is None:
             size = self.headers.get("Content-Length", "0")
-            if not size.isdecimal() or int(size) > MAX_BODY:
+            if not size.isdecimal() or int(size) > self.max_body:
                 raise ValueError("body too large")
             self._body = self.rfile.read(int(size)) if int(size) else b""
         return self._body

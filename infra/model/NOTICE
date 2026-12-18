@@ -1,0 +1,18 @@
+Kit-1 Lite (WardenFox) — third-party attributions
+=============================================================
+
+This product includes security test payloads used to train its detectors,
+sourced from the following open-source projects. Their license texts are in
+the LICENSES/ directory. These projects do not endorse WardenFox.
+
+  * SecLists
+    Copyright (c) 2018 Daniel Miessler
+    MIT License — see LICENSES/SecLists-MIT.txt
+
+  * PayloadsAllTheThings
+    Copyright (c) 2019 Swissky
+    MIT License — see LICENSES/PayloadsAllTheThings-MIT.txt
+
+  * fuzzdb
+    Copyright (c) 2010-2019 Adam Muntner
+    Creative Commons Attribution 3.0 (CC BY 3.0) — see LICENSES/fuzzdb-CC-BY-3.0.txt

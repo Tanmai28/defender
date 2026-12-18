@@ -9,7 +9,8 @@
 # refused until the system's repair check passes.
 #
 # Targets: an address (127.0.0.66), a gateway client id (client:0123456789abcdef), a service (portal or records),
-# a Portal account (j.doe), or records-service, the password the Portal uses to call the Records/Payments API.
+# the short name of an application behind the gateway, a Portal account (j.doe), an account of such an application
+# (name@application), or records-service, the password the Portal uses to call the Records/Payments API.
 
 automatic:
   block_indicator:              # the gateway refuses every request from an address or client
@@ -26,7 +27,7 @@ automatic:
   close_weakness:               # close a planted weak point of the Portal
     targets: [portal]
   virtual_patch:                # the gateway refuses, for everyone, what would use a weak point, until the real fix is in (24 hours at most)
-    targets: [portal]
+    targets: [portal, applications]   # applications: those a person added on the Applications page
   reset_credentials:            # a Portal account: new password, sessions ended, unlocked. records-service: a new service password
     targets: [accounts, records-service]
   block_behavior:               # limit how fast one address or client may send: slows a machine, not a person
@@ -35,7 +36,7 @@ automatic:
     targets: [portal]
   force_recheck:                # make an account prove itself again: sessions ended, second sign-in step required from it
     targets: [accounts]
-  isolate_host:                 # the gateway answers 503 for the service, and the service refuses work
+  isolate_host:                 # the gateway answers 503 for the service, and the service refuses work. Other applications: a person decides
     targets: [portal]
   reconnect_host:
     targets: [portal]

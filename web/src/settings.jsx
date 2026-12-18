@@ -184,6 +184,7 @@ function Form({ data, form, reload, back, done }) {
   const old = form.saved
   const [ident, setIdent] = useState(form.id)
   const [how, setHow] = useState(form.how)
+  const preset = tool.preset?.steps ? tool.preset : null
   const fields = how === 'mcp' ? data.mcp_fields : tool.fields
   const [values, setValues] = useState(old?.settings ?? {})
   const [name, setName] = useState(old?.name ?? tool.title)
@@ -222,6 +223,14 @@ function Form({ data, form, reload, back, done }) {
     setBusy(false)
     reload()
   }
+  const throughMcp = () => {
+    setHow('mcp')
+    setPassed(false)
+    if (!preset || old?.how === 'mcp') return  // what a person saved is never replaced
+    setValues({ ...values, url: preset.url, header: preset.header })
+    setSteps(mapping(preset.steps))
+    if (!chosen.length) setChosen(['alerts_in'])
+  }
   const turnOn = () => api('connectors/switch', { id: ident, on: true }).then(() => { reload(); done() }, (e) => setMessage(e.message))
   const wanted = how === 'mcp' ? chosen.flatMap((e) => STEPS_FOR[e] ?? []) : []
 
@@ -232,10 +241,11 @@ function Form({ data, form, reload, back, done }) {
       {tool.id !== 'mcp' && (
         <div className="tabs small" aria-label="How it is connected">
           <button aria-current={how === 'api' ? 'true' : undefined} onClick={() => { setHow('api'); setPassed(false) }}>Through its API</button>
-          <button aria-current={how === 'mcp' ? 'true' : undefined} onClick={() => { setHow('mcp'); setPassed(false) }}>Through an MCP server</button>
+          <button aria-current={how === 'mcp' ? 'true' : undefined} onClick={throughMcp}>Through an MCP server</button>
         </div>
       )}
       {how === 'mcp' && <p className="note">The server must speak MCP over Streamable HTTP. This SOC calls it as plain code, with no AI reading its answers, and you choose which of its tools does what.</p>}
+      {how === 'mcp' && preset && <p className="note">Filled in for you: {preset.note}</p>}
       <fieldset className="cx-fields">
         <legend>1. Connection</legend>
         <label className="field">Name on this page<input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} /></label>

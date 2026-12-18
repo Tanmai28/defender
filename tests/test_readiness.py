@@ -151,7 +151,7 @@ class VirtualPatch(Brain):
 class Recovery(Brain):
     def setUp(self):
         super().setUp()
-        self.clock = RecoveryClock(self.store, self.detector, self.responder)
+        self.clock = RecoveryClock(self.store, self.detector, self.responder, settle=0)
 
     def test_an_attack_contained_and_repaired_in_time_counts_as_met(self):
         self.approve()
@@ -178,6 +178,64 @@ class Recovery(Brain):
                 self.clock.step()
         self.assertEqual(sum(a["action"] == "recovery_missed" for a in self.actions()), 1)  # said once
         self.assertEqual(self.clock.overview()["missed"], 1)
+
+    def test_recovered_is_said_only_after_nothing_got_through_for_a_while(self):
+        self.clock.settle = 60
+        self.approve()
+        self.ask("GET", "/admin-backup/")
+        self.think()
+        first = self.clock.step()
+        self.assertEqual(first[0]["status"], "running")
+        self.assertIn("watching", first[0]["missing"][0])
+        self.assertFalse(any(a["action"] == "recovered" for a in self.actions()))
+        with mock.patch("soc_app.recovery.time.time", return_value=time.time() + 70):
+            self.assertEqual(self.clock.step()[0]["status"], "recovered")
+        self.assertLess(self.clock.overview()["median_seconds"], 30)  # the watch is not counted as time to recover
+
+    def test_one_held_address_does_not_count_for_another(self):
+        self.approve()
+        self.ask("GET", "/admin-backup/")
+        self.think()
+        campaign = self.detector.campaigns()[0]["id"]
+        with self.store.lock, self.store.db:
+            self.store.db.execute("UPDATE campaigns SET subjects = ? WHERE id = ?", (json.dumps([f"address:{ATTACKER}", f"address:{OTHER}"]), campaign))
+        self.assertIn(f"not contained: {OTHER}", self.clock.step()[0]["missing"][0])
+
+    def test_what_a_second_address_got_through_before_it_was_joined_counts(self):
+        self.clock.settle = 60
+        self.approve()
+        self.ask("GET", "/admin-backup/")
+        self.think()
+        self.clock.step()
+        time.sleep(1.2)
+        self.sign_in("j.doe", "wrong", source=OTHER)
+        self.detect()
+        campaign = self.detector.campaigns()[0]["id"]
+        with self.store.lock, self.store.db:
+            self.store.db.execute("UPDATE campaigns SET subjects = ? WHERE id = ?", (json.dumps([f"address:{ATTACKER}", f"address:{OTHER}"]), campaign))
+        self.controls.call("gateway", "block", {"target": f"address:{OTHER}", "minutes": 60, "reason": "test"})
+        self.assertIn(f"still going on: {OTHER} got through to portal", self.clock.step()[0]["missing"][0])
+        with mock.patch("soc_app.recovery.time.time", return_value=time.time() + 70):
+            self.assertEqual(self.clock.step()[0]["status"], "recovered")
+        self.assertGreater(self.clock.overview()["median_seconds"], 1.1)
+
+    def test_an_attack_that_gets_through_again_is_open_again(self):
+        self.approve()
+        self.ask("GET", "/admin-backup/")
+        self.think()
+        self.clock.step()
+        self.assertEqual(self.clock.overview()["met"], 1)
+        self.ask("GET", "/admin-backup/")  # still blocked: it tried again, and nothing of it got anywhere
+        self.think()
+        self.clock.step()
+        self.assertFalse(any(a["action"] == "recovery_reopened" for a in self.actions()))
+        self.controls.call("gateway", "unblock", {"target": f"address:{ATTACKER}", "reason": "test"})
+        self.clock.settle = 60
+        self.ask("GET", "/admin-backup/")
+        self.detect()
+        out = self.clock.step()
+        self.assertEqual(out[0]["status"], "running", out)
+        self.assertEqual(sum(a["action"] == "recovery_reopened" for a in self.actions()), 1)
 
 
 class Trail(Brain):
